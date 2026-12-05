@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icon/io.github.MedaiP90.Inverso.svg" alt="Inverso icon" width="128" height="128">
+</p>
+
 # Inverso
 
 Inverso converts film negatives to positives. You scan the film with a DSLR or mirrorless camera. Then Inverso processes the full roll automatically.
