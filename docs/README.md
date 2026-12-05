@@ -1,0 +1,145 @@
+# Inverso — documentation and progress
+
+| Document | Purpose |
+|---|---|
+| [inverso-development-plan.md](inverso-development-plan.md) | The development plan: goal, architecture, pipeline, UI, milestones. |
+| [prompts/00-conventions.md](prompts/00-conventions.md) | Rules for every implementation prompt (workflow, decisions, finish, commit message). |
+| [prompts/](prompts/) | One folder per milestone, one prompt per task. Run them in order, each in a fresh Claude Code session. |
+| `notes/` | Research notes that the prompts write (iced_audio, shader widget, GPU in CI, XMP schema, orientation model). |
+
+## How to use the prompts
+
+1. Open a fresh Claude Code session in the repository root.
+2. Give the agent the prompt file, for example: `Do the task in @docs/prompts/m0-foundation/01-workspace-and-toolchain.md`.
+3. Answer the questions of the agent. It records the decisions below.
+4. Review the changes. The agent suggests a commit message but does not commit.
+5. Commit on `develop`. The agent ticks the prompt below.
+
+Prompts run in order. A prompt does not start if a prompt in its "Depends on" line is not ticked.
+
+## Decisions
+
+Decisions from the planning interview (2026-12-05). Where a decision differs from the plan, the decision is valid. Agents add new decisions here with the next free ID.
+
+| ID | Decision | Plan reference |
+|---|---|---|
+| D-01 | Each prompt runs in a fresh session. Prompts are self-contained and refer to `00-conventions.md`. | — |
+| D-02 | The agent never commits. At the end of each prompt it suggests a commit message in the Conventional Commits format (scope = crate name). | — |
+| D-03 | All work happens on the `develop` branch. No feature branches for the prompts. | 7.5 |
+| D-04 | Progress tracking in this file (section "Progress"). | — |
+| D-05 | Medium task size: one sub-feature per prompt, 4–9 prompts per milestone. | — |
+| D-06 | Test data: downscaled proxies in the repository (16-bit linear TIFF, about 1000 px long side), no Git LFS. Full-resolution scans stay on the user's computer. Dust metrics use small full-resolution tiles. | 8 (M0) |
+| D-07 | iced is fixed to 0.14 and wgpu to the version that iced 0.14 uses (27), as in the plan. | 2 |
+| D-08 | Errors: `thiserror` in library crates, `anyhow` only in `cli`, `app`, and `tools/*`. Logs: `tracing`. Rust edition 2024. | — |
+| D-09 | Orientation: heuristics and roll rules first. A classifier (`tract-onnx`) is optional, later, behind a trait. | 3.9 |
+| D-10 | Reference annotations are made with a small developer-only annotation tool (`tools/annotate`). | 8 (M0) |
+| D-11 | The user scans with a Fujifilm camera (RAF, probably X-Trans). TIFF input is the fallback if `rawler` cannot demosaic X-Trans well. | 3.1, 10 |
+| D-12 | **No macOS Developer ID signing and no notarization.** macOS packages are ad-hoc signed only (needed to run on arm64). Windows packages are not signed. The README explains how to open unsigned apps. | 7.3, 8 (M9) |
+| D-13 | New crate `engine` for roll operations (analyze, render, export), shared by `cli` and `app`. `project` is a pure data model. | 2 |
+| D-14 | Working color space: linear camera RGB until after the inversion; then camera → XYZ → output space. | 3.6, 3.7 |
+| D-15 | M1 film base: optional `--base-rect`, else a high per-channel percentile of the roll. M2 replaces it with sampling outside the crop and inside the film. | 3.5 |
+| D-16 | Package names use the prefix `inverso-` (`inverso-core`, …), because a package called `core` clashes with the Rust `core` crate. | 2 |
+| D-17 | Color math (matrices, transfer curves) is pure Rust in `core` (also mirrored on the GPU). `lcms2` is used only in `io`, for input ICC profiles and for output ICC profiles. | 2, 3.7 |
+| D-18 | No nightly workflow (`nightly.yml`). Only tag-based releases and pre-releases. | 7.1, 7.4, 8 (M9) |
+
+## Progress
+
+Agents tick a prompt when it is done and add a short note if something stays open.
+
+### M0 — Foundation
+
+- [ ] [M0-01 Cargo workspace and toolchain](prompts/m0-foundation/01-workspace-and-toolchain.md)
+- [ ] [M0-02 CI workflow](prompts/m0-foundation/02-ci-workflow.md)
+- [ ] [M0-03 Shared image type and RAW decode spike](prompts/m0-foundation/03-image-type-and-raw-decode-spike.md)
+- [ ] [M0-04 First iced window with a decoded image](prompts/m0-foundation/04-app-image-window.md)
+- [ ] [M0-05 Canvas prototypes and iced_audio check](prompts/m0-foundation/05-canvas-prototypes.md)
+- [ ] [M0-06 Shader widget prototype](prompts/m0-foundation/06-shader-widget-prototype.md)
+- [ ] [M0-07 First release workflow (unsigned packages)](prompts/m0-foundation/07-release-workflow-alpha.md)
+- [ ] [M0-08 Test dataset layout and proxy tool](prompts/m0-foundation/08-test-dataset-layout-and-proxy-tool.md)
+- [ ] [M0-09 Annotation tool for reference crops](prompts/m0-foundation/09-annotation-tool.md)
+- [ ] **Manual step:** make proxies and annotations for at least 5 rolls (35mm and 120; C-41, B&W, E-6). Needed before M2.
+
+### M1 — C-41 engine on the command line
+
+- [ ] [M1-01 Complete decoding and linearization](prompts/m1-c41-cli/01-io-decoding-and-linearization.md)
+- [ ] [M1-02 Flat-field correction and resampling](prompts/m1-c41-cli/02-core-flat-field-and-resample.md)
+- [ ] [M1-03 Film base, density, and roll percentiles](prompts/m1-c41-cli/03-core-film-base-and-density.md)
+- [ ] [M1-04 Final tone curve and output color conversion](prompts/m1-c41-cli/04-core-tone-curve-and-output-color.md)
+- [ ] [M1-05 16-bit TIFF export with ICC profile](prompts/m1-c41-cli/05-io-tiff16-export-with-icc.md)
+- [ ] [M1-06 Project model and roll engine](prompts/m1-c41-cli/06-project-model-and-engine.md)
+- [ ] [M1-07 CLI `convert` command](prompts/m1-c41-cli/07-cli-convert-command.md)
+
+### M2 — Automatic frame detection
+
+- [ ] [M2-01 Rotation detection](prompts/m2-frame-detection/01-detect-rotation.md)
+- [ ] [M2-02 Image rectangle, film area, and inner margin](prompts/m2-frame-detection/02-detect-rectangle-and-margin.md)
+- [ ] [M2-03 Detection confidence](prompts/m2-frame-detection/03-detect-confidence.md)
+- [ ] [M2-04 Roll consensus](prompts/m2-frame-detection/04-roll-consensus.md)
+- [ ] [M2-05 Engine and CLI integration of frame detection](prompts/m2-frame-detection/05-engine-and-cli-integration.md)
+- [ ] [M2-06 Dataset metrics for frame detection](prompts/m2-frame-detection/06-dataset-metrics.md)
+
+### M3 — Basic GUI
+
+- [ ] [M3-01 App architecture, screens, and settings storage](prompts/m3-basic-gui/01-app-architecture-and-settings.md)
+- [ ] [M3-02 Roll import and roll settings screen](prompts/m3-basic-gui/02-import-and-roll-settings.md)
+- [ ] [M3-03 Analysis with progress](prompts/m3-basic-gui/03-analysis-progress.md)
+- [ ] [M3-04 Roll grid](prompts/m3-basic-gui/04-roll-grid.md)
+- [ ] [M3-05 Single-frame view (read-only)](prompts/m3-basic-gui/05-single-frame-view.md)
+- [ ] [M3-06 Project save/load and first public pre-release](prompts/m3-basic-gui/06-project-save-load-and-prerelease.md)
+
+### M4 — Small corrections
+
+- [ ] [M4-01 Per-frame overrides, undo/redo, copy/paste](prompts/m4-corrections/01-overrides-undo-copy-paste.md)
+- [ ] [M4-02 Editable crop overlay](prompts/m4-corrections/02-editable-crop-overlay.md)
+- [ ] [M4-03 Film base swatch and eyedropper](prompts/m4-corrections/03-film-base-swatch-eyedropper.md)
+- [ ] [M4-04 Density histograms with draggable markers](prompts/m4-corrections/04-density-histograms-with-markers.md)
+- [ ] [M4-05 Tone curve editor](prompts/m4-corrections/05-tone-curve-editor.md)
+- [ ] [M4-06 Per-frame correction sliders](prompts/m4-corrections/06-per-frame-correction-sliders.md)
+
+### M5 — B&W, E-6, and 120
+
+- [ ] [M5-01 B&W negative pipeline](prompts/m5-bw-e6-120/01-bw-pipeline.md)
+- [ ] [M5-02 E-6 slide pipeline](prompts/m5-bw-e6-120/02-e6-pipeline.md)
+- [ ] [M5-03 Border polarity in frame detection](prompts/m5-bw-e6-120/03-border-polarity.md)
+- [ ] [M5-04 120 formats and automatic aspect ratio](prompts/m5-bw-e6-120/04-format-120-and-auto-aspect.md)
+
+### M6 — Dust removal and automatic orientation
+
+- [ ] [M6-01 Dust and scratch detection](prompts/m6-dust-orientation/01-dust-detection.md)
+- [ ] [M6-02 Shape filter and dust mask](prompts/m6-dust-orientation/02-dust-shape-filter-and-mask.md)
+- [ ] [M6-03 Inpainting and engine integration](prompts/m6-dust-orientation/03-inpainting-and-engine.md)
+- [ ] [M6-04 Dust UI: mask overlay, brush, per-frame switch](prompts/m6-dust-orientation/04-dust-ui.md)
+- [ ] [M6-05 Orientation heuristics and roll rules](prompts/m6-dust-orientation/05-orientation-heuristics-and-roll-rules.md)
+- [ ] [M6-06 Orientation UI](prompts/m6-dust-orientation/06-orientation-ui.md)
+- [ ] [M6-07 Dust and orientation metrics](prompts/m6-dust-orientation/07-dust-and-orientation-metrics.md)
+- [ ] **Manual step:** annotate the full-resolution dust tiles (M6-07 explains how).
+- [ ] [M6-08 (optional) Orientation classifier with tract-onnx](prompts/m6-dust-orientation/08-optional-orientation-classifier.md)
+
+### M7 — Optional GPU processing
+
+- [ ] [M7-01 GPU context, Off/Auto/On setting, CPU fallback](prompts/m7-gpu/01-gpu-context-and-setting.md)
+- [ ] [M7-02 GPU pixel pipeline shaders](prompts/m7-gpu/02-gpu-pixel-pipeline-shaders.md)
+- [ ] [M7-03 GPU dust detection](prompts/m7-gpu/03-gpu-dust-detection.md)
+- [ ] [M7-04 GPU vs CPU comparison tests](prompts/m7-gpu/04-gpu-cpu-comparison-tests.md)
+- [ ] [M7-05 GPU output in the Shader widget, with image fallback](prompts/m7-gpu/05-shader-widget-display-and-fallback.md)
+
+### M8 — Metadata and full export
+
+- [ ] [M8-01 Roll metadata model and form](prompts/m8-metadata-export/01-metadata-model-and-roll-form.md)
+- [ ] [M8-02 Local preset library with autocomplete](prompts/m8-metadata-export/02-preset-library-autocomplete.md)
+- [ ] [M8-03 EXIF and XMP writer](prompts/m8-metadata-export/03-exif-xmp-writer.md)
+- [ ] [M8-04 Export formats and color spaces](prompts/m8-metadata-export/04-export-formats-and-color-spaces.md)
+- [ ] [M8-05 Export pipeline: file name templates, resize, presets](prompts/m8-metadata-export/05-export-pipeline-templates-presets.md)
+- [ ] [M8-06 Export UI](prompts/m8-metadata-export/06-export-ui.md)
+
+### M9 — Distribution
+
+- [ ] [M9-01 Linux AppImage, complete](prompts/m9-distribution/01-linux-appimage.md)
+- [ ] [M9-02 Windows MSI, complete](prompts/m9-distribution/02-windows-msi.md)
+- [ ] [M9-03 macOS app bundle and DMG (ad-hoc signed)](prompts/m9-distribution/03-macos-app-and-dmg.md)
+- [ ] [M9-04 Release publish job, complete](prompts/m9-distribution/04-release-publish-complete.md)
+- [ ] [M9-05 Release candidates and v1.0.0](prompts/m9-distribution/05-release-candidates-and-v1.md)
+
+## Open items
+
+- App icon: not available yet (M0-07 makes a placeholder).
