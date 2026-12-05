@@ -48,7 +48,7 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 
 ### M0 — Foundation
 
-- [ ] [M0-01 Cargo workspace and toolchain](prompts/m0-foundation/01-workspace-and-toolchain.md)
+- [x] [M0-01 Cargo workspace and toolchain](prompts/m0-foundation/01-workspace-and-toolchain.md) — `iced` is pinned in `[workspace.dependencies]` but no crate uses it yet; the cargo lint `unused_workspace_dependencies` is set to `allow` until all pinned crates are used.
 - [ ] [M0-02 CI workflow](prompts/m0-foundation/02-ci-workflow.md)
 - [ ] [M0-03 Shared image type and RAW decode spike](prompts/m0-foundation/03-image-type-and-raw-decode-spike.md)
 - [ ] [M0-04 First iced window with a decoded image](prompts/m0-foundation/04-app-image-window.md)

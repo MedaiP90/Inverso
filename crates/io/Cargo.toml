@@ -1,0 +1,12 @@
+[package]
+name = "inverso-io"
+description = "Decoding of RAW, TIFF, and JPEG files, export, metadata, and ICC profiles."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true

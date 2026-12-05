@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    ignore:
+      # iced and wgpu must change together, by hand.
+      - dependency-name: "iced"
+      - dependency-name: "iced_*"
+      - dependency-name: "wgpu"
+      - dependency-name: "wgpu-*"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
