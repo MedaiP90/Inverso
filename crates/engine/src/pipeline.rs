@@ -61,7 +61,7 @@ pub(crate) fn frame_stats(
         None => frame_sample_percentile(&proxy, DEFAULT_BASE_PERCENTILE),
     };
     if let Some(crop) = roll.crop {
-        proxy = crop_rotate(&proxy, crop, 0.0);
+        proxy = crop_rotate(&proxy, crop, roll.rotation);
     }
     Ok(FrameStats { base_sample, proxy })
 }
@@ -104,7 +104,7 @@ impl<'a> Pipeline<'a> {
             image = flat.apply(&image)?;
         }
         if let Some(crop) = self.roll.crop {
-            image = crop_rotate(&image, crop, 0.0);
+            image = crop_rotate(&image, crop, self.roll.rotation);
         }
         if let RenderSize::LongSide(long_side) = size {
             image = downscale(&image, long_side);

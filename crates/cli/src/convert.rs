@@ -1,0 +1,214 @@
+//! The `convert` command: build or load the roll, analyze it, export it.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+use anyhow::{Context, bail, ensure};
+use indicatif::ProgressBar;
+use inverso_engine::{Engine, EngineOptions, Progress, has_supported_extension};
+use inverso_project::{FilmFormat, FilmType, Frame, Roll};
+
+use crate::args::{ConvertArgs, FilmTypeArg};
+
+/// How a conversion ended without a fatal error.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// All frames are exported.
+    Complete,
+    /// Some frames failed or were not done because of a cancel.
+    Incomplete,
+}
+
+/// Runs the `convert` command. `bar` shows the progress, `cancel` stops it
+/// after the frames that are in work.
+pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow::Result<Outcome> {
+    if let Some(film_type) = args.film_type {
+        ensure_supported(film_type)?;
+    }
+    if let Some(jobs) = args.jobs {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(jobs.get())
+            .build_global()
+            .context("cannot start the worker threads")?;
+    }
+    let mut roll = load_roll(&args)?;
+    apply_settings(&mut roll, &args)?;
+    check_out_dir(&roll, &args.out)?;
+
+    let engine = Engine::new(EngineOptions::default());
+    let show = |progress: Progress| {
+        bar.set_length(progress.total as u64);
+        bar.set_position(progress.done as u64);
+    };
+    if roll.c41.is_none() {
+        bar.set_message("analyzing");
+        // The engine logs the frames that the analysis skips; the export
+        // fails on them again and lists them at the end.
+        engine.analyze(&mut roll, show)?;
+    }
+    if let Some(path) = &args.save_project {
+        inverso_project::save(&roll, path)?;
+        tracing::info!("project saved to {}", path.display());
+    }
+
+    bar.reset();
+    bar.set_message("exporting");
+    let indices: Vec<usize> = (0..roll.frames.len()).collect();
+    let report = engine.export(&roll, &indices, &args.out, show, cancel)?;
+    bar.finish_and_clear();
+
+    eprintln!(
+        "{} of {} frames written to {}",
+        report.written.len(),
+        indices.len(),
+        args.out.display()
+    );
+    for failure in &report.failures {
+        eprintln!(
+            "failed: {}: {}",
+            source_of(&roll, failure.index).display(),
+            chain(&failure.error)
+        );
+    }
+    if report.cancelled {
+        eprintln!("cancelled: the other frames were not converted");
+    }
+    Ok(if report.failures.is_empty() && !report.cancelled {
+        Outcome::Complete
+    } else {
+        Outcome::Incomplete
+    })
+}
+
+fn ensure_supported(film_type: FilmTypeArg) -> anyhow::Result<()> {
+    match film_type {
+        FilmTypeArg::C41 => Ok(()),
+        FilmTypeArg::Bw => bail!("film type `bw` is not supported yet; only `c41` is"),
+        FilmTypeArg::E6 => bail!("film type `e6` is not supported yet; only `c41` is"),
+    }
+}
+
+/// Loads the project file, or makes a new roll from the input files.
+fn load_roll(args: &ConvertArgs) -> anyhow::Result<Roll> {
+    if let Some(path) = &args.project {
+        return Ok(inverso_project::load(path)?);
+    }
+    let sources = input_files(&args.inputs, args.flat_field.as_deref())?;
+    let frames = (1..)
+        .zip(sources)
+        .map(|(number, source)| Frame::new(number, source))
+        .collect();
+    Ok(Roll::new(FilmType::C41, FilmFormat::Mm35, frames))
+}
+
+/// Lists the scan files: all supported files of one folder sorted by name,
+/// or the given files in their order. The flat-field photo is not a frame.
+fn input_files(inputs: &[PathBuf], flat_field: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
+    let files = match inputs {
+        [dir] if dir.is_dir() => {
+            let mut files = Vec::new();
+            for entry in fs::read_dir(dir)
+                .with_context(|| format!("cannot read the folder {}", dir.display()))?
+            {
+                let path = entry?.path();
+                if path.is_file() && !is_hidden(&path) && has_supported_extension(&path) {
+                    files.push(path);
+                }
+            }
+            files.sort();
+            let flat = flat_field.and_then(|path| path.canonicalize().ok());
+            files.retain(|path| flat.is_none() || path.canonicalize().ok() != flat);
+            ensure!(
+                !files.is_empty(),
+                "the folder {} has no supported image files",
+                dir.display()
+            );
+            files
+        }
+        _ => {
+            for path in inputs {
+                ensure!(
+                    path.is_file(),
+                    "{} is not a file; give one folder or a list of files",
+                    path.display()
+                );
+            }
+            inputs.to_vec()
+        }
+    };
+    Ok(files)
+}
+
+/// Applies the roll settings of the command line. A changed setting makes
+/// the stored analysis invalid, so the roll is analyzed again.
+fn apply_settings(roll: &mut Roll, args: &ConvertArgs) -> anyhow::Result<()> {
+    let changed = args.flat_field.is_some()
+        || args.base_rect.is_some()
+        || args.crop.is_some()
+        || args.rotate.is_some();
+    if let Some(path) = &args.flat_field {
+        roll.flat_field = Some(path.clone());
+    }
+    if let Some(rect) = args.base_rect {
+        roll.film_base_rect = Some(rect);
+    }
+    if let Some(rect) = args.crop {
+        roll.crop = Some(rect);
+    }
+    if let Some(degrees) = args.rotate {
+        roll.rotation = degrees;
+    }
+    if changed {
+        roll.c41 = None;
+    }
+    ensure!(
+        roll.rotation == 0.0 || roll.crop.is_some(),
+        "--rotate needs a crop (--crop)"
+    );
+    ensure!(!roll.frames.is_empty(), "the roll has no frames");
+    Ok(())
+}
+
+/// Refuses an output folder that holds input scans, so the export can
+/// never mix its files with the scans.
+fn check_out_dir(roll: &Roll, out: &Path) -> anyhow::Result<()> {
+    let Ok(out) = out.canonicalize() else {
+        return Ok(()); // It does not exist yet, so it holds no scan.
+    };
+    for frame in &roll.frames {
+        let folder = frame.source.parent().map(|dir| {
+            if dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                dir
+            }
+        });
+        if folder.and_then(|dir| dir.canonicalize().ok()).as_ref() == Some(&out) {
+            bail!(
+                "the output folder {} holds input scans; choose another folder",
+                out.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Hidden files are never scans: for example the `._*` metadata files that
+/// macOS writes next to each file on non-Apple drives.
+fn is_hidden(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+}
+
+fn source_of(roll: &Roll, index: usize) -> &Path {
+    &roll.frames[index].source
+}
+
+/// The error and its causes on one line.
+fn chain(error: &dyn std::error::Error) -> String {
+    std::iter::successors(Some(error), |error| error.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ")
+}

@@ -67,6 +67,10 @@ pub struct Roll {
     /// Manual crop of all frames, in normalized source coordinates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<NormRect>,
+    /// Fine rotation of the crop in degrees, positive = clockwise. It has
+    /// an effect only together with `crop`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation: f32,
     /// Area with only film base. Without it, the analysis uses a high
     /// percentile of each frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -90,6 +94,7 @@ impl Roll {
             format,
             flat_field: None,
             crop: None,
+            rotation: 0.0,
             film_base_rect: None,
             end_point_percentiles: EndPointPercentiles::default(),
             curve: ToneCurve::default(),
@@ -97,4 +102,9 @@ impl Roll {
             frames,
         }
     }
+}
+
+/// Lets the project file omit a rotation of zero.
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
 }

@@ -6,7 +6,9 @@ mod icc;
 mod raster;
 mod raw;
 
-pub use decode::{DecodeWarning, DecodedFrame, SourceInfo, SourceKind, decode};
+pub use decode::{
+    DecodeWarning, DecodedFrame, SourceInfo, SourceKind, decode, has_supported_extension,
+};
 pub use export::{ExportError, TiffCompression, TiffOptions, export_tiff16};
 
 use std::error::Error as StdError;

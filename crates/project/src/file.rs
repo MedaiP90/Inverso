@@ -213,6 +213,7 @@ mod tests {
             width: 0.9,
             height: 0.8,
         });
+        roll.rotation = -0.5;
         roll.curve.points.push(CurvePoint::new(0.3, 0.25));
         roll.c41 = Some(C41Params {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
@@ -237,6 +238,7 @@ mod tests {
         assert!(text.starts_with("schema_version = 1\n"), "{text}");
         assert!(text.contains("source = \"scans/001.raf\""), "{text}");
         assert!(text.contains("flat_field = \"../flat.raf\""), "{text}");
+        assert!(text.contains("rotation = -0.5"), "{text}");
         assert_eq!(load(&path).unwrap(), roll);
         fs::remove_dir_all(dir).unwrap();
     }

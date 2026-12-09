@@ -110,6 +110,18 @@ fn detect_kind(path: &Path, bytes: &[u8]) -> SourceKind {
     }
 }
 
+/// Returns `true` if the file extension is one of a format that
+/// [`decode`] can read: TIFF, JPEG, DNG, or a camera RAW format.
+pub fn has_supported_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    ["tif", "tiff", "jpg", "jpeg"]
+        .iter()
+        .chain(rawler::decoders::supported_extensions())
+        .any(|known| ext.eq_ignore_ascii_case(known))
+}
+
 fn has_tiff_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -152,6 +164,16 @@ mod tests {
             detect_kind(Path::new("scan.RAF"), b"FUJIFILMCCD-RAW "),
             SourceKind::Raw
         );
+    }
+
+    #[test]
+    fn supported_extension_ignores_case_and_rejects_others() {
+        for name in ["a.tif", "a.TIFF", "a.jpeg", "a.RAF", "a.dng", "a.nef"] {
+            assert!(has_supported_extension(Path::new(name)), "{name}");
+        }
+        for name in ["a.txt", "roll.inverso.toml", "noext"] {
+            assert!(!has_supported_extension(Path::new(name)), "{name}");
+        }
     }
 
     #[test]

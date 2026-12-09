@@ -8,7 +8,9 @@ use std::path::Path;
 
 pub use engine::{Engine, EngineOptions, ExportReport, Progress};
 pub use error::{EngineError, FrameError, FrameFailure};
-pub use inverso_io::{DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind};
+pub use inverso_io::{
+    DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,
+};
 pub use pipeline::RenderSize;
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.
