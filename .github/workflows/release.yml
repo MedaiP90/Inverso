@@ -1,0 +1,210 @@
+name: Release
+
+# A tag "v*" builds unsigned packages for Linux, Windows and macOS and publishes
+# a GitHub release. A manual run builds the packages without a release (dry run).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        shell: bash
+        run: |
+          # The first "version =" line of the root Cargo.toml is workspace.package.version.
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error file=Cargo.toml::Cannot read workspace.package.version"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
+            exit 1
+          fi
+          case "$version" in
+            *-*) prerelease=true ;;
+            *) prerelease=false ;;
+          esac
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: check
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      # The runner has no FUSE, so the AppImage tools extract themselves before they run.
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+      - run: cargo build --release --locked -p inverso-app -p inverso-cli
+      - name: Build the AppImage
+        shell: bash
+        run: |
+          curl -fsSLO https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fsSLO https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage appimagetool-x86_64.AppImage
+          install -Dm644 packaging/linux/io.github.MedaiP90.Inverso.metainfo.xml \
+            AppDir/usr/share/metainfo/io.github.MedaiP90.Inverso.metainfo.xml
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir \
+            --executable target/release/inverso \
+            --desktop-file packaging/linux/io.github.MedaiP90.Inverso.desktop \
+            --icon-file icon/io.github.MedaiP90.Inverso.svg
+          ./appimagetool-x86_64.AppImage AppDir "Inverso-$VERSION-x86_64.AppImage"
+      - name: Archive the CLI
+        shell: bash
+        run: tar -czf "inverso-cli-$VERSION-linux-x86_64.tar.gz" -C target/release inverso-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            Inverso-*.AppImage
+            inverso-cli-*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+      - run: cargo build --release --locked -p inverso-app -p inverso-cli
+      - name: Install cargo-wix and the WiX Toolset v3
+        shell: bash
+        run: |
+          cargo install cargo-wix --locked
+          curl -fsSLo wix.zip https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip
+          mkdir wix-bin
+          unzip -q wix.zip -d wix-bin
+      - name: Build the MSI
+        shell: bash
+        run: |
+          # MSI versions must be numbers only, so drop the pre-release suffix.
+          cargo wix -p inverso-app --no-build --nocapture \
+            --bin-path wix-bin \
+            --install-version "${VERSION%%-*}" \
+            --output "Inverso-$VERSION-x86_64.msi"
+      - name: Archive the CLI
+        shell: pwsh
+        run: Compress-Archive -Path target/release/inverso-cli.exe -DestinationPath "inverso-cli-$env:VERSION-windows-x86_64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            Inverso-*.msi
+            inverso-cli-*.zip
+          if-no-files-found: error
+
+  macos:
+    needs: check
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build both architectures
+        shell: bash
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target" -p inverso-app -p inverso-cli
+          done
+      - name: Join the architectures
+        shell: bash
+        run: |
+          mkdir -p universal
+          for bin in inverso inverso-cli; do
+            lipo -create -output "universal/$bin" \
+              "target/aarch64-apple-darwin/release/$bin" \
+              "target/x86_64-apple-darwin/release/$bin"
+          done
+      - name: Make and sign Inverso.app
+        shell: bash
+        run: |
+          app=Inverso.app/Contents
+          mkdir -p "$app/MacOS" "$app/Resources"
+          cp universal/inverso "$app/MacOS/inverso"
+          # Bundle versions must be numbers only, so drop the pre-release suffix.
+          sed "s/@VERSION@/${VERSION%%-*}/g" packaging/macos/Info.plist > "$app/Info.plist"
+          iconset=Inverso.iconset
+          mkdir "$iconset"
+          for size in 16 32 128 256; do
+            sips -z "$size" "$size" icon/io.github.MedaiP90.Inverso.png --out "$iconset/icon_${size}x${size}.png"
+            double=$((size * 2))
+            sips -z "$double" "$double" icon/io.github.MedaiP90.Inverso.png --out "$iconset/icon_${size}x${size}@2x.png"
+          done
+          cp icon/io.github.MedaiP90.Inverso.png "$iconset/icon_512x512.png"
+          iconutil -c icns "$iconset" -o "$app/Resources/Inverso.icns"
+          # Ad-hoc signature: no Developer ID, but arm64 binaries do not run without a signature.
+          codesign --force --deep -s - Inverso.app
+          codesign --verify --deep --strict Inverso.app
+          codesign --force -s - universal/inverso-cli
+      - name: Make the DMG
+        shell: bash
+        run: |
+          mkdir dmg
+          cp -R Inverso.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname Inverso -srcfolder dmg -format UDZO -ov "Inverso-$VERSION-universal.dmg"
+      - name: Archive the CLI
+        shell: bash
+        run: tar -czf "inverso-cli-$VERSION-macos-universal.tar.gz" -C universal inverso-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            Inverso-*.dmg
+            inverso-cli-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [check, linux, windows, macos]
+    # A manual run is a dry run: it builds the packages but does not publish them.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Make SHA256SUMS
+        working-directory: dist
+        run: sha256sum -- * > SHA256SUMS
+      - name: Write the release notes
+        shell: bash
+        run: |
+          if [ "${{ needs.check.outputs.prerelease }}" = "true" ]; then
+            {
+              echo "This is a test version. Do not use it for important work."
+              echo
+              echo "The packages are not signed: the macOS app has an ad-hoc signature only, and the Windows MSI has no signature."
+              echo "Your system can show a warning when you open them."
+            } > notes.md
+          else
+            echo "Inverso ${{ needs.check.outputs.version }}" > notes.md
+          fi
+      - uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ needs.check.outputs.prerelease }}
+          body_path: notes.md
+          files: dist/*
+          fail_on_unmatched_files: true

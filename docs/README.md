@@ -61,7 +61,7 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 - [x] [M0-04 First iced window with a decoded image](prompts/m0-foundation/04-app-image-window.md) — Tested on Linux by the user: open from the command line, zoom, pan, and responsive UI during decode work with `wgpu` and `ICED_BACKEND=tiny-skia` (slower, as expected). Drag and drop works under X11 only, not on Wayland (see D-21). Windows and macOS are not tested (CI only builds them). The preview uses nearest-pixel downscale and a plain 2.2 gamma.
 - [x] [M0-05 Canvas prototypes and iced_audio check](prompts/m0-foundation/05-canvas-prototypes.md) — Histogram, curve editor, and crop overlay are `canvas::Program` types in `crates/app/src/widgets/`, with the demo `widgets_demo`. `iced_audio` 0.17.1 supports iced 0.14 from crates.io (see `notes/iced-audio.md`); it is not added yet. Dragging is smooth on Linux (checked by the user). Open: the curve uses straight segments until the real curve exists in `core`; the crop clamps only the unrotated rectangle to the image.
 - [x] [M0-06 Shader widget prototype](prompts/m0-foundation/06-shader-widget-prototype.md) — `shader_demo` shows an `Rgba32Float` test pattern with the iced `Shader` widget and zooms with the mouse wheel. Findings for M7 in `notes/shader-widget.md`: the texture lives on the iced device, and `Device`/`Queue` are `Clone`, so the `gpu` crate can share it without `unsafe`. Tested on Linux by the user: pattern, wheel zoom, and window resize work. Windows and macOS are not tested (CI only builds them).
-- [ ] [M0-07 First release workflow (unsigned packages)](prompts/m0-foundation/07-release-workflow-alpha.md)
+- [x] [M0-07 First release workflow (unsigned packages)](prompts/m0-foundation/07-release-workflow-alpha.md) — `.github/workflows/release.yml`; packaging files in `packaging/`, the MSI source in `crates/app/wix/main.wxs` (cargo-wix looks in the package folder), the app icon from `icon/`. Version set to `0.0.1-alpha.1` for the test tag. Open: the workflow did not run yet (the user checks the `v0.0.1-alpha.1` pre-release); `actionlint` and `appstreamcli` were not run locally; the MSI has no icon and no license page.
 - [ ] [M0-08 Test dataset layout and proxy tool](prompts/m0-foundation/08-test-dataset-layout-and-proxy-tool.md)
 - [ ] [M0-09 Annotation tool for reference crops](prompts/m0-foundation/09-annotation-tool.md)
 - [ ] **Manual step:** make proxies and annotations for at least 5 rolls (35mm and 120; C-41, B&W, E-6). Include the cases of `inverso-frame-detection.md` 11.1: holder visible on all sides, holder touching the image area on one side, underexposed and overexposed frames, dark image edges. Needed before M2.
@@ -151,6 +151,5 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 
 ## Open items
 
-- App icon: not available yet (M0-07 makes a placeholder).
 - "Advanced" panel for the detection parameters (`inverso-frame-detection.md` 9): no prompt yet. The parameters are stored in the roll settings from M2-07.
 - File drag and drop on Wayland: blocked by winit (no Wayland drop events in 0.30). Check again when iced moves to a newer winit.
