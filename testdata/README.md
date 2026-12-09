@@ -15,8 +15,8 @@ are in the repository.
 | Item | Max size |
 |---|---|
 | One proxy (`frames/<n>.tif`) | 5 MB |
-| One roll | 25 MB (about 9 frames at 1000 px) |
-| Full dataset (`testdata/`) | 150 MB |
+| One roll | 20 MB (about 6 frames at 1000 px) |
+| Full dataset (`testdata/`) | 80 MB |
 
 A 35mm proxy at 1000 px is about 2.7 MB. Select the frames that show the hard
 cases for detection. Do not add full rolls. Check the size with
@@ -50,7 +50,7 @@ current version is `1`. The code refuses files with another version.
 - Linear camera RGB: no tone curve, no color conversion.
 - White balance: proxies made from 2026-12-09 on have the fixed daylight (D65)
   multipliers of the decoder, scaled down by the largest multiplier so that
-  the white balance does not clip. The 56 older proxies have no white
+  the white balance does not clip. The 24 older proxies have no white
   balance. The sidecar matrix is correct for both.
 - Values are clipped to 0.0–1.0.
 - No ICC profile. Read proxies with `inverso_testdata::read_proxy`, not with
@@ -58,7 +58,9 @@ current version is `1`. The code refuses files with another version.
 - Long side 1000 px (area-average downscale). The aspect ratio of the scan
   stays.
 - Sensor orientation: the EXIF orientation is not applied.
-- Numbered `01`, `02`, … in the sorted order of the source file names.
+- Numbered `01`, `02`, … in the sorted order of the source file names. A
+  roll can have gaps in the numbers, after frames were removed to keep the
+  size budget.
 
 ### `frames/<n>.json`
 
@@ -117,7 +119,7 @@ Written by the annotation tool (`tools/annotate`).
 
 ## Add a new roll
 
-1. Select at most 9 frames. Copy their scans (RAW, or 16-bit linear TIFF) to
+1. Select 4 to 6 frames: the roll consensus needs at least 4. Copy their scans (RAW, or 16-bit linear TIFF) to
    a new folder outside the repository. Put only scan files in it: other
    files (for example `.xmp`) stop the tool.
 2. Make the proxies:
