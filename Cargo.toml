@@ -19,6 +19,8 @@ rawler = "0.8.0"
 image = { version = "0.25.10", default-features = false, features = ["tiff", "png"] }
 # iced and wgpu must change together, by hand: keep the exact pin.
 iced = { version = "=0.14.0", features = ["wgpu", "tiny-skia", "canvas", "image-without-codecs"] }
+# Same crate version as iced_wgpu uses (`cargo tree -i wgpu`), so the types match the renderer.
+wgpu = { version = "=27.0.1", default-features = false, features = ["std", "wgsl"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

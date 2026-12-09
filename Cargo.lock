@@ -1593,6 +1593,7 @@ dependencies = [
  "inverso-engine",
  "tracing",
  "tracing-subscriber",
+ "wgpu",
 ]
 
 [[package]]
