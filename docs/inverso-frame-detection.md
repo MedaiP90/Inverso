@@ -418,7 +418,7 @@ The dataset has at least 5 rolls:
 - at least one roll with the holder touching the image area on one side;
 - frames that are underexposed, overexposed, and with dark image edges.
 
-Each frame has a **reference geometry** made manually: rotation and four corners.
+Each frame has a **reference geometry**: rotation and crop. It starts from the detection output, and the user reviews and corrects it (D-28).
 
 ### 11.2 Metrics
 
