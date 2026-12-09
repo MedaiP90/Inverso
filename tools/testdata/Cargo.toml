@@ -9,9 +9,11 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+inverso-core = { path = "../../crates/core" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tiff.workspace = true
 
 [lints]
 workspace = true

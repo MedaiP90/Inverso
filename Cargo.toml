@@ -21,7 +21,9 @@ clap = { version = "4", features = ["derive"] }
 # Same crate version as `image` uses, so only one copy is built.
 tiff = { version = "0.11.3", default-features = false, features = ["deflate"] }
 rawler = "0.8.0"
-image = { version = "0.25.10", default-features = false, features = ["tiff", "png"] }
+# Input ICC profiles (and later output profiles). Used only in `inverso-io`.
+lcms2 = "6.3.0"
+image = { version = "0.25.10", default-features = false, features = ["tiff", "png", "jpeg"] }
 # iced and wgpu must change together, by hand: keep the exact pin.
 iced = { version = "=0.14.0", features = ["wgpu", "tiny-skia", "canvas", "image-without-codecs"] }
 # Same crate version as iced_wgpu uses (`cargo tree -i wgpu`), so the types match the renderer.

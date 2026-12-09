@@ -5,6 +5,8 @@ use std::slice::ChunksExact;
 use rayon::slice::ChunksExact as ParChunksExact;
 use rayon::slice::ParallelSlice;
 
+use crate::color::Matrix3;
+
 /// Number of channels in a [`LinearImage`] pixel.
 pub const CHANNELS: usize = 3;
 
@@ -102,19 +104,12 @@ impl LinearImage {
     }
 }
 
-/// 3x3 color matrix, row-major. Multiply a column vector: `out = m * rgb`.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct Matrix3(pub [[f32; 3]; 3]);
-
-impl Matrix3 {
-    /// The identity matrix.
-    pub const IDENTITY: Self = Self([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-}
-
 /// Decoded input image in linear camera RGB, with its camera-to-XYZ matrix.
 ///
-/// The matrix travels with the image, because the pipeline converts to the
-/// output color space only after the inversion.
+/// The matrix gives XYZ with a D65 white. For TIFF and JPEG input, "camera
+/// RGB" is the RGB space of the file. The matrix travels with the image,
+/// because the pipeline converts to the output color space only after the
+/// inversion.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CameraImage {
     pub image: LinearImage,

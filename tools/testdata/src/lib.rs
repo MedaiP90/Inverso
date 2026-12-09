@@ -3,10 +3,15 @@
 //! The quality metrics and the developer tools read and write these files.
 //! `testdata/README.md` describes the layout and the meaning of each field.
 
+use std::fs::File;
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
+use inverso_core::LinearImage;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use tiff::ColorType;
+use tiff::decoder::{Decoder, DecodingResult, Limits};
 
 /// Schema version of all dataset files. Increase it when a format changes.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -31,6 +36,16 @@ pub enum TestdataError {
 
     #[error("{path} has schema version {found}, but this tool reads only version {SCHEMA_VERSION}")]
     SchemaVersion { path: PathBuf, found: u32 },
+
+    #[error("cannot decode proxy {path}")]
+    Tiff {
+        path: PathBuf,
+        #[source]
+        source: tiff::TiffError,
+    },
+
+    #[error("proxy {path} is not a 16-bit RGB TIFF of the expected size")]
+    ProxyFormat { path: PathBuf },
 }
 
 /// Metadata of one roll (`roll.json`). The user writes it by hand.
@@ -143,6 +158,44 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), TestdataEr
         path: path.to_owned(),
         source,
     })
+}
+
+/// Reads a proxy image (`frames/<n>.tif`) as linear camera RGB.
+///
+/// Proxies have no ICC profile, so the general decoder would read them as
+/// sRGB. This reader uses the values as they are. The camera matrix is in
+/// the sidecar `frames/<n>.json`.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or is not a 16-bit RGB TIFF.
+pub fn read_proxy(path: &Path) -> Result<LinearImage, TestdataError> {
+    let file = File::open(path).map_err(|source| TestdataError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let tiff_error = |source| TestdataError::Tiff {
+        path: path.to_owned(),
+        source,
+    };
+    let mut decoder = Decoder::new(BufReader::new(file))
+        .map_err(tiff_error)?
+        .with_limits(Limits::unlimited());
+    let (width, height) = decoder.dimensions().map_err(tiff_error)?;
+    let format_error = || TestdataError::ProxyFormat {
+        path: path.to_owned(),
+    };
+    if decoder.colortype().map_err(tiff_error)? != ColorType::RGB(16) {
+        return Err(format_error());
+    }
+    let DecodingResult::U16(values) = decoder.read_image().map_err(tiff_error)? else {
+        return Err(format_error());
+    };
+    let data = values
+        .into_iter()
+        .map(|value| f32::from(value) / f32::from(u16::MAX))
+        .collect();
+    LinearImage::try_new(width as usize, height as usize, data).map_err(|_| format_error())
 }
 
 #[cfg(test)]

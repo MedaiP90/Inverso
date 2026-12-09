@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, ensure};
 use clap::Parser;
-use inverso_core::LinearImage;
+use inverso_core::{LinearImage, Matrix3};
 use inverso_testdata::{FrameInfo, SCHEMA_VERSION};
 use rayon::prelude::*;
 use tiff::encoder::colortype::RGB16;
@@ -95,9 +95,19 @@ fn ensure_no_frames(frames_dir: &Path) -> anyhow::Result<()> {
 
 /// Decodes one scan and writes its proxy TIFF and sidecar.
 fn make_proxy(input: &Path, frames_dir: &Path, name: &str, long_side: usize) -> anyhow::Result<()> {
-    let frame = inverso_engine::load_frame(input)?;
+    let decoded = inverso_engine::load_frame(input)?;
+    let frame = decoded.camera_image;
     let (width, height) = proxy_size(frame.image.width(), frame.image.height(), long_side);
-    let proxy = resize_area(&frame.image, width, height);
+    // White balance multipliers push values above 1.0, and the 16-bit proxy clips there.
+    // Scale down by the largest multiplier; the matrix gets the inverse scale.
+    let headroom = decoded.white_balance.into_iter().fold(1.0, f32::max);
+    let resized = resize_area(&frame.image, width, height);
+    let scaled = resized
+        .rows()
+        .flatten()
+        .map(|value| value / headroom)
+        .collect();
+    let proxy = LinearImage::try_new(width, height, scaled)?;
 
     write_tiff16(&frames_dir.join(format!("{name}.tif")), &proxy)?;
     let info = FrameInfo {
@@ -106,7 +116,7 @@ fn make_proxy(input: &Path, frames_dir: &Path, name: &str, long_side: usize) -> 
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
             .unwrap_or_default(),
-        camera_to_xyz: frame.camera_to_xyz.0,
+        camera_to_xyz: (frame.camera_to_xyz * Matrix3::diagonal([headroom; 3])).0,
     };
     inverso_testdata::write_json(&frames_dir.join(format!("{name}.json")), &info)?;
     tracing::info!(%name, source = %input.display(), width, height, "wrote proxy");
@@ -140,16 +150,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn proxy_tiff_is_read_back_by_the_decoder() {
+    fn proxy_tiff_is_read_back_by_the_proxy_reader() {
         let values = vec![0.0, 0.25, 0.5, 0.75, 1.0, 2.0];
         let image = LinearImage::try_new(2, 1, values).unwrap();
         let path = std::env::temp_dir().join("inverso-make-proxies-test.tif");
 
         write_tiff16(&path, &image).unwrap();
-        let decoded = inverso_engine::load_frame(&path);
+        let decoded = inverso_testdata::read_proxy(&path);
         std::fs::remove_file(&path).unwrap();
 
-        let decoded = decoded.unwrap().image;
+        let decoded = decoded.unwrap();
         let expected = [[0.0, 0.25, 0.5], [0.75, 1.0, 1.0]];
         for (x, want) in expected.iter().enumerate() {
             let got = decoded.pixel(x, 0).unwrap();

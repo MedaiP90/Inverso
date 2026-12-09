@@ -11,7 +11,9 @@ publish = false
 [dependencies]
 inverso-core = { path = "../core" }
 image.workspace = true
+lcms2.workspace = true
 rawler.workspace = true
+tiff.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

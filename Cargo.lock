@@ -908,6 +908,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 
 [[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1693,7 +1699,6 @@ dependencies = [
  "clap",
  "iced",
  "inverso-app",
- "inverso-engine",
  "inverso-testdata",
  "tracing",
  "tracing-subscriber",
@@ -1749,8 +1754,10 @@ version = "0.0.1-alpha.2"
 dependencies = [
  "image",
  "inverso-core",
+ "lcms2",
  "rawler",
  "thiserror 2.0.21",
+ "tiff",
  "tracing",
 ]
 
@@ -1781,9 +1788,11 @@ version = "0.0.1-alpha.2"
 name = "inverso-testdata"
 version = "0.0.1-alpha.2"
 dependencies = [
+ "inverso-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tiff",
 ]
 
 [[package]]
@@ -2105,6 +2114,29 @@ name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
+name = "lcms2"
+version = "6.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "678106a51fa289d2c059f8594a7b980b4f3ac396c22d60094587dad7ab952f41"
+dependencies = [
+ "bytemuck",
+ "foreign-types",
+ "lcms2-sys",
+]
+
+[[package]]
+name = "lcms2-sys"
+version = "4.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a0fc4c537f27eb6fd5497862c47072f731c96fc914eba9f63f385240d5978b3"
+dependencies = [
+ "cc",
+ "dunce",
+ "libc",
+ "pkg-config",
+]
 
 [[package]]
 name = "libc"

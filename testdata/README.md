@@ -47,8 +47,14 @@ current version is `1`. The code refuses files with another version.
 ### `frames/<n>.tif`
 
 - 16-bit RGB TIFF, Deflate compression with the horizontal predictor (lossless).
-- Linear camera RGB: no white balance, no tone curve, no color conversion.
-  Values are clipped to 0.0–1.0.
+- Linear camera RGB: no tone curve, no color conversion.
+- White balance: proxies made from 2026-12-09 on have the fixed daylight (D65)
+  multipliers of the decoder, scaled down by the largest multiplier so that
+  the white balance does not clip. The 56 older proxies have no white
+  balance. The sidecar matrix is correct for both.
+- Values are clipped to 0.0–1.0.
+- No ICC profile. Read proxies with `inverso_testdata::read_proxy`, not with
+  the general decoder: the decoder reads a TIFF without a profile as sRGB.
 - Long side 1000 px (area-average downscale). The aspect ratio of the scan
   stays.
 - Sensor orientation: the EXIF orientation is not applied.
@@ -67,8 +73,9 @@ frame, so `roll.json` stays a hand-written file, and a roll can mix sources.
 }
 ```
 
-`camera_to_xyz` is row-major (`xyz = m * rgb`). It is the identity matrix
-for TIFF sources.
+`camera_to_xyz` is row-major (`xyz = m * rgb`) and gives XYZ with a D65
+white. It includes the white balance and the scale of the proxy values. Older
+sidecars of TIFF sources have the identity matrix.
 
 ### `roll.json`
 

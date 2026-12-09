@@ -92,7 +92,7 @@ fn decode_preview(file: &std::path::Path) -> Result<image::Handle, String> {
         tracing::error!("{message}");
         message
     })?;
-    let preview = to_rgba_preview(&frame.image);
+    let preview = to_rgba_preview(&frame.camera_image.image);
     Ok(image::Handle::from_rgba(
         preview.width,
         preview.height,

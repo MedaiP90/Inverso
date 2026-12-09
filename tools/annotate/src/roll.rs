@@ -66,8 +66,8 @@ impl Roll {
 /// Decodes one proxy and makes its gamma preview. A negative is inverted,
 /// so the user can see the image content.
 fn load_frame(path: &Path, negative: bool) -> anyhow::Result<Frame> {
-    let decoded = inverso_engine::load_frame(path)?;
-    let mut preview = to_rgba_preview(&decoded.image);
+    let image = inverso_testdata::read_proxy(path)?;
+    let mut preview = to_rgba_preview(&image);
     if negative {
         invert_rgb(&mut preview.pixels);
     }

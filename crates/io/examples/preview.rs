@@ -1,4 +1,4 @@
-//! Debug helper: decodes a RAW or TIFF file and writes an 8-bit PNG preview.
+//! Debug helper: decodes a RAW, DNG, TIFF, or JPEG file and writes an 8-bit PNG preview.
 //!
 //! Usage: `cargo run -p inverso-io --example preview -- <input> <output.png>`
 //!
@@ -9,7 +9,7 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use image::RgbImage;
-use inverso_io::{decode_raw, decode_tiff};
+use inverso_io::decode;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args_os().skip(1).map(PathBuf::from);
@@ -17,16 +17,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("usage: preview <input> <output.png>".into());
     };
 
-    let is_tiff = input
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("tif") || ext.eq_ignore_ascii_case("tiff"));
-    let decoded = if is_tiff {
-        decode_tiff(&input)?
-    } else {
-        decode_raw(&input)?
-    };
-    let image = decoded.image;
+    let image = decode(&input)?.camera_image.image;
 
     let bytes: Vec<u8> = image
         .rows()
