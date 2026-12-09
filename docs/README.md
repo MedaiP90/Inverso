@@ -41,6 +41,7 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-16 | Package names use the prefix `inverso-` (`inverso-core`, …), because a package called `core` clashes with the Rust `core` crate. | 2 |
 | D-17 | Color math (matrices, transfer curves) is pure Rust in `core` (also mirrored on the GPU). `lcms2` is used only in `io`, for input ICC profiles and for output ICC profiles. | 2, 3.7 |
 | D-18 | No nightly workflow (`nightly.yml`). Only tag-based releases and pre-releases. | 7.1, 7.4, 8 (M9) |
+| D-19 | Third-party GitHub Actions are pinned to a major version tag (for example `@v2`), not to a commit SHA. Exception: `dtolnay/rust-toolchain@master` with the `toolchain` input, because that action has no major tags. | 7.2 |
 
 ## Progress
 
@@ -49,7 +50,7 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 ### M0 — Foundation
 
 - [x] [M0-01 Cargo workspace and toolchain](prompts/m0-foundation/01-workspace-and-toolchain.md) — `iced` is pinned in `[workspace.dependencies]` but no crate uses it yet; the cargo lint `unused_workspace_dependencies` is set to `allow` until all pinned crates are used.
-- [ ] [M0-02 CI workflow](prompts/m0-foundation/02-ci-workflow.md)
+- [x] [M0-02 CI workflow](prompts/m0-foundation/02-ci-workflow.md) — green run on Linux, Windows, and macOS not verified yet; the user must push `develop` and check it. `actionlint` was not run.
 - [ ] [M0-03 Shared image type and RAW decode spike](prompts/m0-foundation/03-image-type-and-raw-decode-spike.md)
 - [ ] [M0-04 First iced window with a decoded image](prompts/m0-foundation/04-app-image-window.md)
 - [ ] [M0-05 Canvas prototypes and iced_audio check](prompts/m0-foundation/05-canvas-prototypes.md)

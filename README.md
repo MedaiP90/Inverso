@@ -4,6 +4,8 @@
 
 # Inverso
 
+[![CI](https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml/badge.svg)](https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml)
+
 Inverso converts film negatives to positives. You scan the film with a DSLR or mirrorless camera. Then Inverso processes the full roll automatically.
 
 > **Status:** early development. The app is not ready for use yet. See the [development plan](docs/inverso-development-plan.md).
