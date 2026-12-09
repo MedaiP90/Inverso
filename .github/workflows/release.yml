@@ -64,6 +64,8 @@ jobs:
             --executable target/release/inverso \
             --desktop-file packaging/linux/io.github.MedaiP90.Inverso.desktop \
             --icon-file icon/io.github.MedaiP90.Inverso.svg
+          # appimagetool makes .DirIcon only from a PNG or XPM in the top level of the AppDir.
+          cp icon/io.github.MedaiP90.Inverso.png AppDir/
           ./appimagetool-x86_64.AppImage AppDir "Inverso-$VERSION-x86_64.AppImage"
       - name: Archive the CLI
         shell: bash
@@ -90,8 +92,8 @@ jobs:
         run: |
           cargo install cargo-wix --locked
           curl -fsSLo wix.zip https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip
-          mkdir wix-bin
-          unzip -q wix.zip -d wix-bin
+          # Git Bash on the runner has no unzip, but the runner has 7-Zip.
+          7z x wix.zip -owix-bin -y
       - name: Build the MSI
         shell: bash
         run: |
