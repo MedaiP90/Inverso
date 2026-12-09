@@ -13,6 +13,9 @@ rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [features]
 # Exposes synthetic test images to the tests of other crates.
 test-utils = []

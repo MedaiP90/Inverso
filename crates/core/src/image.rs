@@ -32,7 +32,8 @@ pub enum ImageError {
 /// Linear `f32` RGB image, interleaved and row-major.
 ///
 /// Use this type for all processing steps. The values are scene-linear and
-/// are not clamped.
+/// are not clamped. Only the final output image holds encoded values (see
+/// [`OutputTransform::render`](crate::output::OutputTransform::render)).
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinearImage {
     width: usize,
@@ -139,6 +140,17 @@ impl LinearImage {
             .data
             .par_chunks_exact(CHANNELS)
             .flat_map_iter(|pixel| pixel.iter().enumerate().map(|(c, &v)| f(c, v)))
+            .collect();
+        Self { data, ..*self }
+    }
+
+    /// Returns a new image of the same size with `f` applied to each pixel,
+    /// in parallel.
+    pub(crate) fn map_pixels(&self, f: impl Fn([f32; CHANNELS]) -> [f32; CHANNELS] + Sync) -> Self {
+        let data = self
+            .data
+            .par_chunks_exact(CHANNELS)
+            .flat_map_iter(|pixel| f([pixel[0], pixel[1], pixel[2]]))
             .collect();
         Self { data, ..*self }
     }

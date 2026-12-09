@@ -6,9 +6,11 @@ pub mod density;
 pub mod film_base;
 pub mod flat_field;
 pub mod image;
+pub mod output;
 pub mod resample;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
+pub mod tone_curve;
 
 pub use c41::C41Params;
 pub use color::Matrix3;
@@ -20,4 +22,6 @@ pub use film_base::{
 };
 pub use flat_field::{FlatField, FlatFieldError};
 pub use image::{CameraImage, ImageError, LinearImage};
+pub use output::{OutputColorSpace, OutputTransform};
 pub use resample::{NormRect, crop_rotate, downscale};
+pub use tone_curve::{CurvePoint, FilmicCurve, ToneCurve, ToneLut};

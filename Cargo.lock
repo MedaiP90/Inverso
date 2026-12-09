@@ -1730,6 +1730,7 @@ version = "0.0.1-alpha.2"
 dependencies = [
  "rayon",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
