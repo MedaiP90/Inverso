@@ -61,9 +61,10 @@
                         Name='Inverso'
                         Target='[APPLICATIONFOLDER]inverso.exe'
                         WorkingDirectory='APPLICATIONFOLDER'/>
-                    <!-- A shortcut cannot be a key path, so a registry value is the key path. -->
+                    <!-- A shortcut cannot be a key path, so a registry value is the key path.
+                         The validation sees the Start menu as user data, so the value must be in HKCU. -->
                     <RegistryValue
-                        Root='HKLM'
+                        Root='HKCU'
                         Key='Software\io.github.MedaiP90.Inverso'
                         Name='installed'
                         Type='integer'
