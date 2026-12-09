@@ -57,6 +57,7 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-31 | Test proxies are read with `inverso_testdata::read_proxy` (values as they are), not with the general decoder, because a TIFF without an ICC profile is read as sRGB. Proxies made after M1-01 have the D65 white balance, scaled down by the largest multiplier so that it does not clip; the sidecar matrix includes both. The existing 24 proxies have no white balance and stay as they are. | 8 (M0), D-25 |
 | D-32 | The matrix of `CameraImage` always gives XYZ with a D65 white. ICC colorants (D50) are adapted to D65 with the Bradford matrix. | 3.6, 3.7 |
 | D-33 | Smaller test dataset: the metrics need different cases, not many frames. Kept 4 rolls × 6 frames (24 frames, 61 MB): `c41-35mm-portra160-01`, `c41-35mm-portra160-03`, `c41-35mm-xtra400-01`, `bw-35mm-xp2-01`, chosen for dense, thin, red-edge and dark-edge frames. Removed `portra160-02`, `portra160-04`, `xtra400-02`, `xp2-02` (the last two had fewer than 4 frames, too few for the roll consensus). The removed proxies were also removed from the git history of `develop`. Kept frames keep their numbers (gaps allowed). Still missing from design 11.1: a frame with the holder touching the image area. | 8 (M0) |
+| D-34 | The flat-field photo is decoded with the normal decoder (`inverso_io::decode`), with no special settings. `FlatField` normalizes each channel by its own high percentile, so the exposure and the white balance of the photo cancel out. | 3.2 |
 
 ## Progress
 
@@ -78,7 +79,7 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 ### M1 — C-41 engine on the command line
 
 - [x] [M1-01 Complete decoding and linearization](prompts/m1-c41-cli/01-io-decoding-and-linearization.md) — One entry point `inverso_io::decode` (RAW, DNG, TIFF 8/16/32-bit gray/RGB, JPEG). Sample X-T4 RAF: daylight multipliers R 2.08, B 1.47 (D-29). Linear DNG is tested only with a synthetic file: `rawler` 0.8 cannot write a linear DNG, and no real one exists. The mosaic DNG test converts the user's RAF with `rawler`. LUT-based ICC profiles are refused (D-30). EXIF orientation is still not applied. New dependency `lcms2` (MIT); `cargo deny check licenses` passes.
-- [ ] [M1-02 Flat-field correction and resampling](prompts/m1-c41-cli/02-core-flat-field-and-resample.md)
+- [x] [M1-02 Flat-field correction and resampling](prompts/m1-c41-cli/02-core-flat-field-and-resample.md) — `FlatField` keeps a 512 px map (downscale + box blur radius 2, 99.9th percentile per channel, divisor clamped at 0.01, aspect tolerance 1%). The flat-field photo uses the normal decoder: the per-channel normalization makes its exposure and white balance irrelevant. `downscale` moved from `tools/make-proxies` to `inverso-core`. 24 MP timing (release): map 36 ms, apply 112 ms, downscale 21 ms.
 - [ ] [M1-03 Film base, density, and roll percentiles](prompts/m1-c41-cli/03-core-film-base-and-density.md)
 - [ ] [M1-04 Final tone curve and output color conversion](prompts/m1-c41-cli/04-core-tone-curve-and-output-color.md)
 - [ ] [M1-05 16-bit TIFF export with ICC profile](prompts/m1-c41-cli/05-io-tiff16-export-with-icc.md)

@@ -99,9 +99,36 @@ impl LinearImage {
         self.data.par_chunks_exact(self.row_len())
     }
 
+    /// Returns the bilinear interpolation at the position (`x`, `y`) in pixels.
+    ///
+    /// The center of pixel (i, j) is at (i + 0.5, j + 0.5). A position
+    /// outside the image takes the value of the nearest edge.
+    pub fn sample_bilinear(&self, x: f32, y: f32) -> [f32; CHANNELS] {
+        let (x0, x1, fx) = neighbors(x, self.width);
+        let (y0, y1, fy) = neighbors(y, self.height);
+        let value = |x: usize, y: usize| &self.data[(y * self.width + x) * CHANNELS..][..CHANNELS];
+        let (top_left, top_right) = (value(x0, y0), value(x1, y0));
+        let (bottom_left, bottom_right) = (value(x0, y1), value(x1, y1));
+        std::array::from_fn(|c| {
+            let top = top_left[c] + (top_right[c] - top_left[c]) * fx;
+            let bottom = bottom_left[c] + (bottom_right[c] - bottom_left[c]) * fx;
+            top + (bottom - top) * fy
+        })
+    }
+
     fn row_len(&self) -> usize {
         self.width * CHANNELS
     }
+}
+
+/// Two neighbor pixel indices of a position on one axis, and the weight of
+/// the second one. The indices are clamped to `0..len`.
+fn neighbors(position: f32, len: usize) -> (usize, usize, f32) {
+    let max = (len - 1) as f32;
+    let center = (position - 0.5).clamp(0.0, max);
+    let first = center.floor();
+    let second = (first + 1.0).min(max);
+    (first as usize, second as usize, center - first)
 }
 
 /// Decoded input image in linear camera RGB, with its camera-to-XYZ matrix.
@@ -164,6 +191,16 @@ mod tests {
         assert_eq!(image.pixel(1, 0), Some([0.4, 0.5, 0.6]));
         assert_eq!(image.pixel(2, 0), None);
         assert_eq!(image.pixel(0, 1), None);
+    }
+
+    #[test]
+    fn sample_bilinear_interpolates_and_clamps() {
+        let image = two_by_one();
+        assert_eq!(image.sample_bilinear(0.5, 0.5), [0.1, 0.2, 0.3]);
+        let middle = image.sample_bilinear(1.0, 0.5);
+        assert!((middle[0] - 0.25).abs() < 1e-6);
+        assert_eq!(image.sample_bilinear(-3.0, 9.0), [0.1, 0.2, 0.3]);
+        assert_eq!(image.sample_bilinear(5.0, -1.0), [0.4, 0.5, 0.6]);
     }
 
     #[test]

@@ -4,8 +4,6 @@
 //! `frames/<n>.json` (source file name and camera matrix). The files are
 //! numbered in the sorted order of the input file names.
 
-mod resize;
-
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -17,8 +15,6 @@ use inverso_testdata::{FrameInfo, SCHEMA_VERSION};
 use rayon::prelude::*;
 use tiff::encoder::colortype::RGB16;
 use tiff::encoder::{Compression, DeflateLevel, Predictor, TiffEncoder};
-
-use crate::resize::{proxy_size, resize_area};
 
 /// Converts full-resolution scans (RAW or TIFF) into proxies for `testdata/rolls/`.
 #[derive(Parser)]
@@ -97,17 +93,16 @@ fn ensure_no_frames(frames_dir: &Path) -> anyhow::Result<()> {
 fn make_proxy(input: &Path, frames_dir: &Path, name: &str, long_side: usize) -> anyhow::Result<()> {
     let decoded = inverso_engine::load_frame(input)?;
     let frame = decoded.camera_image;
-    let (width, height) = proxy_size(frame.image.width(), frame.image.height(), long_side);
     // White balance multipliers push values above 1.0, and the 16-bit proxy clips there.
     // Scale down by the largest multiplier; the matrix gets the inverse scale.
     let headroom = decoded.white_balance.into_iter().fold(1.0, f32::max);
-    let resized = resize_area(&frame.image, width, height);
+    let resized = inverso_core::downscale(&frame.image, long_side);
     let scaled = resized
         .rows()
         .flatten()
         .map(|value| value / headroom)
         .collect();
-    let proxy = LinearImage::try_new(width, height, scaled)?;
+    let proxy = LinearImage::try_new(resized.width(), resized.height(), scaled)?;
 
     write_tiff16(&frames_dir.join(format!("{name}.tif")), &proxy)?;
     let info = FrameInfo {
@@ -119,7 +114,7 @@ fn make_proxy(input: &Path, frames_dir: &Path, name: &str, long_side: usize) -> 
         camera_to_xyz: (frame.camera_to_xyz * Matrix3::diagonal([headroom; 3])).0,
     };
     inverso_testdata::write_json(&frames_dir.join(format!("{name}.json")), &info)?;
-    tracing::info!(%name, source = %input.display(), width, height, "wrote proxy");
+    tracing::info!(%name, source = %input.display(), width = proxy.width(), height = proxy.height(), "wrote proxy");
     Ok(())
 }
 
