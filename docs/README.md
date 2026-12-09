@@ -3,6 +3,7 @@
 | Document | Purpose |
 |---|---|
 | [inverso-development-plan.md](inverso-development-plan.md) | The development plan: goal, architecture, pipeline, UI, milestones. |
+| [inverso-frame-detection.md](inverso-frame-detection.md) | The frame detection design (crate `detect`): masks, scan lines, line fit, confidence, roll consensus. |
 | [prompts/00-conventions.md](prompts/00-conventions.md) | Rules for every implementation prompt (workflow, decisions, finish, commit message). |
 | [prompts/](prompts/) | One folder per milestone, one prompt per task. Run them in order, each in a fresh Claude Code session. |
 | `notes/` | Research notes that the prompts write (iced_audio, shader widget, GPU in CI, XMP schema, orientation model). |
@@ -44,6 +45,9 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-19 | Third-party GitHub Actions are pinned to a major version tag (for example `@v2`), not to a commit SHA. Exception: `dtolnay/rust-toolchain@master` with the `toolchain` input, because that action has no major tags. | 7.2 |
 | D-20 | The app reaches the decoders only through `engine` (`inverso_engine::load_frame`, RAW or TIFF by file extension). `app` has no direct dependency on `io`. | 2 |
 | D-21 | The app stays a native Wayland app on Linux. File drag and drop does not work on Wayland (winit 0.30 sends drop events only on X11); it works under X11/XWayland, Windows, and macOS. The file dialog and roll import (M3-02) are the main way to open files. | 2 |
+| D-22 | `inverso-frame-detection.md` is the design for frame detection. It replaces the method of plan 3.3 and 3.4 (Canny + Hough, aspect correction, blend toward the median) and the M2 targets of plan 8 (now: rotation median < 0.1°, 95th percentile < 0.3°, crop IoU median > 0.98, plus the other metrics of design 11.2). Detection handles negatives and slides from M2. The design was extended before M2 with: the order of the mask steps (5.1a), several candidates per scan line (5.6, 5.7), a fallback for weak sides (5.10), the rotation from the holder when no side has a rebate (5.8), and the E-6 holder separation test (5.2). | 3.3, 3.4, 8 (M2) |
+| D-23 | `FrameGeometry` uses the conventions of `prompts/00-conventions.md`: rotation positive = clockwise (y down), `quad` and `crop` in normalized coordinates. The detection design was corrected to match. | 3.3 |
+| D-24 | From M2, the film base for the inversion is the roll rebate color of the detection (design section 7). `--base-rect` still overrides it. The M1 percentile method stays as the fallback when no frame has confidence ≥ 0.8. | 3.5 |
 
 ## Progress
 
@@ -60,7 +64,7 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 - [ ] [M0-07 First release workflow (unsigned packages)](prompts/m0-foundation/07-release-workflow-alpha.md)
 - [ ] [M0-08 Test dataset layout and proxy tool](prompts/m0-foundation/08-test-dataset-layout-and-proxy-tool.md)
 - [ ] [M0-09 Annotation tool for reference crops](prompts/m0-foundation/09-annotation-tool.md)
-- [ ] **Manual step:** make proxies and annotations for at least 5 rolls (35mm and 120; C-41, B&W, E-6). Needed before M2.
+- [ ] **Manual step:** make proxies and annotations for at least 5 rolls (35mm and 120; C-41, B&W, E-6). Include the cases of `inverso-frame-detection.md` 11.1: holder visible on all sides, holder touching the image area on one side, underexposed and overexposed frames, dark image edges. Needed before M2.
 
 ### M1 — C-41 engine on the command line
 
@@ -74,12 +78,14 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 
 ### M2 — Automatic frame detection
 
-- [ ] [M2-01 Rotation detection](prompts/m2-frame-detection/01-detect-rotation.md)
-- [ ] [M2-02 Image rectangle, film area, and inner margin](prompts/m2-frame-detection/02-detect-rectangle-and-margin.md)
-- [ ] [M2-03 Detection confidence](prompts/m2-frame-detection/03-detect-confidence.md)
-- [ ] [M2-04 Roll consensus](prompts/m2-frame-detection/04-roll-consensus.md)
-- [ ] [M2-05 Engine and CLI integration of frame detection](prompts/m2-frame-detection/05-engine-and-cli-integration.md)
-- [ ] [M2-06 Dataset metrics for frame detection](prompts/m2-frame-detection/06-dataset-metrics.md)
+- [ ] [M2-01 Detection proxy, parameters, and masks](prompts/m2-frame-detection/01-proxy-and-masks.md)
+- [ ] [M2-02 Oriented gradients, scan lines, and line fit](prompts/m2-frame-detection/02-gradients-scanlines-fit.md)
+- [ ] [M2-03 Rotation, holder-limited sides, and crop rectangle](prompts/m2-frame-detection/03-rotation-and-crop-geometry.md)
+- [ ] [M2-04 Aspect ratio check and confidence](prompts/m2-frame-detection/04-aspect-and-confidence.md)
+- [ ] [M2-05 Roll consensus and second pass](prompts/m2-frame-detection/05-roll-consensus-and-second-pass.md)
+- [ ] [M2-06 Debug images and `inverso-cli detect`](prompts/m2-frame-detection/06-debug-output-and-cli-detect.md)
+- [ ] [M2-07 Engine and CLI integration of frame detection](prompts/m2-frame-detection/07-engine-and-cli-integration.md)
+- [ ] [M2-08 Dataset metrics for frame detection](prompts/m2-frame-detection/08-dataset-metrics.md)
 
 ### M3 — Basic GUI
 
@@ -103,7 +109,7 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 
 - [ ] [M5-01 B&W negative pipeline](prompts/m5-bw-e6-120/01-bw-pipeline.md)
 - [ ] [M5-02 E-6 slide pipeline](prompts/m5-bw-e6-120/02-e6-pipeline.md)
-- [ ] [M5-03 Border polarity in frame detection](prompts/m5-bw-e6-120/03-border-polarity.md)
+- [ ] [M5-03 Frame detection on B&W and E-6 rolls](prompts/m5-bw-e6-120/03-detection-bw-e6.md)
 - [ ] [M5-04 120 formats and automatic aspect ratio](prompts/m5-bw-e6-120/04-format-120-and-auto-aspect.md)
 
 ### M6 — Dust removal and automatic orientation
@@ -146,4 +152,5 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 ## Open items
 
 - App icon: not available yet (M0-07 makes a placeholder).
+- "Advanced" panel for the detection parameters (`inverso-frame-detection.md` 9): no prompt yet. The parameters are stored in the roll settings from M2-07.
 - File drag and drop on Wayland: blocked by winit (no Wayland drop events in 0.30). Check again when iced moves to a newer winit.

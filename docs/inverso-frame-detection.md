@@ -1,0 +1,446 @@
+# Inverso — Frame Detection Pipeline
+
+> Part of the Inverso development plan (section 3.3 and 3.4).
+> Crate: `detect`. Status: design. Implemented by the prompts in `docs/prompts/m2-frame-detection/`.
+
+## 1. Purpose
+
+This document describes how Inverso finds the image area in each scan. For each scan, the pipeline calculates:
+
+1. the rotation angle of the frame;
+2. the four edges of the image area;
+3. the final crop rectangle;
+4. a confidence score.
+
+**Main constraint:** Scans often show the film holder (the plastic part that keeps the film flat). The holder is almost black and has straight, regular edges. **The pipeline must ignore the holder.** The frame is not always parallel to the holder edges. Thus the rotation must come only from the edges of the image area, never from the holder edges.
+
+---
+
+## 2. Terms
+
+This document uses these terms with one meaning only.
+
+| Term | Meaning |
+|---|---|
+| **Scan** | One input file. It shows one frame. |
+| **Holder** | The plastic film holder. It blocks all light, so it is the darkest area of the scan. |
+| **Backlight** | Areas where the light source is visible directly (for example, sprocket holes or gaps next to the film). It is the brightest area of the scan. |
+| **Rebate** | The film border outside the image area. It is not exposed. On negatives, it shows the film base. |
+| **Image area** | The exposed part of the frame. This is the area to keep. |
+| **Edge point** | One pixel position where the image area starts. |
+| **Side** | One of the four sides of the image area: top, bottom, left, right. |
+| **Inward** | The direction from the scan border to the scan center. |
+| **Proxy** | A reduced copy of the scan for detection. |
+
+---
+
+## 3. Why the gradient sign is the key
+
+From the scan border to the scan center, a typical scan has three zones.
+
+| Zone | C-41 negative | B&W negative | E-6 slide |
+|---|---|---|---|
+| 1. Holder | darkest | darkest | darkest |
+| 2. Rebate | brightest (orange film base) | brightest (gray film base) | very dark (maximum density), but brighter than the holder |
+| 3. Image area | darker than the rebate | darker than the rebate | brighter than the rebate |
+
+Thus the two transitions have a known direction:
+
+| Transition (inward) | C-41 / B&W | E-6 |
+|---|---|---|
+| Holder → rebate | dark → bright (strong) | dark → slightly less dark (weak) |
+| Rebate → image area | **bright → dark** | **dark → bright** |
+
+**Rule:** For negatives, the pipeline keeps only the edges that go from bright to dark in the inward direction. For slides, the pipeline keeps only the edges that go from dark to bright, and it removes the holder with a mask (step 5.2).
+
+Canny gives clean edges, but it does not keep the sign of the gradient. Sobel and Scharr keep the sign. Thus the pipeline uses **Scharr** (a Sobel variant that is more accurate for small angles) for all edge measurements. Canny is not necessary.
+
+---
+
+## 4. Input and output
+
+### 4.1 Input
+
+- The linear RGB data of the scan (32-bit float), after the optional flat-field correction.
+- The film type: C-41, B&W, or E-6.
+- The film format: 35mm, or 120 (6x4.5, 6x6, 6x7, 6x9, or "automatic").
+- Optional: the roll estimate of the film base color (from earlier frames).
+- Optional: the roll estimate of the holder mask (see section 7).
+
+### 4.2 Output
+
+```rust
+pub struct FrameGeometry {
+    /// Rotation in degrees. Positive value = clockwise in image coordinates (y points down).
+    pub angle_deg: f32,
+    /// The four corners of the image area, in normalized coordinates (0.0–1.0)
+    /// of the scan, before rotation. Order: top-left, top-right, bottom-right, bottom-left.
+    pub quad: [Point2<f32>; 4],
+    /// Final crop after rotation and inner margin, in normalized coordinates
+    /// of the scan before rotation (same convention as the project file).
+    pub crop: Rect<f32>,
+    /// 0.0 = no confidence, 1.0 = full confidence.
+    pub confidence: f32,
+    /// Reasons for low confidence. The UI uses them for the "Check" badge.
+    pub flags: Vec<DetectionFlag>,
+}
+
+pub enum DetectionFlag {
+    WeakEdge(Side),
+    HolderLimitsSide(Side),
+    AspectRatioMismatch,
+    FarFromRollMedian,
+    SidesNotParallel,
+}
+```
+
+---
+
+## 5. Pipeline steps
+
+### 5.1 Prepare the proxy
+
+1. Scale the scan down to **1000 px on the long side**. Use an area filter (box average), not nearest-neighbor.
+2. Calculate the luminance `Y` from linear RGB (Rec. 709 weights).
+3. Convert to density: `D = -log10(max(Y, 1e-5))`. Density makes the contrast more uniform between dark and bright areas.
+4. Apply a Gaussian blur with **sigma = 1.5 px**. This removes film grain and dust before the gradient calculation.
+5. Keep a second proxy in linear RGB without blur. Steps 5.2 and 5.3 use it for color tests.
+
+### 5.1a Order of the mask steps
+
+The holder threshold, the backlight threshold, and the rebate need each other. The pipeline calculates them in this order:
+
+1. **Reference level** (no mask needed):
+   - With a roll estimate of the film base: use the luminance of that color.
+   - Negatives without a roll estimate: the 90th percentile of `Y` on the full proxy. The holder is dark, so it only moves this value down a little. This assumes that the backlight covers less than 10% of the proxy. If it covers more, the reference level is the backlight level: then the roll film base estimate (second pass, section 7) or a manual film base area corrects the frame.
+   - Slides without a roll estimate: the 98th percentile of `Y` on the full proxy (the image highlights).
+2. Holder mask (5.2) with the reference level.
+3. Backlight mask (5.3) with the reference level.
+4. Rebate mask and film base color (5.4).
+5. **Negatives only:** if the final rebate level differs from the reference level by more than 0.05 density, make the backlight mask and the rebate mask again with the final rebate level. Do not repeat more than once.
+
+### 5.2 Make the holder mask
+
+The holder is the darkest area. It is connected to the scan border.
+
+1. Calculate the histogram of `Y` on the proxy.
+2. Set the holder threshold `T_holder`:
+   - For negatives: `T_holder` = 25% of the reference level (5.1a).
+   - For slides: `T_holder` = halfway between the 0.5th percentile (holder) and the level of the darkest large non-holder area (rebate). Use Otsu's method on the darkest 30% of the histogram.
+   - **Slides, separation test:** the unexposed slide rebate can be almost as dark as the holder. If the two Otsu class means differ by less than the holder separation limit (0.3 density), the holder and the rebate are **not separated**. Then:
+     - use the roll holder mask if one is available (section 7);
+     - if not, make `holder_mask` empty. The holder and the rebate become one dark area. The scan lines (5.6) still find the dark → bright edge of the image area, because the holder edge is not a rebate → non-rebate transition;
+     - the frame gives no film base color (5.4), so the roll black point does not include holder pixels;
+     - side limits by the holder (5.9) are not possible on this frame.
+3. Mark the pixels with `Y < T_holder` and low saturation (`S < 0.15`).
+4. Keep only the connected components that touch the scan border (flood fill from the border).
+5. Apply a morphological closing (3 px), then a dilation (**3 px**). The dilation moves the mask over the holder edge, so the holder edge does not create edge points.
+
+Result: `holder_mask`. All later steps ignore these pixels.
+
+### 5.3 Make the backlight mask
+
+The backlight is the brightest area: sprocket holes on 35mm film, and gaps between the film and the holder.
+
+1. Mark the pixels with `Y` above the 99.5th percentile, and at least **1.5 times brighter** than the reference level (5.1a), or the final rebate level after step 5 of 5.1a.
+2. Keep only the connected components with a small area (sprocket holes) or that touch the scan border (gaps).
+3. Dilate the mask by 3 px.
+
+Result: `backlight_mask`. All later steps ignore these pixels.
+
+### 5.4 Find the rebate
+
+**For negatives (C-41, B&W):**
+
+1. Estimate the film base color. If a roll estimate is available, use it. If not, use the median color of the brightest 10% of the pixels that are not in `holder_mask` or `backlight_mask`.
+2. For each pixel, calculate the color distance to the film base color, in density space, per channel: `dist = max_c |D_c - D_base_c|`.
+3. Mark the pixels with `dist < 0.08` (density units). This is `rebate_mask`.
+4. Apply a morphological opening (2 px) to remove isolated pixels.
+
+**For slides (E-6):**
+
+1. The rebate is the dark band between `holder_mask` and the image area.
+2. Mark the pixels that are not in `holder_mask` and that have `Y` below a threshold: Otsu's method on the pixels outside `holder_mask`.
+
+If the holder and the rebate are not separated (5.2, slides), the frame gives no film base color.
+
+Result: `rebate_mask`. In a good scan, `rebate_mask` is a ring around the image area. The ring can be open on one or more sides (see 5.9).
+
+### 5.5 Calculate oriented gradients
+
+1. Calculate the Scharr derivatives `Gx` and `Gy` on the blurred density proxy.
+2. For each side, calculate the **inward gradient** (the derivative in the inward direction):
+
+| Side | Inward direction | Inward gradient |
+|---|---|---|
+| Left | +x | `+Gx` |
+| Right | −x | `−Gx` |
+| Top | +y | `+Gy` |
+| Bottom | −y | `−Gy` |
+
+3. In density space, "bright → dark" means that density goes up. Thus:
+   - **Negatives:** a valid edge has an inward gradient **greater than** `+G_min`.
+   - **Slides:** a valid edge has an inward gradient **less than** `−G_min`.
+4. `G_min` = 0.04 density units per pixel (at proxy scale). Set it as a parameter.
+
+### 5.6 Find the edge points with scan lines
+
+The pipeline uses 1D scan lines. This method is simple, fast, and gives the correct side for each edge point.
+
+1. For each side, define **N = 200** scan lines. The scan lines are parallel to the inward direction and are equally spaced between 10% and 90% of the side length. This excludes the corners, where the film holder and the rebate are less regular.
+2. Walk along each scan line from the scan border to the scan center.
+3. Skip all pixels in `holder_mask` or `backlight_mask`.
+4. Search only the outer part of the scan line: from the first pixel that is not in `holder_mask` up to the **edge search depth** (25% of the scan line length). In the second pass (section 7), search only ±2% of the scan line length around the roll median position of this side.
+5. Find all **transitions**: a rebate pixel followed by a run of more than 8 px of non-rebate pixels. Masked pixels end a run. Call the position of the last rebate pixel `r`.
+6. For each transition, search a window of ±6 px around `r` for the pixel with the largest valid inward gradient (see 5.5). If it is below `G_min`, the transition gives no candidate.
+7. Refine each candidate to sub-pixel accuracy with a parabola fit on three gradient values.
+8. Keep **all candidates** of the scan line (at most 4, the outermost ones). The line fit (5.7) selects the right one.
+
+Why several candidates: one scan line can cross more than one transition. Examples: edge print (frame numbers, film name) in the rebate, and dark shadows of an underexposed negative that have almost the film base color. These give transitions that are not the image edge. Edge print covers only a part of the side, and shadow borders are not straight. Only the image edge gives a straight line on almost all scan lines.
+
+**If a scan line finds no rebate** (the holder touches the image area directly), go to step 5.9.
+
+Result: four sets of candidate edge points, one set for each side.
+
+### 5.7 Fit one line for each side
+
+Each side gets its own line. The pipeline does not force the sides to be parallel or perpendicular at this step.
+
+1. For each side, fit a line to the edge points with **RANSAC**:
+   - Number of iterations: 500.
+   - Inlier distance: 1.0 px (proxy scale).
+   - Minimum inlier ratio: 40% of the scan lines.
+   - A scan line counts as an inlier only once, even if more than one of its candidates is near the line.
+   - Select the line with the most inlier scan lines. If two lines have almost the same support (less than 10% difference), select the line with the higher mean gradient.
+2. Refine each line with a least-squares fit on the inliers only.
+3. Record for each side: the line, the inlier ratio, and the mean gradient at the inliers.
+4. If a side has an inlier ratio below 40%, mark it as **weak** (`DetectionFlag::WeakEdge`).
+
+### 5.8 Calculate the rotation
+
+1. Calculate the angle of each line that is not weak. Use the angle relative to the nearest axis (horizontal for top and bottom, vertical for left and right).
+2. Reject an angle if it is more than **±7°** from zero.
+3. The rotation is the **weighted median** of the remaining angles. The weight is `inlier_ratio × mean_gradient`.
+4. If the angles of opposite sides differ by more than 0.5°, add `DetectionFlag::SidesNotParallel`. Possible causes: film curl, lens distortion, or a wrong edge.
+
+**Important:** The holder edges are in `holder_mask`. Thus they never give edge points, and they never change the rotation.
+
+**Exception: no rebate side.** If no side gives a valid angle and one or more sides are limited by the holder (5.9), use the angles of the holder-limited lines. Example: a mounted slide, where the mount covers the rebate on all four sides. In this case the mount opening is the correct crop, so its angle is also the correct rotation.
+
+### 5.9 Sides limited by the holder
+
+Some holders cover the rebate on one or more sides. On these sides, the holder touches the image area directly.
+
+1. If more than 60% of the scan lines of one side find no rebate, mark the side with `DetectionFlag::HolderLimitsSide`.
+2. On this side, use the **inner edge of `holder_mask`** as the side limit. Fit the line with RANSAC on the inner border pixels of the mask.
+3. **Do not use this line for the rotation** (step 5.8), except when no side has a rebate (see the exception in 5.8). It shows the holder angle, not the frame angle.
+4. After the rotation, move this side inward until the crop rectangle is fully inside the holder opening.
+
+### 5.10 Make the crop rectangle
+
+1. Rotate the four lines by `−angle_deg` around the proxy center.
+   **Weak sides:** do not use the fitted line of a weak side (5.7) that is not limited by the holder. Replace it with a line parallel to the opposite side, at this distance:
+   - the roll median crop size, if available (second pass, section 7);
+   - else the size that the expected aspect ratio (5.11) gives from the length of the two other sides.
+
+   If two opposite sides are both weak, use the roll median crop position if available. If not, use the scan border or the inner edge of `holder_mask` (whichever is nearer to the center), and keep `WeakEdge`. A side set by this fallback does not count in the aspect ratio check (5.11).
+2. Intersect the lines to get the four corners (`quad`).
+3. Calculate the largest axis-aligned rectangle inside `quad`.
+4. Apply the **inner margin**: move each side inward by 1% of the rectangle size (parameter). This removes the remaining rebate pixels and the soft edge of the frame.
+5. Convert all coordinates from proxy pixels to normalized coordinates (0.0–1.0). The result does not depend on the proxy size or on the full resolution.
+
+### 5.11 Check the aspect ratio
+
+1. Calculate the aspect ratio of the crop rectangle (long side / short side).
+2. Compare it with the expected aspect ratio:
+
+| Format | Expected ratio |
+|---|---|
+| 35mm | 1.50 |
+| 6x4.5 | 1.33 |
+| 6x6 | 1.00 |
+| 6x7 | 1.17 |
+| 6x9 | 1.50 |
+
+3. If the format is "automatic" (120 only), select the nearest expected ratio.
+4. If the difference is more than 4%, add `DetectionFlag::AspectRatioMismatch`.
+
+Note: the inner margin and camera framing change the ratio a little. Thus the tolerance is 4%, not 0%.
+
+### 5.12 Calculate the confidence
+
+The confidence is the product of these factors, each between 0.0 and 1.0:
+
+| Factor | Calculation |
+|---|---|
+| Edge strength | mean of `min(1, mean_gradient / (3 × G_min))` over the four sides |
+| Edge coverage | mean inlier ratio over the four sides |
+| Aspect ratio | `1 − min(1, aspect_error / 0.10)` |
+| Parallel sides | `1 − min(1, angle_difference / 2°)` |
+| Holder-limited sides | 0.9 for each side with `HolderLimitsSide` |
+
+A frame with **confidence < 0.6** gets the "Check" badge in the UI.
+
+---
+
+## 6. Roll consensus
+
+All scans of one roll use the same setup. The pipeline uses this to correct bad detections.
+
+1. Run steps 5.1 to 5.12 on all frames of the roll. Use `rayon` to process the frames in parallel.
+2. Calculate the **roll median** of:
+   - the rotation;
+   - the crop width and height;
+   - the crop center position.
+3. Calculate the median absolute deviation (MAD) of each value.
+4. A frame is an **outlier** if one or more values are more than **3 × MAD** from the median (with a minimum tolerance of 0.3° for rotation and 2% for size and position).
+5. For each outlier and each frame with confidence < 0.6:
+   - replace the bad values with the roll median values;
+   - keep the values that agree with the median (for example, keep a good rotation and replace only a bad crop size);
+   - add `DetectionFlag::FarFromRollMedian`.
+6. The roll median also gives the expected crop size for the next step (section 7).
+
+**Exception:** If the roll has fewer than 4 frames, do not apply the consensus. Use the single-frame results.
+
+---
+
+## 7. Second pass with roll data
+
+After the first pass on the full roll, the pipeline has two roll estimates:
+
+1. **Film base color**: the median of the rebate colors of all frames with confidence ≥ 0.8.
+2. **Holder mask**: the pixel-wise median of the holder masks of all frames. With a fixed setup, the holder stays in the same position.
+
+The pipeline then runs steps 5.1a to 5.12 a second time on the frames with confidence < 0.8, with these two estimates as input. The roll estimates make the detection more stable on underexposed and overexposed frames.
+
+---
+
+## 8. Difficult cases
+
+| Case | Problem | Solution |
+|---|---|---|
+| Underexposed negative | The image area has almost the same density as the rebate. The edge is weak. | Roll consensus. Second pass with roll base color. "Check" badge. |
+| Overexposed slide | The image area near the edge is very bright, but the rebate is also brighter than usual. | Otsu threshold on the actual scan (step 5.4). Roll consensus. |
+| Dark image edge (night photo) | The image area near one side is almost as dark as the holder. On slides, the edge disappears. | Weak side. The other three sides give the rotation. The weak side is set from the opposite side with the roll median size or the aspect ratio (5.10). |
+| Holder covers the rebate | No rebate on one or more sides. | Step 5.9. |
+| Film not flat (curl) | The image edges are slightly curved. | RANSAC ignores the curved ends. Scan lines exclude the corners (10%–90%). `SidesNotParallel` flag. |
+| Sprocket holes | Very bright areas in the rebate make false edges. | Backlight mask (step 5.3). |
+| Light leaks, edge fog | The rebate has a different color near the image area. | Per-channel color distance with a tolerance (step 5.4). Weak side if the edge is lost. |
+| Edge print (frame numbers, film name) | Text in the rebate makes transitions on some scan lines. | Several candidates per scan line (5.6). The text covers only a part of the side, so the line fit selects the image edge (5.7). |
+| Underexposed shadows at the edge | Shadows have almost the film base color, so the rebate mask goes into the image. | Several candidates per scan line (5.6). Second pass with a narrow window around the roll median edge (section 7). |
+| Mounted slide | The mount covers the rebate on all sides. | Rotation from the mount opening (exception in 5.8). |
+| E-6 rebate as dark as the holder | Otsu cannot separate holder and rebate. | Separation test (5.2): roll holder mask, or holder and rebate as one dark area. No film base color from this frame. |
+| Frame partly outside the scan | One side of the image area is outside the scan. | No edge points on that side. Use the scan border as the limit. Add `WeakEdge`. |
+
+---
+
+## 9. Parameters
+
+All parameters are in the roll settings file. The UI does not show them by default. An "Advanced" panel can show them.
+
+| Parameter | Default | Unit |
+|---|---|---|
+| Proxy long side | 1000 | px |
+| Blur sigma | 1.5 | px (proxy) |
+| `G_min` | 0.04 | density / px (proxy) |
+| Rebate color tolerance | 0.08 | density |
+| Holder mask dilation | 3 | px (proxy) |
+| Scan lines per side | 200 | — |
+| Scan line range | 10%–90% | of side length |
+| Edge search window | ±6 | px (proxy) |
+| Edge search depth | 25% | of scan line length |
+| Candidates per scan line | 4 | — |
+| Second-pass search window | ±2% | of scan line length |
+| Holder separation limit (slides) | 0.3 | density |
+| Backlight factor | 1.5 | × reference level |
+| RANSAC iterations | 500 | — |
+| RANSAC inlier distance | 1.0 | px (proxy) |
+| Minimum inlier ratio | 40% | — |
+| Maximum rotation | ±7 | degrees |
+| Inner margin | 1% | of crop size |
+| Aspect ratio tolerance | 4% | — |
+| "Check" confidence limit | 0.6 | — |
+| Roll outlier limit | 3 × MAD | — |
+
+---
+
+## 10. Implementation notes
+
+### 10.1 Crates
+
+| Function | Crate |
+|---|---|
+| Resize, blur | `image`, `imageproc` (`gaussian_blur_f32`) or a custom separable filter |
+| Scharr filter | `imageproc` (`gradients`) or a custom 3×3 kernel |
+| Connected components, flood fill, morphology | `imageproc` (`region_labelling`, `morphology`) |
+| Otsu threshold | `imageproc` (`contrast::otsu_level`) |
+| RANSAC, least-squares fit | Custom code (short) or `nalgebra` for the linear algebra |
+| Parallel processing | `rayon` |
+
+### 10.2 Code structure
+
+```
+crates/detect/src/
+├── lib.rs           # public API: detect_frame(), detect_roll()
+├── proxy.rs         # 5.1
+├── masks.rs         # 5.2, 5.3, 5.4
+├── gradient.rs      # 5.5
+├── scanlines.rs     # 5.6
+├── fit.rs           # 5.7 (RANSAC, least squares)
+├── geometry.rs      # 5.8, 5.9, 5.10
+├── validate.rs      # 5.11, 5.12
+├── consensus.rs     # 6, 7
+└── params.rs        # 9
+```
+
+### 10.3 Debug output
+
+The `detect` crate has a debug mode. In debug mode, it writes one PNG image for each step:
+
+1. the proxy in density;
+2. `holder_mask`, `backlight_mask`, and `rebate_mask` as colored overlays;
+3. the edge points for each side (different colors for inliers and outliers);
+4. the four lines and the final crop.
+
+The CLI enables debug mode with `inverso-cli detect --debug ./out`. These images make the tuning of the parameters much faster.
+
+---
+
+## 11. Tests
+
+### 11.1 Test dataset
+
+The dataset has at least 5 rolls:
+
+- 35mm C-41, 35mm B&W, 35mm E-6;
+- 120 C-41 (6x6 and 6x7);
+- at least one roll with the holder visible on all sides;
+- at least one roll with the holder touching the image area on one side;
+- frames that are underexposed, overexposed, and with dark image edges.
+
+Each frame has a **reference geometry** made manually: rotation and four corners.
+
+### 11.2 Metrics
+
+| Metric | Target |
+|---|---|
+| Rotation error (median) | < 0.1° |
+| Rotation error (95th percentile) | < 0.3° |
+| Crop IoU with the reference (median) | > 0.98 |
+| Frames with holder pixels in the crop | 0% |
+| Frames with rebate pixels in the crop (after margin) | < 2% |
+| False "Check" badges (good frame marked) | < 10% |
+| Missed bad frames (bad frame without badge) | < 2% |
+
+The CI workflow runs these tests on `main` and fails if a metric is below its target.
+
+### 11.3 Unit tests
+
+- Synthetic images: a dark holder, a bright rebate, and a darker image area, with known rotation (−5° to +5°) and known holder angle (different from the frame angle). The test makes sure that the rotation comes from the frame and not from the holder.
+- Synthetic images with one side covered by the holder (step 5.9).
+- Synthetic images with sprocket holes (step 5.3).
+- Synthetic E-6 images (inverted polarity).
+- Synthetic E-6 images where the rebate is as dark as the holder (separation test, 5.2).
+- Synthetic mounted slides: holder on all four sides, rotated (exception in 5.8).
+- Synthetic edge print in the rebate on one long side (5.6, 5.7).
+- Synthetic underexposed frame with shadows near the base color at one edge, and a frame with one weak side (5.10 fallback).
