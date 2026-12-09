@@ -50,8 +50,8 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 ### M0 — Foundation
 
 - [x] [M0-01 Cargo workspace and toolchain](prompts/m0-foundation/01-workspace-and-toolchain.md) — `iced` is pinned in `[workspace.dependencies]` but no crate uses it yet; the cargo lint `unused_workspace_dependencies` is set to `allow` until all pinned crates are used.
-- [x] [M0-02 CI workflow](prompts/m0-foundation/02-ci-workflow.md) — green run on Linux, Windows, and macOS not verified yet; the user must push `develop` and check it. `actionlint` was not run.
-- [ ] [M0-03 Shared image type and RAW decode spike](prompts/m0-foundation/03-image-type-and-raw-decode-spike.md)
+- [x] [M0-02 CI workflow](prompts/m0-foundation/02-ci-workflow.md) — CI is green on Linux, Windows, and macOS. `actionlint` was not run.
+- [x] [M0-03 Shared image type and RAW decode spike](prompts/m0-foundation/03-image-type-and-raw-decode-spike.md) — `rawler` 0.8 decodes X-T4 X-Trans RAF files (bilinear demosaic, a little soft). The preview is green because white balance is 1.0 in camera RGB (expected). EXIF orientation is not applied yet. `cargo deny` was not run (not installed).
 - [ ] [M0-04 First iced window with a decoded image](prompts/m0-foundation/04-app-image-window.md)
 - [ ] [M0-05 Canvas prototypes and iced_audio check](prompts/m0-foundation/05-canvas-prototypes.md)
 - [ ] [M0-06 Shader widget prototype](prompts/m0-foundation/06-shader-widget-prototype.md)
