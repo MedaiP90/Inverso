@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "tools/*"]
 
 [workspace.package]
 version = "0.0.1-alpha.2"
@@ -15,6 +15,11 @@ thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 rayon = "1.12.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+# Same crate version as `image` uses, so only one copy is built.
+tiff = { version = "0.11.3", default-features = false, features = ["deflate"] }
 rawler = "0.8.0"
 image = { version = "0.25.10", default-features = false, features = ["tiff", "png"] }
 # iced and wgpu must change together, by hand: keep the exact pin.

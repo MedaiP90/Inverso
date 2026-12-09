@@ -1,0 +1,27 @@
+[package]
+name = "inverso-make-proxies"
+description = "Converts full-resolution scans into small proxies for the test dataset. Developer tool, not shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "make-proxies"
+path = "src/main.rs"
+
+[dependencies]
+inverso-core = { path = "../../crates/core" }
+inverso-engine = { path = "../../crates/engine" }
+inverso-testdata = { path = "../testdata" }
+anyhow.workspace = true
+clap.workspace = true
+rayon.workspace = true
+tiff.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
