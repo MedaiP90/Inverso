@@ -1,7 +1,7 @@
 # Test dataset
 
 Small proxies of real film scans, with reference annotations. The frame
-detection and orientation metrics use them.
+detection metrics use them.
 
 The full-resolution scans stay on the computer of the user. Only the proxies
 are in the repository.
@@ -98,9 +98,7 @@ Written by the annotation tool (`tools/annotate`).
     {
       "frame": "01",
       "crop": { "x": 0.05, "y": 0.1, "width": 0.9, "height": 0.8 },
-      "rotation_deg": -0.35,
-      "orientation": 270,
-      "mirrored": false
+      "rotation_deg": -0.35
     }
   ]
 }
@@ -109,10 +107,6 @@ Written by the annotation tool (`tools/annotate`).
 - `frame`: the file stem of the proxy.
 - `crop`: normalized coordinates (0.0–1.0) of the proxy before rotation.
 - `rotation_deg`: fine rotation in degrees, positive = clockwise (y points down).
-- `orientation`: clockwise quarter turn (`0`, `90`, `180`, `270`) that makes
-  the cropped image upright.
-- `mirrored`: `true` if the image must be flipped horizontally to read
-  correctly (for example, a scan of the emulsion side).
 
 ## Add a new roll
 

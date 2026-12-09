@@ -124,7 +124,7 @@ pub fn save_annotations(path: &Path, annotations: &AnnotationMap) -> anyhow::Res
 
 #[cfg(test)]
 mod tests {
-    use inverso_testdata::{Crop, Orientation};
+    use inverso_testdata::Crop;
 
     use super::*;
 
@@ -138,8 +138,6 @@ mod tests {
                 height: 0.6,
             },
             rotation_deg: 0.5,
-            orientation: Orientation::Deg0,
-            mirrored: false,
         }
     }
 
@@ -155,9 +153,8 @@ mod tests {
         let mut loaded = load_annotations(&path).unwrap();
         assert_eq!(loaded, annotations);
         let changed = loaded.get_mut("02").unwrap();
-        changed.orientation = changed.orientation.turned_clockwise();
-        changed.mirrored = true;
         changed.crop.width = 0.5;
+        changed.rotation_deg = -1.25;
         annotations.clone_from(&loaded);
         save_annotations(&path, &loaded).unwrap();
 

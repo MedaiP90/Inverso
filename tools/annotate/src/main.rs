@@ -1,5 +1,5 @@
 //! Developer tool that makes the reference annotations of one test roll:
-//! crop, fine rotation, orientation, and mirror flag of each proxy.
+//! the crop and the fine rotation of each proxy.
 //!
 //! Run with `cargo run -p inverso-annotate -- testdata/rolls/<roll-id>`.
 //! The result is `<roll-dir>/annotations.json`.

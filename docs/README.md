@@ -6,7 +6,7 @@
 | [inverso-frame-detection.md](inverso-frame-detection.md) | The frame detection design (crate `detect`): masks, scan lines, line fit, confidence, roll consensus. |
 | [prompts/00-conventions.md](prompts/00-conventions.md) | Rules for every implementation prompt (workflow, decisions, finish, commit message). |
 | [prompts/](prompts/) | One folder per milestone, one prompt per task. Run them in order, each in a fresh Claude Code session. |
-| `notes/` | Research notes that the prompts write (iced_audio, shader widget, GPU in CI, XMP schema, orientation model). |
+| `notes/` | Research notes that the prompts write (iced_audio, shader widget, GPU in CI, XMP schema). |
 
 ## How to use the prompts
 
@@ -32,7 +32,7 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-06 | Test data: downscaled proxies in the repository (16-bit linear TIFF, about 1000 px long side), no Git LFS. Full-resolution scans stay on the user's computer. Dust metrics use small full-resolution tiles. | 8 (M0) |
 | D-07 | iced is fixed to 0.14 and wgpu to the version that iced 0.14 uses (27), as in the plan. | 2 |
 | D-08 | Errors: `thiserror` in library crates, `anyhow` only in `cli`, `app`, and `tools/*`. Logs: `tracing`. Rust edition 2024. | — |
-| D-09 | Orientation: heuristics and roll rules first. A classifier (`tract-onnx`) is optional, later, behind a trait. | 3.9 |
+| D-09 | ~~Orientation: heuristics and roll rules first. A classifier (`tract-onnx`) is optional, later, behind a trait.~~ Replaced by D-27. | 3.9 |
 | D-10 | Reference annotations are made with a small developer-only annotation tool (`tools/annotate`). | 8 (M0) |
 | D-11 | The user scans with a Fujifilm camera (RAF, probably X-Trans). TIFF input is the fallback if `rawler` cannot demosaic X-Trans well. | 3.1, 10 |
 | D-12 | **No macOS Developer ID signing and no notarization.** macOS packages are ad-hoc signed only (needed to run on arm64). Windows packages are not signed. The README explains how to open unsigned apps. | 7.3, 8 (M9) |
@@ -50,6 +50,7 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-24 | From M2, the film base for the inversion is the roll rebate color of the detection (design section 7). `--base-rect` still overrides it. The M1 percentile method stays as the fallback when no frame has confidence ≥ 0.8. | 3.5 |
 | D-25 | Test proxies: 16-bit TIFF with Deflate and the horizontal predictor (lossless). Size budget: max 5 MB per proxy, 25 MB per roll (about 9 selected frames, not full rolls), 150 MB for `testdata/`. The camera matrix goes in a sidecar `frames/<n>.json`, so `roll.json` stays hand-written. | 8 (M0) |
 | D-26 | The test dataset uses only the film the user has: 35mm C-41 and B&W (8 rolls, 56 frames). No 120 and no E-6 rolls. Detection is the same algorithm for all formats and processes, so M2 continues with these frames. Slide detection (with the E-6 holder separation test) is built as designed, but it is measured only with synthetic unit tests until E-6 scans exist. Add 120 and E-6 rolls when they are available. | 8 (M0, M2) |
+| D-27 | No automatic orientation of the picture content (no classifier, no heuristics, no roll rules, no orientation metric): only the user knows it. The engine turns a frame 90° clockwise when its crop is taller than it is wide, so the long side is horizontal (M2-07). The user turns frames by hand, frame by frame, and sets the roll mirror (M6-06). `annotations.json` holds only the crop and the fine rotation. M6-05 and M6-08 are dropped. Replaces D-09. | 3.9, 8 (M6) |
 
 ## Progress
 
@@ -65,7 +66,7 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 - [x] [M0-06 Shader widget prototype](prompts/m0-foundation/06-shader-widget-prototype.md) — `shader_demo` shows an `Rgba32Float` test pattern with the iced `Shader` widget and zooms with the mouse wheel. Findings for M7 in `notes/shader-widget.md`: the texture lives on the iced device, and `Device`/`Queue` are `Clone`, so the `gpu` crate can share it without `unsafe`. Tested on Linux by the user: pattern, wheel zoom, and window resize work. Windows and macOS are not tested (CI only builds them).
 - [x] [M0-07 First release workflow (unsigned packages)](prompts/m0-foundation/07-release-workflow-alpha.md) — `.github/workflows/release.yml`; packaging files in `packaging/`, the MSI source in `crates/app/wix/main.wxs` (cargo-wix looks in the package folder), the app icon from `icon/`. Version set to `0.0.1-alpha.2` for the test tag. The `v0.0.1-alpha.2` run builds all three platforms. Open: `actionlint` and `appstreamcli` were not run locally; the MSI has no icon and no license page.
 - [x] [M0-08 Test dataset layout and proxy tool](prompts/m0-foundation/08-test-dataset-layout-and-proxy-tool.md) — Types in `tools/testdata`, tool `tools/make-proxies`, layout and budget in `testdata/README.md` (see D-25). Tested on 12 X-T4 RAFs: 2.6–2.8 MB per proxy, 7 s, about 700 MB memory per parallel decode. In-camera 8-bit TIFFs are refused (the decoder reads only 16-bit linear TIFF). Rolls from 3 films, split in chunks of 9 frames: `c41-35mm-portra160-01`…`04` (33 frames), `c41-35mm-xtra400-01`…`02` (12 frames), `bw-35mm-xp2-01`…`02` (11 frames), 56 frames, 141 MB, no annotations yet. No 120 and no E-6 (see D-26).
-- [x] [M0-09 Annotation tool for reference crops](prompts/m0-foundation/09-annotation-tool.md) — Tool `tools/annotate` (bin `annotate`). The crop overlay and the preview come from the `inverso-app` library target (no new crate). A frame counts as annotated from its first change. Open: the end-to-end annotation of one roll is not done yet (manual step below).
+- [x] [M0-09 Annotation tool for reference crops](prompts/m0-foundation/09-annotation-tool.md) — Tool `tools/annotate` (bin `annotate`). The crop overlay and the preview come from the `inverso-app` library target (no new crate). A frame counts as annotated from its first change. Annotations hold only the crop and the fine rotation (D-27). Open: the end-to-end annotation of one roll is not done yet (manual step below).
 - [ ] **Manual step:** make proxies and annotations for at least 5 rolls (35mm and 120; C-41, B&W, E-6; reduced by D-26 to 35mm C-41 and B&W). Include the cases of `inverso-frame-detection.md` 11.1: holder visible on all sides, holder touching the image area on one side, underexposed and overexposed frames, dark image edges. Needed before M2.
 
 ### M1 — C-41 engine on the command line
@@ -114,17 +115,15 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 - [ ] [M5-03 Frame detection on B&W and E-6 rolls](prompts/m5-bw-e6-120/03-detection-bw-e6.md)
 - [ ] [M5-04 120 formats and automatic aspect ratio](prompts/m5-bw-e6-120/04-format-120-and-auto-aspect.md)
 
-### M6 — Dust removal and automatic orientation
+### M6 — Dust removal and manual orientation
 
 - [ ] [M6-01 Dust and scratch detection](prompts/m6-dust-orientation/01-dust-detection.md)
 - [ ] [M6-02 Shape filter and dust mask](prompts/m6-dust-orientation/02-dust-shape-filter-and-mask.md)
 - [ ] [M6-03 Inpainting and engine integration](prompts/m6-dust-orientation/03-inpainting-and-engine.md)
 - [ ] [M6-04 Dust UI: mask overlay, brush, per-frame switch](prompts/m6-dust-orientation/04-dust-ui.md)
-- [ ] [M6-05 Orientation heuristics and roll rules](prompts/m6-dust-orientation/05-orientation-heuristics-and-roll-rules.md)
-- [ ] [M6-06 Orientation UI](prompts/m6-dust-orientation/06-orientation-ui.md)
-- [ ] [M6-07 Dust and orientation metrics](prompts/m6-dust-orientation/07-dust-and-orientation-metrics.md)
+- [ ] [M6-06 Orientation UI and roll mirror](prompts/m6-dust-orientation/06-orientation-ui.md)
+- [ ] [M6-07 Dust metrics](prompts/m6-dust-orientation/07-dust-and-orientation-metrics.md)
 - [ ] **Manual step:** annotate the full-resolution dust tiles (M6-07 explains how).
-- [ ] [M6-08 (optional) Orientation classifier with tract-onnx](prompts/m6-dust-orientation/08-optional-orientation-classifier.md)
 
 ### M7 — Optional GPU processing
 

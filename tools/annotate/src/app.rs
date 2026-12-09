@@ -1,11 +1,10 @@
-//! Annotation window: shows one proxy with the crop overlay and the fields
-//! for orientation and mirror.
+//! Annotation window: shows one proxy with the crop overlay.
 
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{button, center, checkbox, column, image, responsive, row, stack, text};
+use iced::widget::{button, center, column, image, responsive, row, stack, text};
 use iced::{ContentFit, Element, Length, Point, Rectangle, Size, Subscription, Task, window};
 use inverso_app::widgets::{Crop, CropOverlay};
-use inverso_testdata::{FrameAnnotation, Orientation};
+use inverso_testdata::FrameAnnotation;
 
 use crate::roll::{AnnotationMap, Roll, save_annotations};
 
@@ -27,8 +26,6 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub enum Message {
     Crop(Crop),
-    RotateOrientation,
-    SetMirrored(bool),
     Next,
     Previous,
     Save,
@@ -80,12 +77,6 @@ impl State {
                     annotation.rotation_deg = crop.angle_degrees;
                 });
             }
-            Message::RotateOrientation => self.edit(|annotation| {
-                annotation.orientation = annotation.orientation.turned_clockwise();
-            }),
-            Message::SetMirrored(mirrored) => {
-                self.edit(|annotation| annotation.mirrored = mirrored)
-            }
             Message::Next => self.go_to(self.index + 1),
             Message::Previous => self.go_to(self.index.saturating_sub(1)),
             Message::Save => {
@@ -103,18 +94,9 @@ impl State {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let annotation = self.current();
         let controls = row![
             button("Previous (←)").on_press(Message::Previous),
             button("Next (→)").on_press(Message::Next),
-            text(format!(
-                "Orientation: {}°",
-                u16::from(annotation.orientation)
-            )),
-            button("Rotate (R)").on_press(Message::RotateOrientation),
-            checkbox(annotation.mirrored)
-                .label("Mirrored")
-                .on_toggle(Message::SetMirrored),
             button("Save (S)").on_press(Message::Save),
             text(&self.status),
         ]
@@ -212,15 +194,13 @@ impl State {
     }
 }
 
-/// Start values of a frame: the default crop of the overlay, no turn, no mirror.
+/// Start values of a frame: the default crop of the overlay.
 fn start_annotation(name: &str) -> FrameAnnotation {
     let crop = Crop::default();
     FrameAnnotation {
         frame: name.to_owned(),
         crop: to_dataset_crop(crop),
         rotation_deg: crop.angle_degrees,
-        orientation: Orientation::Deg0,
-        mirrored: false,
     }
 }
 
@@ -233,7 +213,7 @@ fn to_dataset_crop(crop: Crop) -> inverso_testdata::Crop {
     }
 }
 
-/// Maps the keyboard shortcuts: arrows for next/previous, R rotate, S save.
+/// Maps the keyboard shortcuts: arrows for next/previous, S save.
 fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed { key, .. } = event else {
         return None;
@@ -241,7 +221,6 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
     match key.as_ref() {
         Key::Named(Named::ArrowRight | Named::ArrowDown) => Some(Message::Next),
         Key::Named(Named::ArrowLeft | Named::ArrowUp) => Some(Message::Previous),
-        Key::Character(c) if c.eq_ignore_ascii_case("r") => Some(Message::RotateOrientation),
         Key::Character(c) if c.eq_ignore_ascii_case("s") => Some(Message::Save),
         _ => None,
     }

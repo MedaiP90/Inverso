@@ -84,10 +84,6 @@ pub struct FrameAnnotation {
     pub crop: Crop,
     /// Fine rotation in degrees, positive = clockwise (y points down).
     pub rotation_deg: f32,
-    /// Quarter turn that makes the cropped image upright.
-    pub orientation: Orientation,
-    /// True if the image must be flipped horizontally to read correctly.
-    pub mirrored: bool,
 }
 
 /// Crop rectangle in normalized coordinates (0.0–1.0) of the source image
@@ -98,56 +94,6 @@ pub struct Crop {
     pub y: f32,
     pub width: f32,
     pub height: f32,
-}
-
-/// Clockwise quarter turn. Stored in JSON as the number of degrees.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "u16", into = "u16")]
-pub enum Orientation {
-    Deg0,
-    Deg90,
-    Deg180,
-    Deg270,
-}
-
-impl Orientation {
-    /// Returns the next quarter turn clockwise: 270 goes back to 0.
-    #[must_use]
-    pub fn turned_clockwise(self) -> Self {
-        match self {
-            Self::Deg0 => Self::Deg90,
-            Self::Deg90 => Self::Deg180,
-            Self::Deg180 => Self::Deg270,
-            Self::Deg270 => Self::Deg0,
-        }
-    }
-}
-
-impl TryFrom<u16> for Orientation {
-    type Error = String;
-
-    fn try_from(degrees: u16) -> Result<Self, Self::Error> {
-        match degrees {
-            0 => Ok(Self::Deg0),
-            90 => Ok(Self::Deg90),
-            180 => Ok(Self::Deg180),
-            270 => Ok(Self::Deg270),
-            other => Err(format!(
-                "orientation must be 0, 90, 180, or 270, not {other}"
-            )),
-        }
-    }
-}
-
-impl From<Orientation> for u16 {
-    fn from(orientation: Orientation) -> Self {
-        match orientation {
-            Orientation::Deg0 => 0,
-            Orientation::Deg90 => 90,
-            Orientation::Deg180 => 180,
-            Orientation::Deg270 => 270,
-        }
-    }
 }
 
 /// Reads a dataset file and checks its schema version first.
@@ -230,8 +176,6 @@ mod tests {
                     height: 0.8,
                 },
                 rotation_deg: -0.35,
-                orientation: Orientation::Deg270,
-                mirrored: true,
             }],
         }
     }
@@ -263,13 +207,6 @@ mod tests {
             camera_to_xyz: [[0.5, 0.3, 0.2], [0.2, 0.7, 0.1], [0.0, 0.1, 0.9]],
         };
         assert_eq!(round_trip("frame", &frame), frame);
-    }
-
-    #[test]
-    fn orientation_is_stored_as_degrees() {
-        let json = serde_json::to_string(&Orientation::Deg90).unwrap();
-        assert_eq!(json, "90");
-        assert!(serde_json::from_str::<Orientation>("45").is_err());
     }
 
     #[test]
