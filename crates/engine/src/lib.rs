@@ -1,8 +1,15 @@
 //! Roll operations shared by the command line and the app: analyze, render, export.
 
+mod engine;
+mod error;
+mod pipeline;
+
 use std::path::Path;
 
+pub use engine::{Engine, EngineOptions, ExportReport, Progress};
+pub use error::{EngineError, FrameError, FrameFailure};
 pub use inverso_io::{DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind};
+pub use pipeline::RenderSize;
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.
 ///

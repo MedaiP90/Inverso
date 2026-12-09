@@ -2,17 +2,16 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::density::{DensityRange, EndPointPercentiles};
+use crate::density::DensityRange;
 use crate::film_base::FilmBase;
 use crate::image::CHANNELS;
 
-/// C-41 parameters of a roll, as stored in the project file.
+/// C-41 parameters of a roll that the analysis finds, as stored in the
+/// project file.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct C41Params {
     /// Color of the unexposed film.
     pub film_base: FilmBase,
-    /// Histogram percentiles that give `end_points`.
-    pub percentiles: EndPointPercentiles,
     /// Density start and end point of each channel.
     pub end_points: [DensityRange; CHANNELS],
 }

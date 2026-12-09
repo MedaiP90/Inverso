@@ -33,7 +33,11 @@ pub enum FilmBaseError {
 }
 
 /// Linear RGB color of the unexposed film. All channels are positive.
+///
+/// It is stored as a plain `[r, g, b]` array. Deserialization checks the
+/// values, because a project file can contain any value.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "[f32; CHANNELS]", into = "[f32; CHANNELS]")]
 pub struct FilmBase {
     rgb: [f32; CHANNELS],
 }
@@ -91,6 +95,20 @@ impl FilmBase {
     /// Linear RGB value of the film base.
     pub fn rgb(&self) -> [f32; CHANNELS] {
         self.rgb
+    }
+}
+
+impl TryFrom<[f32; CHANNELS]> for FilmBase {
+    type Error = FilmBaseError;
+
+    fn try_from(rgb: [f32; CHANNELS]) -> Result<Self, Self::Error> {
+        Self::try_new(rgb)
+    }
+}
+
+impl From<FilmBase> for [f32; CHANNELS] {
+    fn from(base: FilmBase) -> Self {
+        base.rgb
     }
 }
 
@@ -210,5 +228,14 @@ mod tests {
             })
         );
         assert!(FilmBase::try_new([f32::NAN, 1.0, 1.0]).is_err());
+    }
+
+    #[test]
+    fn serde_uses_a_plain_array_and_rejects_bad_values() {
+        let base = FilmBase::try_new(TRUE_BASE).unwrap();
+        let json = serde_json::to_string(&base).unwrap();
+        assert_eq!(json, "[0.8,0.5,0.3]");
+        assert_eq!(serde_json::from_str::<FilmBase>(&json).unwrap(), base);
+        assert!(serde_json::from_str::<FilmBase>("[0.8,0.0,0.3]").is_err());
     }
 }

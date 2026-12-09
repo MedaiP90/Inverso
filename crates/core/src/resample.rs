@@ -1,11 +1,12 @@
 //! Resampling of a [`LinearImage`]: area-average downscale and rotated crop.
 
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::image::{CHANNELS, LinearImage};
 
 /// Rectangle in normalized coordinates (0.0–1.0) of the source image.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NormRect {
     pub x: f32,
     pub y: f32,

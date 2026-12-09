@@ -8,5 +8,11 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dependencies]
+inverso-core = { path = "../core" }
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
 [lints]
 workspace = true

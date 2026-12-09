@@ -1,0 +1,302 @@
+//! Save and load of the project file `roll.inverso.toml`.
+
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::roll::Roll;
+
+/// Usual file name of a project file, next to the scans of the roll.
+pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
+
+/// Version of the project file format that this code writes and reads.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Error of the project file save and load.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ProjectError {
+    #[error("cannot access {path}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("{path} is not a valid project file")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+
+    #[error("cannot write the project file {path}")]
+    Serialize {
+        path: PathBuf,
+        #[source]
+        source: toml::ser::Error,
+    },
+
+    #[error(
+        "{path} has project format version {found}, but this version of Inverso reads only \
+         version {SCHEMA_VERSION} or earlier; update Inverso to open it"
+    )]
+    UnsupportedVersion { path: PathBuf, found: u32 },
+}
+
+/// Content of the project file: the version, then the roll.
+#[derive(Serialize, Deserialize)]
+struct ProjectFile {
+    schema_version: u32,
+    #[serde(flatten)]
+    roll: Roll,
+}
+
+/// Only the version, read first. Thus a newer file gives a clear version
+/// error, not a parse error about a field that this version does not know.
+#[derive(Deserialize)]
+struct VersionHeader {
+    schema_version: u32,
+}
+
+/// Writes `roll` to the project file `path`.
+///
+/// The file stores the scan paths relative to its folder, with `/` as
+/// separator, so the roll folder can move. A path on another drive stays
+/// absolute. The data goes to a temporary file first, so an error never
+/// leaves a damaged project file.
+///
+/// # Errors
+///
+/// Returns an error if a path is not valid UTF-8 or if the file cannot be
+/// written.
+pub fn save(roll: &Roll, path: &Path) -> Result<(), ProjectError> {
+    let io_error = |source| ProjectError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let dir = project_dir(path).map_err(io_error)?;
+    let mut roll = roll.clone();
+    for source in source_paths(&mut roll) {
+        *source = relative_to(&std::path::absolute(&*source).map_err(io_error)?, &dir);
+    }
+    let file = ProjectFile {
+        schema_version: SCHEMA_VERSION,
+        roll,
+    };
+    let text = toml::to_string(&file).map_err(|source| ProjectError::Serialize {
+        path: path.to_owned(),
+        source,
+    })?;
+    let mut temp = path.as_os_str().to_owned();
+    temp.push(".tmp");
+    fs::write(&temp, text).map_err(io_error)?;
+    fs::rename(&temp, path).map_err(|source| {
+        let _ = fs::remove_file(&temp);
+        io_error(source)
+    })
+}
+
+/// Reads the project file `path`. The scan paths become absolute.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, if it is not a valid
+/// project file, or if its format version is newer than [`SCHEMA_VERSION`].
+pub fn load(path: &Path) -> Result<Roll, ProjectError> {
+    let io_error = |source| ProjectError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let parse_error = |source| ProjectError::Parse {
+        path: path.to_owned(),
+        source,
+    };
+    let text = fs::read_to_string(path).map_err(io_error)?;
+    let header: VersionHeader = toml::from_str(&text).map_err(parse_error)?;
+    if header.schema_version > SCHEMA_VERSION {
+        return Err(ProjectError::UnsupportedVersion {
+            path: path.to_owned(),
+            found: header.schema_version,
+        });
+    }
+    let mut roll = toml::from_str::<ProjectFile>(&text)
+        .map_err(parse_error)?
+        .roll;
+    let dir = project_dir(path).map_err(io_error)?;
+    for source in source_paths(&mut roll) {
+        *source = normalize(&dir.join(&*source));
+    }
+    Ok(roll)
+}
+
+/// Absolute folder of the project file.
+fn project_dir(path: &Path) -> std::io::Result<PathBuf> {
+    let absolute = normalize(&std::path::absolute(path)?);
+    Ok(absolute
+        .parent()
+        .map_or(absolute.clone(), Path::to_path_buf))
+}
+
+/// All file paths in the roll.
+fn source_paths(roll: &mut Roll) -> impl Iterator<Item = &mut PathBuf> {
+    roll.flat_field
+        .iter_mut()
+        .chain(roll.frames.iter_mut().map(|frame| &mut frame.source))
+}
+
+/// Path of the absolute `path` relative to the absolute folder `base`, with
+/// `/` as separator. Returns `path` if they have no common root.
+fn relative_to(path: &Path, base: &Path) -> PathBuf {
+    let path = normalize(path);
+    let common = path
+        .components()
+        .zip(base.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if common == 0 {
+        return path;
+    }
+    let ups = base.components().skip(common).map(|_| "..".to_owned());
+    let downs = path
+        .components()
+        .skip(common)
+        .map(|part| part.as_os_str().to_string_lossy().into_owned());
+    PathBuf::from(ups.chain(downs).collect::<Vec<_>>().join("/"))
+}
+
+/// Removes `.` and `..` parts of an absolute path without file system
+/// access, so equal paths compare equal.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            // At the root, `..` stays at the root, as the file system does.
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use inverso_core::{C41Params, CurvePoint, DensityRange, FilmBase, NormRect};
+
+    use super::*;
+    use crate::roll::{FilmFormat, FilmType, Frame};
+
+    fn test_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("inverso-project-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn analyzed_roll(dir: &Path) -> Roll {
+        let mut roll = Roll::new(
+            FilmType::C41,
+            FilmFormat::Mm35,
+            vec![
+                Frame::new(1, dir.join("scans/001.raf")),
+                Frame::new(2, dir.join("scans/002.raf")),
+            ],
+        );
+        roll.flat_field = Some(dir.parent().unwrap().join("flat.raf"));
+        roll.crop = Some(NormRect {
+            x: 0.05,
+            y: 0.1,
+            width: 0.9,
+            height: 0.8,
+        });
+        roll.curve.points.push(CurvePoint::new(0.3, 0.25));
+        roll.c41 = Some(C41Params {
+            film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
+            end_points: [
+                DensityRange::new(0.1, 1.9),
+                DensityRange::new(0.15, 2.1),
+                DensityRange::new(0.2, 2.5),
+            ],
+        });
+        roll
+    }
+
+    #[test]
+    fn save_then_load_gives_an_equal_roll() {
+        let dir = test_dir("round-trip");
+        let path = dir.join(PROJECT_FILE_NAME);
+        let roll = analyzed_roll(&dir);
+
+        save(&roll, &path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+
+        assert!(text.starts_with("schema_version = 1\n"), "{text}");
+        assert!(text.contains("source = \"scans/001.raf\""), "{text}");
+        assert!(text.contains("flat_field = \"../flat.raf\""), "{text}");
+        assert_eq!(load(&path).unwrap(), roll);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn roll_without_analysis_survives_round_trip() {
+        let dir = test_dir("not-analyzed");
+        let path = dir.join(PROJECT_FILE_NAME);
+        let roll = Roll::new(FilmType::C41, FilmFormat::Mm35, vec![]);
+
+        save(&roll, &path).unwrap();
+
+        assert_eq!(load(&path).unwrap(), roll);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn load_refuses_a_newer_schema_version() {
+        let dir = test_dir("future");
+        let path = dir.join(PROJECT_FILE_NAME);
+        fs::write(&path, "schema_version = 2\nnew_field = true\n").unwrap();
+
+        let result = load(&path);
+
+        assert!(
+            matches!(
+                result,
+                Err(ProjectError::UnsupportedVersion { found: 2, .. })
+            ),
+            "{result:?}"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn load_refuses_an_invalid_film_base() {
+        let dir = test_dir("bad-base");
+        let path = dir.join(PROJECT_FILE_NAME);
+        save(&analyzed_roll(&dir), &path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            text.replace("film_base = [0.8,", "film_base = [-0.8,"),
+        )
+        .unwrap();
+
+        assert!(matches!(load(&path), Err(ProjectError::Parse { .. })));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn relative_to_goes_up_and_down() {
+        let base = Path::new("/rolls/a");
+        assert_eq!(
+            relative_to(Path::new("/rolls/b/x.raf"), base),
+            Path::new("../b/x.raf")
+        );
+        assert_eq!(
+            relative_to(Path::new("/rolls/a/./x.raf"), base),
+            Path::new("x.raf")
+        );
+    }
+}
