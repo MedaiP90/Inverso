@@ -42,6 +42,8 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-17 | Color math (matrices, transfer curves) is pure Rust in `core` (also mirrored on the GPU). `lcms2` is used only in `io`, for input ICC profiles and for output ICC profiles. | 2, 3.7 |
 | D-18 | No nightly workflow (`nightly.yml`). Only tag-based releases and pre-releases. | 7.1, 7.4, 8 (M9) |
 | D-19 | Third-party GitHub Actions are pinned to a major version tag (for example `@v2`), not to a commit SHA. Exception: `dtolnay/rust-toolchain@master` with the `toolchain` input, because that action has no major tags. | 7.2 |
+| D-20 | The app reaches the decoders only through `engine` (`inverso_engine::load_frame`, RAW or TIFF by file extension). `app` has no direct dependency on `io`. | 2 |
+| D-21 | The app stays a native Wayland app on Linux. File drag and drop does not work on Wayland (winit 0.30 sends drop events only on X11); it works under X11/XWayland, Windows, and macOS. The file dialog and roll import (M3-02) are the main way to open files. | 2 |
 
 ## Progress
 
@@ -52,7 +54,7 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 - [x] [M0-01 Cargo workspace and toolchain](prompts/m0-foundation/01-workspace-and-toolchain.md) — `iced` is pinned in `[workspace.dependencies]` but no crate uses it yet; the cargo lint `unused_workspace_dependencies` is set to `allow` until all pinned crates are used.
 - [x] [M0-02 CI workflow](prompts/m0-foundation/02-ci-workflow.md) — CI is green on Linux, Windows, and macOS. `actionlint` was not run.
 - [x] [M0-03 Shared image type and RAW decode spike](prompts/m0-foundation/03-image-type-and-raw-decode-spike.md) — `rawler` 0.8 decodes X-T4 X-Trans RAF files (bilinear demosaic, a little soft). The preview is green because white balance is 1.0 in camera RGB (expected). EXIF orientation is not applied yet. `cargo deny` was not run (not installed).
-- [ ] [M0-04 First iced window with a decoded image](prompts/m0-foundation/04-app-image-window.md)
+- [x] [M0-04 First iced window with a decoded image](prompts/m0-foundation/04-app-image-window.md) — Tested on Linux by the user: open from the command line, zoom, pan, and responsive UI during decode work with `wgpu` and `ICED_BACKEND=tiny-skia` (slower, as expected). Drag and drop works under X11 only, not on Wayland (see D-21). Windows and macOS are not tested (CI only builds them). The preview uses nearest-pixel downscale and a plain 2.2 gamma.
 - [ ] [M0-05 Canvas prototypes and iced_audio check](prompts/m0-foundation/05-canvas-prototypes.md)
 - [ ] [M0-06 Shader widget prototype](prompts/m0-foundation/06-shader-widget-prototype.md)
 - [ ] [M0-07 First release workflow (unsigned packages)](prompts/m0-foundation/07-release-workflow-alpha.md)
@@ -144,3 +146,4 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 ## Open items
 
 - App icon: not available yet (M0-07 makes a placeholder).
+- File drag and drop on Wayland: blocked by winit (no Wayland drop events in 0.30). Check again when iced moves to a newer winit.
