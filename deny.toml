@@ -41,3 +41,9 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+
+# rawler uses the deprecated SPDX ID "LGPL-2.1". Read it as the stricter "only" form.
+[[licenses.clarify]]
+crate = "rawler"
+expression = "LGPL-2.1-only"
+license-files = []
