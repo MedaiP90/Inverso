@@ -2,6 +2,7 @@
 
 use std::slice::ChunksExact;
 
+use rayon::iter::ParallelIterator;
 use rayon::slice::ChunksExact as ParChunksExact;
 use rayon::slice::ParallelSlice;
 
@@ -114,6 +115,32 @@ impl LinearImage {
             let bottom = bottom_left[c] + (bottom_right[c] - bottom_left[c]) * fx;
             top + (bottom - top) * fy
         })
+    }
+
+    /// Returns the value at `percentile` (0.0–1.0) of each channel.
+    pub fn channel_percentiles(&self, percentile: f64) -> [f32; CHANNELS] {
+        std::array::from_fn(|channel| {
+            let mut values: Vec<f32> = self
+                .data
+                .iter()
+                .skip(channel)
+                .step_by(CHANNELS)
+                .copied()
+                .collect();
+            let index = ((values.len() - 1) as f64 * percentile).round() as usize;
+            *values.select_nth_unstable_by(index, f32::total_cmp).1
+        })
+    }
+
+    /// Returns a new image of the same size with `f(channel, value)` applied
+    /// to each value, in parallel.
+    pub(crate) fn map_channels(&self, f: impl Fn(usize, f32) -> f32 + Sync) -> Self {
+        let data = self
+            .data
+            .par_chunks_exact(CHANNELS)
+            .flat_map_iter(|pixel| pixel.iter().enumerate().map(|(c, &v)| f(c, v)))
+            .collect();
+        Self { data, ..*self }
     }
 
     fn row_len(&self) -> usize {

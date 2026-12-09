@@ -10,7 +10,12 @@ publish = false
 
 [dependencies]
 rayon.workspace = true
+serde.workspace = true
 thiserror.workspace = true
+
+[features]
+# Exposes synthetic test images to the tests of other crates.
+test-utils = []
 
 [lints]
 workspace = true

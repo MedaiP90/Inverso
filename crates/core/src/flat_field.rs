@@ -57,7 +57,7 @@ impl FlatField {
     /// Returns an error if a channel has no light.
     pub fn from_image(image: &LinearImage) -> Result<Self, FlatFieldError> {
         let blurred = box_blur(&downscale(image, MAP_LONG_SIDE), BLUR_RADIUS)?;
-        let reference = channel_percentiles(&blurred, REFERENCE_PERCENTILE);
+        let reference = blurred.channel_percentiles(REFERENCE_PERCENTILE);
         if let Some(channel) = reference.iter().position(|&value| value <= 0.0) {
             return Err(FlatFieldError::NoLight { channel });
         }
@@ -149,21 +149,6 @@ fn transpose(pixels: &[[f32; CHANNELS]], width: usize) -> Vec<[f32; CHANNELS]> {
     (0..width)
         .flat_map(|x| (0..height).map(move |y| pixels[y * width + x]))
         .collect()
-}
-
-/// Value at the given percentile (0.0–1.0) of each channel.
-fn channel_percentiles(image: &LinearImage, percentile: f64) -> [f32; CHANNELS] {
-    std::array::from_fn(|channel| {
-        let mut values: Vec<f32> = image
-            .rows()
-            .flatten()
-            .skip(channel)
-            .step_by(CHANNELS)
-            .copied()
-            .collect();
-        let index = ((values.len() - 1) as f64 * percentile).round() as usize;
-        *values.select_nth_unstable_by(index, f32::total_cmp).1
-    })
 }
 
 #[cfg(test)]
