@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use iced::widget::{center, image, text};
 use iced::{Element, Event, Length, Subscription, Task, event, window};
 
-use crate::preview::to_rgba_preview;
+use inverso_app::preview::to_rgba_preview;
 
 /// What the window shows.
 #[derive(Debug, Default)]

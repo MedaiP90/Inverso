@@ -4,7 +4,6 @@
 //! fails. To force the software renderer, set `ICED_BACKEND=tiny-skia`.
 
 mod app;
-mod preview;
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt::init();

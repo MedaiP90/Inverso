@@ -1,0 +1,26 @@
+[package]
+name = "inverso-annotate"
+description = "Makes the reference annotations (crop, rotation, orientation, mirror) of the test dataset. Developer tool, not shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "annotate"
+path = "src/main.rs"
+
+[dependencies]
+inverso-app = { path = "../../crates/app" }
+inverso-engine = { path = "../../crates/engine" }
+inverso-testdata = { path = "../testdata" }
+anyhow.workspace = true
+clap.workspace = true
+iced.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

@@ -1686,6 +1686,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "inverso-annotate"
+version = "0.0.1-alpha.2"
+dependencies = [
+ "anyhow",
+ "clap",
+ "iced",
+ "inverso-app",
+ "inverso-engine",
+ "inverso-testdata",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "inverso-app"
 version = "0.0.1-alpha.2"
 dependencies = [

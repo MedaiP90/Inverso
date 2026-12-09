@@ -110,6 +110,19 @@ pub enum Orientation {
     Deg270,
 }
 
+impl Orientation {
+    /// Returns the next quarter turn clockwise: 270 goes back to 0.
+    #[must_use]
+    pub fn turned_clockwise(self) -> Self {
+        match self {
+            Self::Deg0 => Self::Deg90,
+            Self::Deg90 => Self::Deg180,
+            Self::Deg180 => Self::Deg270,
+            Self::Deg270 => Self::Deg0,
+        }
+    }
+}
+
 impl TryFrom<u16> for Orientation {
     type Error = String;
 
