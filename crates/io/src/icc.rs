@@ -1,9 +1,10 @@
-//! Input color encodings from ICC profiles, read with `lcms2`.
+//! ICC profiles with `lcms2`: input color encodings and output profiles.
 
 use std::path::Path;
+use std::sync::OnceLock;
 
-use inverso_core::Matrix3;
 use inverso_core::color::{BRADFORD_D50_TO_D65, SRGB_TO_XYZ, srgb_decode};
+use inverso_core::{Matrix3, OutputColorSpace};
 use lcms2::{ColorSpaceSignature, Profile, Tag, TagSignature, ToneCurve};
 
 use crate::DecodeError;
@@ -115,4 +116,21 @@ fn colorant(profile: &Profile, tag: TagSignature) -> Option<[f32; 3]> {
         Tag::CIEXYZ(xyz) => Some([xyz.X, xyz.Y, xyz.Z].map(|value| value as f32)),
         _ => None,
     }
+}
+
+/// ICC profile bytes of an output color space, made once per space.
+///
+/// # Errors
+///
+/// Returns the `lcms2` error if the profile cannot be serialized.
+pub(crate) fn output_profile(space: OutputColorSpace) -> Result<&'static [u8], lcms2::Error> {
+    static SRGB: OnceLock<Vec<u8>> = OnceLock::new();
+    let (cache, make): (&OnceLock<Vec<u8>>, fn() -> Profile) = match space {
+        OutputColorSpace::Srgb => (&SRGB, Profile::new_srgb),
+    };
+    if let Some(bytes) = cache.get() {
+        return Ok(bytes);
+    }
+    let bytes = make().icc()?;
+    Ok(cache.get_or_init(|| bytes))
 }
