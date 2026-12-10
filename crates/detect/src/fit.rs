@@ -233,9 +233,24 @@ fn fit_free(edges: &SideEdges, candidates: &[EdgeCandidate], params: &DetectPara
 /// relative to the side axis). Only the offset is searched: the offset of
 /// each candidate is a hypothesis, the one with the best support wins (same
 /// rules as RANSAC), and the mean offset of its inliers is the result.
-/// The holder-edge candidates take part, on the scan lines without rebate.
+/// The holder-edge candidates take part, on the scan lines without rebate
+/// and without an image edge just inside the holder: such an image edge is
+/// the limit of the side, and the holder edge would compete with it.
 fn fit_side_at_angle(edges: &SideEdges, angle: f32, params: &DetectParams) -> SideFit {
-    let candidates = sorted([edges.candidates.as_slice(), &edges.holder_edges].concat());
+    let holder_edges = edges.holder_edges.iter().filter(|holder| {
+        !edges
+            .candidates
+            .iter()
+            .any(|candidate| candidate.scan_line == holder.scan_line)
+    });
+    let candidates = sorted(
+        edges
+            .candidates
+            .iter()
+            .chain(holder_edges)
+            .copied()
+            .collect(),
+    );
     let direction = Line::at_angle(edges.side, angle, 0.0);
     let best = candidates
         .iter()

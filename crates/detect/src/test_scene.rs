@@ -54,6 +54,14 @@ const SHADOW_ROWS: (f32, f32) = (-140.0, -56.0);
 /// left part of the image area (a tree trunk), inside the left search range.
 const BASE_STRIP_COLUMNS: (f32, f32) = (-150.0, -130.0);
 const BASE_STRIP_HALF_HEIGHT: f32 = 100.0;
+/// Width of the blur of an out-of-focus holder edge, inward from the
+/// opening, and the density it adds at the opening.
+const SOFT_HOLDER_WIDTH: f32 = 12.0;
+const SOFT_HOLDER_DENSITY: f32 = 2.5;
+/// Faint negative image: density above the film base, reached over a soft
+/// edge of `FAINT_EDGE_WIDTH` px. The blurred gradient stays below `G_min`.
+const FAINT_IMAGE_DENSITY: f32 = 0.10;
+pub(crate) const FAINT_EDGE_WIDTH: f32 = 6.0;
 /// Subsamples per axis, so that the edges are smooth.
 const SUBSAMPLES: usize = 3;
 
@@ -141,6 +149,8 @@ pub(crate) struct SceneBuilder {
     dense_sky: bool,
     rebate_like_holder: bool,
     base_strip: bool,
+    soft_holder: bool,
+    faint_image: bool,
 }
 
 impl SceneBuilder {
@@ -159,6 +169,8 @@ impl SceneBuilder {
             dense_sky: false,
             rebate_like_holder: false,
             base_strip: false,
+            soft_holder: false,
+            faint_image: false,
         }
     }
 
@@ -251,6 +263,20 @@ impl SceneBuilder {
         self
     }
 
+    /// Negative only: out-of-focus holder edge. Its blur adds density to the
+    /// film inside the opening, up to `SOFT_HOLDER_WIDTH` from it.
+    pub fn soft_holder(mut self) -> Self {
+        self.soft_holder = true;
+        self
+    }
+
+    /// Negative only: flat image area a little denser than the film base,
+    /// with a soft edge.
+    pub fn faint_image(mut self) -> Self {
+        self.faint_image = true;
+        self
+    }
+
     pub fn build(&self) -> Scene {
         let step = 1.0 / SUBSAMPLES as f32;
         let mut data = Vec::with_capacity(WIDTH * HEIGHT * CHANNELS);
@@ -264,7 +290,7 @@ impl SceneBuilder {
                             x as f32 + (sx as f32 + 0.5) * step,
                             y as f32 + (sy as f32 + 0.5) * step,
                         );
-                        let rgb = self.color(self.region_at(point), point);
+                        let rgb = self.holder_blur(self.color(self.region_at(point), point), point);
                         sum.iter_mut().zip(rgb).for_each(|(s, v)| *s += v);
                     }
                 }
@@ -335,6 +361,10 @@ impl SceneBuilder {
             (Polarity::Negative, Region::Image) if in_shadow => negative(NEGATIVE_SHADOW_DENSITY),
             (Polarity::Negative, Region::Image) if in_sky => negative(NEGATIVE_SKY_DENSITY),
             (Polarity::Negative, Region::Image) if in_base_strip => NEGATIVE_BASE,
+            (Polarity::Negative, Region::Image) if self.faint_image => {
+                let inside = (IMAGE_HALF.0 - u.abs()).min(IMAGE_HALF.1 - v.abs());
+                negative(FAINT_IMAGE_DENSITY * (inside / FAINT_EDGE_WIDTH).min(1.0))
+            }
             (Polarity::Negative, Region::Image) => {
                 let (center, amplitude) = self.negative_density;
                 negative(center + amplitude * texture(u, v))
@@ -347,6 +377,18 @@ impl SceneBuilder {
             // Image luminance 0.05–0.55, below the backlight limit.
             (Polarity::Slide, Region::Image) => [0.3 + 0.25 * texture(u, v); CHANNELS],
         }
+    }
+
+    /// Adds the blur of an out-of-focus holder edge to a pixel inside the opening.
+    fn holder_blur(&self, rgb: [f32; CHANNELS], point: (f32, f32)) -> [f32; CHANNELS] {
+        let (hx, hy) = to_local(point, self.holder_angle_deg);
+        let (hx, hy) = (hx - self.opening_shift.0, hy - self.opening_shift.1);
+        let distance = (self.opening_half.0 - hx.abs()).min(self.opening_half.1 - hy.abs());
+        if !self.soft_holder || !(0.0..SOFT_HOLDER_WIDTH).contains(&distance) {
+            return rgb;
+        }
+        let density = SOFT_HOLDER_DENSITY * (1.0 - distance / SOFT_HOLDER_WIDTH).powi(2);
+        rgb.map(|value| value * 10f32.powf(-density))
     }
 
     fn rebate_color(&self) -> [f32; CHANNELS] {

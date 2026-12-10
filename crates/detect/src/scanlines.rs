@@ -1,7 +1,7 @@
 //! Edge candidates of one side, found with 1D scan lines from the scan
 //! border to the scan center.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use crate::gradient::Gradients;
 use crate::masks::FrameMasks;
@@ -18,6 +18,10 @@ const LEVEL_OFFSET: usize = 3;
 /// Extra search depth, in proxy pixels, so that the edge of a fully rotated
 /// frame stays inside the first-pass window.
 const SEARCH_GUARD: f32 = 10.0;
+/// The two density windows of the step test start `STEP_NEAR` and end
+/// `STEP_FAR` proxy pixels from the edge center, one on each side.
+const STEP_NEAR: usize = 3;
+const STEP_FAR: usize = 9;
 
 /// One possible edge point of a side.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -27,8 +31,10 @@ pub struct EdgeCandidate {
     /// Sub-pixel position in proxy coordinates: pixel (x, y) covers
     /// `[x, x + 1) × [y, y + 1)`.
     pub point: [f32; 2],
-    /// Edge strength (signed inward density gradient), always at least
-    /// `G_min`. 0.0 for a holder-edge candidate, which is not an image edge.
+    /// Edge strength (signed inward density gradient). Above 0.0 for an
+    /// image edge, and below `G_min` only for a weak edge at the rebate
+    /// boundary with a clear density step. 0.0 for a holder-edge candidate,
+    /// which is not an image edge.
     pub strength: f32,
 }
 
@@ -51,7 +57,8 @@ pub struct SideEdges {
     pub lines_without_rebate: usize,
     /// One candidate on the inner edge of `holder_mask` for each scan line
     /// without rebate that starts in the holder: there the holder limits the
-    /// side. Its strength is 0.0, because it is not an image edge.
+    /// side, unless the scan line also has an image candidate just inside
+    /// the holder. Its strength is 0.0, because it is not an image edge.
     pub holder_edges: Vec<EdgeCandidate>,
 }
 
@@ -133,6 +140,7 @@ pub fn scan_side(
             height: gradients.height(),
         },
         luminance: proxy.luminance(),
+        density: proxy.blurred_density(),
         gradients,
         masks,
         polarity,
@@ -148,7 +156,10 @@ pub fn scan_side(
             Some(found) => candidates.extend(found),
             None => {
                 lines_without_rebate += 1;
-                holder_edges.extend(scanner.holder_edge(scan_line));
+                if let Some(holder_edge) = scanner.holder_edge(scan_line) {
+                    candidates.extend(scanner.image_edge_after_holder(&holder_edge));
+                    holder_edges.push(holder_edge);
+                }
             }
         }
     }
@@ -165,6 +176,7 @@ pub fn scan_side(
 struct Scanner<'a> {
     frame: SideFrame,
     luminance: &'a [f32],
+    density: &'a [f32],
     gradients: &'a Gradients,
     masks: &'a FrameMasks,
     polarity: Polarity,
@@ -186,7 +198,14 @@ impl Scanner<'_> {
             if candidates.len() == self.params.candidates_per_scan_line {
                 break;
             }
-            let Some((depth, strength)) = self.refine(&labels, along, transition) else {
+            let window = self.params.edge_search_window;
+            let depths = transition.saturating_sub(window)..=transition + window;
+            let Some((depth, strength)) =
+                self.refine(&labels, along, depths)
+                    .filter(|&(_, strength)| {
+                        self.is_valid_rebate_edge(&labels, along, transition, strength)
+                    })
+            else {
                 continue;
             };
             let point = self.frame.point(along, depth);
@@ -203,6 +222,51 @@ impl Scanner<'_> {
         Some(candidates)
     }
 
+    /// `true` if the gradient peak of a rebate transition is a valid edge:
+    /// at least `G_min`, or above 0.0 with a density step across the
+    /// transition of at least half the rebate tolerance. On thin negatives
+    /// the image next to the rebate is only a little denser than the film
+    /// base, so the blurred gradient of a true edge can stay below `G_min`.
+    fn is_valid_rebate_edge(
+        &self,
+        labels: &[Label],
+        along: usize,
+        transition: usize,
+        strength: f32,
+    ) -> bool {
+        strength >= self.params.min_gradient
+            || (strength > 0.0
+                && self
+                    .density_step(labels, along, transition + 1)
+                    .is_some_and(|step| step >= 0.5 * self.params.rebate_tolerance))
+    }
+
+    /// Density step across an edge at `center`, with the sign of a valid edge
+    /// (as `Gradients::edge_strength`): mean level inside minus mean level
+    /// outside, each over a short window away from the edge. `None` if a
+    /// window is masked or outside the scan line.
+    fn density_step(&self, labels: &[Label], along: usize, center: usize) -> Option<f32> {
+        let level = |depths: Range<usize>| {
+            if labels.get(depths.clone())?.contains(&Label::Masked) {
+                return None;
+            }
+            let count = depths.len() as f32;
+            let sum: f32 = depths
+                .map(|depth| {
+                    let (x, y) = self.frame.pixel(along, depth);
+                    self.density[y * self.frame.width + x]
+                })
+                .sum();
+            Some(sum / count)
+        };
+        let outside = level(center.checked_sub(STEP_FAR)?..center - STEP_NEAR)?;
+        let inside = level(center + STEP_NEAR..center + STEP_FAR)?;
+        Some(match self.polarity {
+            Polarity::Negative => inside - outside,
+            Polarity::Slide => outside - inside,
+        })
+    }
+
     /// Candidate on the boundary between the holder and the first pixel
     /// outside `holder_mask`. `None` if the scan line does not start in the
     /// holder, or if the holder covers it up to the scan center.
@@ -213,6 +277,40 @@ impl Scanner<'_> {
             scan_line,
             point: self.frame.point(along, depth as f32 - 0.5),
             strength: 0.0,
+        })
+    }
+
+    /// Image edge of a negative just inside the holder, on a scan line where
+    /// the rebate mask does not find the film base strip. The holder edge
+    /// is out of focus (it is not on the film plane), so its blur makes the
+    /// strip denser than the film base. The search goes past the holder ramp
+    /// (density falls inward) and takes the strongest valid edge within the
+    /// edge search window. Slides are not searched: there the holder, the
+    /// rebate, and the image all get less dense inward, so the end of the
+    /// holder ramp is not clear.
+    fn image_edge_after_holder(&self, holder_edge: &EdgeCandidate) -> Option<EdgeCandidate> {
+        if self.polarity != Polarity::Negative {
+            return None;
+        }
+        let along = self.along(holder_edge.scan_line);
+        let holder_end = self.holder_end(along);
+        let labels = self.labels(along);
+        let strength = |depth: usize| {
+            let (x, y) = self.frame.pixel(along, depth);
+            self.gradients
+                .edge_strength(self.frame.side, self.polarity, x, y)
+        };
+        let ramp_end = (holder_end..labels.len())
+            .take_while(|&depth| labels[depth] != Label::Masked)
+            .find(|&depth| strength(depth) >= 0.0)?;
+        let depths = ramp_end..=ramp_end + self.params.edge_search_window;
+        let (depth, strength) = self
+            .refine(&labels, along, depths)
+            .filter(|&(_, strength)| strength >= self.params.min_gradient)?;
+        Some(EdgeCandidate {
+            scan_line: holder_edge.scan_line,
+            point: self.frame.point(along, depth),
+            strength,
         })
     }
 
@@ -276,9 +374,14 @@ impl Scanner<'_> {
         start..(start + depth as usize).min(center)
     }
 
-    /// Strongest valid edge within the edge search window around the
-    /// transition, refined to sub-pixel depth. `None` if it is below `G_min`.
-    fn refine(&self, labels: &[Label], along: usize, transition: usize) -> Option<(f32, f32)> {
+    /// Strongest edge (largest edge strength) at the unmasked `depths`,
+    /// refined to sub-pixel depth. The caller checks the strength.
+    fn refine(
+        &self,
+        labels: &[Label],
+        along: usize,
+        depths: RangeInclusive<usize>,
+    ) -> Option<(f32, f32)> {
         let strength = |depth: usize| {
             matches!(labels.get(depth), Some(label) if *label != Label::Masked).then(|| {
                 let (x, y) = self.frame.pixel(along, depth);
@@ -286,14 +389,9 @@ impl Scanner<'_> {
                     .edge_strength(self.frame.side, self.polarity, x, y)
             })
         };
-        let window = self.params.edge_search_window;
-        let lowest = transition.saturating_sub(window);
-        let (peak, peak_strength) = (lowest..=transition + window)
+        let (peak, peak_strength) = depths
             .filter_map(|depth| strength(depth).map(|value| (depth, value)))
             .max_by(|a, b| a.1.total_cmp(&b.1))?;
-        if peak_strength < self.params.min_gradient {
-            return None;
-        }
         let depth = self
             .linear_crossing(labels, along, peak)
             .unwrap_or(peak as f32);
@@ -346,7 +444,7 @@ fn middle_crossing(values: &[f32]) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_scene::{Scene, SceneBuilder, detect_edges};
+    use crate::test_scene::{FAINT_EDGE_WIDTH, Scene, SceneBuilder, detect_edges};
 
     /// Largest distance of a candidate to the true image edge in a clean scene.
     const CLEAN_TOLERANCE: f32 = 1.0;
@@ -368,6 +466,67 @@ mod tests {
                     side_edges.side, candidate.point
                 );
             }
+        }
+    }
+
+    /// Candidates of `side_edges` within `tolerance` of the image edge of its side.
+    fn on_side_edge(scene: &Scene, side_edges: &SideEdges, tolerance: f32) -> Vec<EdgeCandidate> {
+        side_edges
+            .candidates
+            .iter()
+            .filter(|c| scene.edge_distance(side_edges.side, c.point).abs() < tolerance)
+            .copied()
+            .collect()
+    }
+
+    #[test]
+    fn soft_holder_edge_gives_the_image_edge_inside_the_holder() {
+        // A 12 px strip between the holder and the image area at the top and
+        // the bottom: the holder blur makes it too dense for the rebate mask.
+        let scene = SceneBuilder::new(Polarity::Negative)
+            .opening((250.0, 152.0), (0.0, 0.0))
+            .soft_holder()
+            .build();
+        let edges = detect_edges(&scene, Polarity::Negative);
+        for side_edges in &edges[..2] {
+            let side = side_edges.side;
+            assert!(
+                2 * side_edges.lines_without_rebate > side_edges.scan_lines,
+                "{side:?}: {} lines without rebate",
+                side_edges.lines_without_rebate
+            );
+            // The holder edges stay for the fixed-position fallback.
+            assert_eq!(
+                side_edges.holder_edges.len(),
+                side_edges.lines_without_rebate
+            );
+            let on_edge = on_side_edge(&scene, side_edges, CLEAN_TOLERANCE).len();
+            assert!(
+                2 * on_edge > side_edges.lines_without_rebate,
+                "{side:?}: {on_edge} candidates on the image edge"
+            );
+        }
+    }
+
+    #[test]
+    fn faint_image_edge_below_g_min_gives_candidates() {
+        let scene = SceneBuilder::new(Polarity::Negative).faint_image().build();
+        let edges = detect_edges(&scene, Polarity::Negative);
+        let min_gradient = DetectParams::default().min_gradient;
+        for side_edges in &edges {
+            let side = side_edges.side;
+            let on_edge = on_side_edge(&scene, side_edges, FAINT_EDGE_WIDTH);
+            assert!(
+                2 * on_edge.len() > side_edges.scan_lines,
+                "{side:?}: {} candidates on the image edge",
+                on_edge.len()
+            );
+            assert!(
+                on_edge
+                    .iter()
+                    .all(|c| c.strength > 0.0 && c.strength < min_gradient),
+                "{side:?}: the edge is not below G_min"
+            );
         }
     }
 
