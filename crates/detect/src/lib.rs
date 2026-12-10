@@ -8,6 +8,7 @@ pub mod masks;
 pub mod params;
 pub mod proxy;
 pub mod scanlines;
+mod validate;
 
 #[cfg(test)]
 mod test_scene;
@@ -19,6 +20,7 @@ pub use masks::{FrameMasks, RollEstimates, frame_masks};
 pub use params::DetectParams;
 pub use proxy::Proxy;
 pub use scanlines::{EdgeCandidate, SideEdges, scan_side};
+pub use validate::ConfidenceFactors;
 
 use inverso_core::{LinearImage, NormRect};
 use serde::{Deserialize, Serialize};
@@ -114,10 +116,20 @@ pub struct FrameGeometry {
     pub crop: NormRect,
     /// 0.0 = no confidence, 1.0 = full confidence.
     pub confidence: f32,
+    /// The factors of `confidence`: the reason for a low value.
+    pub confidence_factors: ConfidenceFactors,
     pub flags: Vec<DetectionFlag>,
     /// Sides that the weak-side fallback set. Their position comes from the
     /// opposite side and the expected size, so the aspect check skips them.
     pub fallback_sides: Vec<Side>,
+}
+
+impl FrameGeometry {
+    /// `true` if the confidence is below the "Check" limit: the user must
+    /// check the crop.
+    pub fn needs_check(&self, params: &DetectParams) -> bool {
+        self.confidence < params.check_confidence
+    }
 }
 
 /// Detects the rotation and the crop of one scan.

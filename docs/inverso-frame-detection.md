@@ -85,6 +85,8 @@ pub struct FrameGeometry {
     pub flags: Vec<DetectionFlag>,
     /// Sides set by the weak-side fallback (5.10). The aspect check skips them.
     pub fallback_sides: Vec<Side>,
+    /// The factors of `confidence` (5.12), for the debug output and the UI tooltip.
+    pub confidence_factors: ConfidenceFactors,
 }
 
 pub enum DetectionFlag {
@@ -243,7 +245,7 @@ Some holders cover the rebate on one or more sides, or leave only a rebate strip
 2. Holder-edge candidates never go into the free RANSAC fit of 5.7 (steps 1–4), so they never change the frame angle. They go only into the fit with a fixed direction (5.7 step 6), together with the rebate candidates of the side: the holder angle cannot change the side direction.
 3. If most inliers of the accepted line are holder-edge candidates, mark the side with `DetectionFlag::HolderLimitsSide`. The side is not weak for this reason alone.
 4. **Exception: no rebate side.** If no side is good (5.7 step 7), fit the holder-limited sides with RANSAC on their holder-edge candidates and use their angles for the rotation (see the exception in 5.8).
-5. After the rotation, move this side inward until the crop rectangle is fully inside the holder opening. The holder edge is outside the image edge by at most the thin rebate strip, so the inner margin (5.10) removes the rest. The push applies to every side, because a rotated holder can cover a part of a side that is not holder-limited, and it also keeps the crop inside the scan. First it tests only the 10–90% span of each edge (a holder band along an adjacent side crosses the ends of the edge), then the full edges for the corners.
+5. After the rotation, move this side inward until the crop rectangle is fully inside the holder opening. The holder edge is outside the image edge by at most the thin rebate strip, so the inner margin (5.10) removes the rest. The push applies to every side, because a rotated holder can cover a part of a side that is not holder-limited, and it also keeps the crop inside the scan. First it tests only the 10–90% span of each edge (a holder band along an adjacent side crosses the ends of the edge), then the full edges for the corners. Each step moves only the side with the largest blocked share of its edge, so a holder corner moves the side that it covers most and not a correct adjacent side (D-64).
 
 ### 5.10 Make the crop rectangle
 
@@ -251,6 +253,8 @@ Some holders cover the rebate on one or more sides, or leave only a rebate strip
    **Weak sides:** do not use the fitted line of a weak side (5.7) that is not limited by the holder. Replace it with a line parallel to the opposite side, at this distance:
    - the roll median crop size, if available (second pass, section 7);
    - else the size that the expected aspect ratio (5.11) gives from the length of the two other sides. The long side of the frame lies along the long side of the scan.
+
+   A side set by the expected size is placed again from the crop after the holder push (5.9 step 5), because a fixed-position side can be in the holder before the push. If the weak side has a fitted line within the aspect tolerance (4%) of the expected size, that line is used (D-65).
 
    If two opposite sides are both weak, or if most scan lines of a weak side find no rebate (the holder or the scan border touches the image area, D-59), use the roll median crop position if available. If not, use the scan border or the inner edge of `holder_mask` (whichever is nearer to the center), and keep `WeakEdge`. A side set by this fallback does not count in the aspect ratio check (5.11).
 2. Intersect the lines to get the four corners (`quad`).
@@ -283,12 +287,15 @@ The confidence is the product of these factors, each between 0.0 and 1.0:
 | Factor | Calculation |
 |---|---|
 | Edge strength | mean of `min(1, mean_gradient / (3 × G_min))` over the four sides |
-| Edge coverage | mean inlier ratio over the four sides |
+| Edge coverage | mean over the four sides of `min(1, inlier_ratio / spanned_share)`: `spanned_share` is the share of the scan lines of the side that cross it between its two corners (D-61) |
 | Aspect ratio | `1 − min(1, aspect_error / 0.10)` |
 | Parallel sides | `1 − min(1, angle_difference / 2°)` |
 | Holder-limited sides | 0.9 for each side with `HolderLimitsSide` |
+| Weak sides | 0.75 for each side with `WeakEdge` (D-62) |
 
-Holder-edge candidates have no edge strength (D-58): the edge strength of a side is the mean over its image-edge inliers, and a side with only holder-edge inliers has the edge-strength factor 1.0.
+Holder-edge candidates have no edge strength (D-58): the edge strength of a side is the mean over its image-edge inliers, and a side with only holder-edge inliers has the edge-strength factor 1.0. The reference stays `3 × G_min` = 0.06 (D-63).
+
+The aspect factor is 1.0 when the aspect check does not apply (a side set by the weak-side fallback).
 
 A frame with **confidence < 0.6** gets the "Check" badge in the UI.
 

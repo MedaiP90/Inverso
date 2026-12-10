@@ -135,3 +135,56 @@ fn report_sides_without_rebate() {
         "sides with scan lines without rebate: weak {weak_before} -> {weak_after}, holder-limited after: {holder_after}"
     );
 }
+
+/// Prints the confidence factors of each frame and the edge strength of the
+/// good and the weak sides, to check that the edge-strength factor separates them.
+#[test]
+#[ignore = "report on the real proxies; run with --release --ignored --nocapture"]
+fn report_confidence() {
+    let params = DetectParams::default();
+    let mut strengths = (Vec::new(), Vec::new());
+    for (name, polarity, path) in frames() {
+        let image = read_proxy(&path).unwrap();
+        let proxy = Proxy::new(&image, params.proxy_long_side, params.blur_sigma);
+        let masks = frame_masks(&proxy, polarity, &params, RollEstimates::default());
+        let gradients = Gradients::new(proxy.blurred_density(), proxy.width());
+        let edges: Vec<SideEdges> = Side::ALL
+            .iter()
+            .map(|&side| scan_side(&proxy, &gradients, &masks, polarity, side, &params, None))
+            .collect();
+        for side_fit in fit_frame(&edges, &params).sides {
+            if let Some(strength) = side_fit.mean_strength {
+                let list = if side_fit.weak {
+                    &mut strengths.1
+                } else {
+                    &mut strengths.0
+                };
+                list.push(strength);
+            }
+        }
+        let geometry = detect_frame(
+            &image,
+            polarity,
+            FrameFormat::Mm35,
+            &params,
+            RollEstimates::default(),
+        );
+        println!(
+            "{name}: confidence {:.2}, {:.2?}, flags {:?}",
+            geometry.confidence, geometry.confidence_factors, geometry.flags
+        );
+    }
+    for (label, list) in [("good", &mut strengths.0), ("weak", &mut strengths.1)] {
+        list.sort_by(f32::total_cmp);
+        let at = |share: f32| list[((list.len() - 1) as f32 * share) as usize];
+        println!(
+            "{label} sides: {} with strength, min {:.3}, p10 {:.3}, median {:.3}, p90 {:.3}, max {:.3}",
+            list.len(),
+            at(0.0),
+            at(0.1),
+            at(0.5),
+            at(0.9),
+            at(1.0)
+        );
+    }
+}

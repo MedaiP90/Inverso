@@ -10,6 +10,7 @@ use crate::fit::{FrameFit, Line};
 use crate::mask::Mask;
 use crate::params::DetectParams;
 use crate::scanlines::SideEdges;
+use crate::validate::{ConfidenceFactors, aspect_error, opposite_angle_difference_deg};
 use crate::{DetectionFlag, FrameFormat, FrameGeometry, Side};
 
 /// Step of the edge push out of the holder, and spacing of the test points
@@ -34,11 +35,17 @@ pub(crate) fn frame_geometry(
     let angle_deg = fit.angle_deg.unwrap_or(0.0);
     let turn = Turn::new(angle_deg, size);
 
-    let mut lines = [None; 4];
-    for side_fit in fit.sides.iter().filter(|side_fit| !side_fit.weak) {
-        lines[side_fit.side.index()] = side_fit
+    let (mut lines, mut weak_lines) = ([None; 4], [None; 4]);
+    for side_fit in &fit.sides {
+        let line = side_fit
             .line
             .map(|line| oriented(turn.line_to_frame(line), side_fit.side));
+        let target = if side_fit.weak {
+            &mut weak_lines
+        } else {
+            &mut lines
+        };
+        target[side_fit.side.index()] = line;
     }
     let placer = Placer {
         turn,
@@ -46,22 +53,41 @@ pub(crate) fn frame_geometry(
         edges,
         roll: roll_crop.map(|crop| Rect::from_crop(crop, &turn, size, params.inner_margin)),
         aspect_ratio: format.aspect_ratio(),
+        weak_lines,
+        size_tolerance: params.aspect_tolerance,
     };
-    let (lines, fallback_sides) = placer.place(lines);
+    let (lines, fallback_sides, sized_sides) = placer.place(lines);
 
-    let corners = corners(&lines);
     let span = (params.scan_line_start, params.scan_line_end);
-    let crop = push_out_of_holder(Rect::inscribed(&corners), &turn, holder, span)
-        .shrink(params.inner_margin)
-        .to_crop(&turn, size);
+    let pushed = |lines: &[Line; 4]| {
+        push_out_of_holder(Rect::inscribed(&corners(lines)), &turn, holder, span)
+    };
+    let lines = if sized_sides.is_empty() {
+        lines
+    } else {
+        placer.resize(lines, &sized_sides, pushed(&lines))
+    };
+    let corners = corners(&lines);
+    let rect = pushed(&lines);
+    // A fallback side has its position from the expected size or a fixed
+    // limit, so the crop ratio does not tell if the detection is correct.
+    let aspect_error = fallback_sides
+        .is_empty()
+        .then(|| aspect_error(rect.width(), rect.height(), format));
+    let mut flags = flags(fit, params);
+    if aspect_error.is_some_and(|error| error > params.aspect_tolerance) {
+        flags.push(DetectionFlag::AspectRatioMismatch);
+    }
+    let scan_corners = corners.map(|corner| turn.to_scan(corner));
+    let spanned = spanned_shares(&scan_corners, size, span);
+    let confidence_factors = ConfidenceFactors::new(fit, spanned, aspect_error, params);
     FrameGeometry {
         angle_deg,
-        quad: corners.map(|corner| normalized(turn.to_scan(corner), size)),
-        crop,
-        // shortcut: fixed confidence, until the aspect check and the
-        // confidence score exist; then calculate it from the side fits.
-        confidence: 0.0,
-        flags: flags(fit, params),
+        quad: scan_corners.map(|corner| normalized(corner, size)),
+        crop: rect.shrink(params.inner_margin).to_crop(&turn, size),
+        confidence: confidence_factors.confidence(),
+        confidence_factors,
+        flags,
         fallback_sides,
     }
 }
@@ -82,20 +108,7 @@ fn flags(fit: &FrameFit, params: &DetectParams) -> Vec<DetectionFlag> {
             }
         })
         .collect();
-    let good_angle = |side: Side| {
-        fit.sides
-            .iter()
-            .find(|side_fit| side_fit.side == side && !side_fit.weak)
-            .and_then(|side_fit| side_fit.line)
-            .map(|line| line.axis_angle(side))
-    };
-    let tolerance = params.rectangle_tolerance_deg.to_radians();
-    let not_parallel = [Side::Top, Side::Left].into_iter().any(|side| {
-        matches!(
-            (good_angle(side), good_angle(side.opposite())),
-            (Some(a), Some(b)) if (a - b).abs() > tolerance
-        )
-    });
+    let not_parallel = opposite_angle_difference_deg(fit) > params.rectangle_tolerance_deg;
     if not_parallel {
         flags.push(DetectionFlag::SidesNotParallel);
     }
@@ -117,6 +130,26 @@ fn oriented(line: Line, side: Side) -> Line {
         }
     } else {
         line
+    }
+}
+
+/// First side of the other pair: the size between it and its opposite side
+/// is the size across `side`.
+fn across(side: Side) -> Side {
+    if side.is_vertical() {
+        Side::Top
+    } else {
+        Side::Left
+    }
+}
+
+/// Direction from the opposite side to `side`: oriented lines grow toward
+/// the right and bottom sides.
+fn outward_sign(side: Side) -> f32 {
+    if matches!(side, Side::Right | Side::Bottom) {
+        1.0
+    } else {
+        -1.0
     }
 }
 
@@ -165,6 +198,25 @@ fn intersection(a: &Line, b: &Line) -> [f32; 2] {
     ]
 }
 
+/// Share of the scan lines of each side (in `Side::ALL` order) that cross
+/// the side between its two corners. The scan lines are parallel to the
+/// scan axes and cover the `span` of the scan side length.
+fn spanned_shares(corners: &[[f32; 2]; 4], size: [f32; 2], span: (f32, f32)) -> [f32; 4] {
+    let [top_left, top_right, bottom_right, bottom_left] = *corners;
+    Side::ALL.map(|side| {
+        let (start, end) = match side {
+            Side::Top => (top_left, top_right),
+            Side::Bottom => (bottom_left, bottom_right),
+            Side::Left => (top_left, bottom_left),
+            Side::Right => (top_right, bottom_right),
+        };
+        let axis = usize::from(side.is_vertical());
+        let (low, high) = (start[axis].min(end[axis]), start[axis].max(end[axis]));
+        let (first, last) = (span.0 * size[axis], span.1 * size[axis]);
+        (high.min(last) - low.max(first)).max(0.0) / (last - first)
+    })
+}
+
 fn normalized(point: [f32; 2], size: [f32; 2]) -> [f32; 2] {
     [point[0] / size[0], point[1] / size[1]]
 }
@@ -176,7 +228,10 @@ fn normalized(point: [f32; 2], size: [f32; 2]) -> [f32; 2] {
 /// The first pass tests only the `span` of each edge that the scan lines of
 /// its side cover: a holder band along an adjacent side crosses the ends of
 /// the edge, and must move that adjacent side, not this one. The second pass
-/// tests the full edges, for the corners.
+/// tests the full edges, for the corners. Each step moves only the side with
+/// the largest blocked share of its edge: a band along a side blocks most of
+/// that edge but only the ends of the adjacent edges, and a holder corner
+/// moves the side that it covers most, so a correct side does not move.
 fn push_out_of_holder(rect: Rect, turn: &Turn, holder: &Mask, span: (f32, f32)) -> Rect {
     let min_size = [
         rect.width() * MIN_PUSH_SHARE,
@@ -187,22 +242,28 @@ fn push_out_of_holder(rect: Rect, turn: &Turn, holder: &Mask, span: (f32, f32)) 
         let inside = x >= 0.0 && y >= 0.0 && x < turn.size[0] && y < turn.size[1];
         !inside || holder.get(x as usize, y as usize)
     };
+    let blocked_share = |rect: &Rect, side: Side, span: (f32, f32)| {
+        let (mut count, mut total) = (0, 0);
+        for point in rect.edge_points(side, span) {
+            count += usize::from(blocked(point));
+            total += 1;
+        }
+        count as f32 / total as f32
+    };
     [span, (0.0, 1.0)].into_iter().fold(rect, |mut rect, span| {
         loop {
-            let mut moved = false;
-            for side in Side::ALL {
-                let min = if side.is_vertical() {
-                    min_size[0]
-                } else {
-                    min_size[1]
-                };
-                while rect.extent(side) > min && rect.edge_points(side, span).any(blocked) {
-                    rect.move_inward(side, PUSH_STEP);
-                    moved = true;
-                }
-            }
-            if !moved {
-                break rect;
+            let worst = Side::ALL
+                .into_iter()
+                .filter(|&side| {
+                    let min = min_size[usize::from(!side.is_vertical())];
+                    rect.extent(side) > min
+                })
+                .map(|side| (side, blocked_share(&rect, side, span)))
+                .filter(|&(_, share)| share > 0.0)
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            match worst {
+                Some((side, _)) => rect.move_inward(side, PUSH_STEP),
+                None => break rect,
             }
         }
     })
@@ -216,17 +277,24 @@ struct Placer<'a> {
     /// Roll median crop in frame coordinates, before the inner margin.
     roll: Option<Rect>,
     aspect_ratio: f32,
+    /// Lines of the weak sides in frame coordinates, if the fit gave one.
+    weak_lines: [Option<Line>; 4],
+    /// Largest relative difference of a weak line to the expected size, for
+    /// the line to replace the expected size.
+    size_tolerance: f32,
 }
 
 impl Placer<'_> {
     /// Fills the sides without a line (the weak sides). Returns the four
-    /// lines and the sides that a fallback set.
+    /// lines, the sides that a fallback set, and the sides that the expected
+    /// size set (a subset of the fallback sides, in `Side::ALL` order).
     ///
     /// Two opposite weak sides take a fixed position, and so does a weak
     /// side where most scan lines find no rebate. Any other weak side becomes
     /// parallel to the opposite side, at the expected size of the frame.
-    fn place(&self, mut lines: [Option<Line>; 4]) -> ([Line; 4], Vec<Side>) {
+    fn place(&self, mut lines: [Option<Line>; 4]) -> ([Line; 4], Vec<Side>, Vec<Side>) {
         let mut fallback = Vec::new();
+        let mut sized = Vec::new();
         for side in [Side::Top, Side::Left] {
             let pair = [side, side.opposite()];
             if pair.iter().all(|side| lines[side.index()].is_none()) {
@@ -244,16 +312,47 @@ impl Placer<'_> {
         }
         for side in Side::ALL {
             if lines[side.index()].is_none() {
-                let line = self
-                    .size_line(side, &lines)
-                    .unwrap_or_else(|| self.position_line(side));
+                let line = match self.size_line(side, &lines) {
+                    Some(line) => {
+                        sized.push(side);
+                        line
+                    }
+                    None => self.position_line(side),
+                };
                 lines[side.index()] = Some(line);
                 fallback.push(side);
             }
         }
         let lines =
             Side::ALL.map(|side| lines[side.index()].unwrap_or_else(|| self.position_line(side)));
-        (lines, fallback)
+        (lines, fallback, sized)
+    }
+
+    /// Places the `sized` sides again from `rect`, the crop after the holder
+    /// push. A fixed-position side can be in the holder before the push, so
+    /// the size across it, and the expected size from it, are too large.
+    ///
+    /// A weak side keeps its own line if that line is within the size
+    /// tolerance of the expected size: the expected size only selects the
+    /// line, so a line on picture content (far from the size) stays out.
+    fn resize(&self, mut lines: [Line; 4], sized: &[Side], mut rect: Rect) -> [Line; 4] {
+        let center = self.turn.center;
+        for &side in sized {
+            let size = match &self.roll {
+                Some(roll) => roll.extent(side),
+                None => self.aspect_size(side, rect.extent(across(side))),
+            };
+            let opposite = rect.edge(side.opposite());
+            let line = self.weak_lines[side.index()]
+                .filter(|line| {
+                    let extent = (position_at(line, side, center) - opposite).abs();
+                    (extent / size - 1.0).abs() <= self.size_tolerance
+                })
+                .unwrap_or_else(|| axis_line(side, opposite + outward_sign(side) * size));
+            rect.set_edge(side, position_at(&line, side, center));
+            lines[side.index()] = line;
+        }
+        lines
     }
 
     /// Line parallel to the opposite side at the expected size. `None` if
@@ -261,15 +360,9 @@ impl Placer<'_> {
     fn size_line(&self, side: Side, lines: &[Option<Line>; 4]) -> Option<Line> {
         let opposite = lines[side.opposite().index()]?;
         let size = self.expected_size(side, lines)?;
-        // Oriented lines grow toward the right and bottom sides.
-        let sign = if matches!(side, Side::Right | Side::Bottom) {
-            1.0
-        } else {
-            -1.0
-        };
         Some(Line {
             normal: opposite.normal,
-            offset: opposite.offset + sign * size,
+            offset: opposite.offset + outward_sign(side) * size,
         })
     }
 
@@ -279,22 +372,23 @@ impl Placer<'_> {
         if let Some(roll) = &self.roll {
             return Some(roll.extent(side));
         }
-        let across = if side.is_vertical() {
-            Side::Top
-        } else {
-            Side::Left
-        };
+        let across = across(side);
         let center = self.turn.center;
         let near = position_at(&lines[across.index()]?, across, center);
         let far = position_at(&lines[across.opposite().index()]?, across, center);
-        let other = far - near;
+        Some(self.aspect_size(side, far - near))
+    }
+
+    /// Distance between `side` and its opposite side that the expected
+    /// aspect ratio gives from `other`, the size across it.
+    fn aspect_size(&self, side: Side, other: f32) -> f32 {
         // The long side of the frame lies along the long side of the scan.
         let landscape = self.size[0] >= self.size[1];
-        Some(if side.is_vertical() == landscape {
+        if side.is_vertical() == landscape {
             other * self.aspect_ratio
         } else {
             other / self.aspect_ratio
-        })
+        }
     }
 
     /// `true` if most scan lines of `side` find no rebate: the holder or the
@@ -411,6 +505,15 @@ impl Rect {
             Side::Right => self.right,
             Side::Top => self.top,
             Side::Bottom => self.bottom,
+        }
+    }
+
+    fn set_edge(&mut self, side: Side, position: f32) {
+        match side {
+            Side::Left => self.left = position,
+            Side::Right => self.right = position,
+            Side::Top => self.top = position,
+            Side::Bottom => self.bottom = position,
         }
     }
 
@@ -652,9 +755,13 @@ mod tests {
             .opening((250.0, 150.0), (0.0, 30.0))
             .build();
         let geometry = detect(&scene, Polarity::Negative);
+        // The holder cuts 20 px from the image area, so the crop ratio is wrong.
         assert_eq!(
             geometry.flags,
-            vec![DetectionFlag::HolderLimitsSide(Side::Top)]
+            vec![
+                DetectionFlag::HolderLimitsSide(Side::Top),
+                DetectionFlag::AspectRatioMismatch
+            ]
         );
         assert_rotation(&geometry, 1.0);
         assert_eq!(pixels_in_crop(&scene, &geometry, Region::Holder), 0);
@@ -873,5 +980,135 @@ mod tests {
         assert!(crop.height * 400.0 > 300.0, "{crop:?}");
         assert!(crop.height < 1.0, "{crop:?}");
         assert_eq!(geometry.fallback_sides, vec![Side::Top, Side::Bottom]);
+    }
+
+    #[test]
+    fn clean_frame_has_a_high_confidence() {
+        for polarity in [Polarity::Negative, Polarity::Slide] {
+            let scene = SceneBuilder::new(polarity).frame_angle(1.0).build();
+            let geometry = detect(&scene, polarity);
+            assert!(geometry.confidence > 0.9, "{polarity:?}: {geometry:?}");
+            assert!(!geometry.needs_check(&DetectParams::default()));
+        }
+    }
+
+    #[test]
+    fn frame_without_visible_edges_has_a_low_confidence() {
+        let data = [0.30, 0.18, 0.10].repeat(600 * 400);
+        let image = LinearImage::try_new(600, 400, data).unwrap();
+        let geometry = detect_frame(
+            &image,
+            Polarity::Negative,
+            FrameFormat::Mm35,
+            &DetectParams::default(),
+            RollEstimates::default(),
+        );
+        assert!(geometry.confidence < 0.3, "{geometry:?}");
+    }
+
+    #[test]
+    fn wrong_aspect_ratio_lowers_the_confidence() {
+        let right = geometry_of(&frame_fit(2.0, &[]), None);
+        let mut fit = frame_fit(2.0, &[]);
+        let side = &mut fit.sides[Side::Right.index()];
+        side.line = side.line.map(|line| Line {
+            offset: line.offset - 30.0,
+            ..line
+        });
+        let wrong = geometry_of(&fit, None);
+        assert!(wrong.confidence < right.confidence, "{wrong:?} {right:?}");
+        assert!(wrong.flags.contains(&DetectionFlag::AspectRatioMismatch));
+        assert!(!right.flags.contains(&DetectionFlag::AspectRatioMismatch));
+    }
+
+    #[test]
+    fn holder_limited_side_multiplies_the_confidence_by_0_9() {
+        let free = geometry_of(&frame_fit(2.0, &[]), None);
+        let mut fit = frame_fit(2.0, &[]);
+        fit.sides[Side::Top.index()].holder_limited = true;
+        let limited = geometry_of(&fit, None);
+        assert!(
+            (limited.confidence - 0.9 * free.confidence).abs() < 1e-6,
+            "{limited:?} {free:?}"
+        );
+    }
+
+    #[test]
+    fn weak_side_needs_a_check() {
+        // A dark image edge: one side without a fitted line.
+        let mut fit = frame_fit(2.0, &[Side::Right]);
+        let weak = &mut fit.sides[Side::Right.index()];
+        (weak.line, weak.inlier_ratio, weak.mean_strength) = (None, 0.0, None);
+        let geometry = geometry_of(&fit, None);
+        assert_eq!(geometry.fallback_sides, vec![Side::Right]);
+        assert_eq!(geometry.confidence_factors.aspect_ratio, 1.0);
+        assert!(
+            geometry.needs_check(&DetectParams::default()),
+            "{geometry:?}"
+        );
+    }
+
+    #[test]
+    fn holder_at_a_corner_moves_both_adjacent_sides() {
+        // Frame 90..510 × 60..340. A holder block covers 8 px of the top end
+        // of the right side and 26 px of the right end of the top side, but
+        // none of the 10–90% spans. The top alone would need a 26 px push.
+        let holder = Mask::from_fn(600, 400, |index| index % 600 >= 502 && index / 600 < 86);
+        let params = DetectParams {
+            inner_margin: 0.0,
+            ..DetectParams::default()
+        };
+        let geometry = frame_geometry(
+            &frame_fit(0.0, &[]),
+            &[],
+            &holder,
+            FrameFormat::Mm35,
+            &params,
+            None,
+        );
+        let crop = geometry.crop;
+        let (top, right) = (crop.y * 400.0, (crop.x + crop.width) * 600.0);
+        assert!(top - 60.0 < 12.0, "top pushed to {top}");
+        assert!(right <= 502.0 && right > 495.0, "right pushed to {right}");
+    }
+
+    #[test]
+    fn weak_line_near_the_expected_size_is_kept() {
+        // The weak right line is 8 px (1.9%) from the aspect size: it is used.
+        let mut fit = frame_fit(0.0, &[Side::Right]);
+        let weak = &mut fit.sides[Side::Right.index()];
+        weak.line = weak.line.map(|line| Line {
+            offset: line.offset - 8.0,
+            ..line
+        });
+        let crop = geometry_of(&fit, None).crop;
+        let width = crop.width * 600.0;
+        assert!((width - 412.0 * 0.98).abs() < 0.01, "width {width}");
+    }
+
+    #[test]
+    fn expected_size_comes_from_the_crop_after_the_holder_push() {
+        // The bottom has no rebate, so it takes the scan border, inside a
+        // holder band below 340 px. The push moves it to the true bottom
+        // (340 px), and the right side must take its width from that height.
+        let mut fit = frame_fit(0.0, &[Side::Bottom, Side::Right]);
+        fit.sides[Side::Right.index()].line = None;
+        let edges: Vec<SideEdges> = Side::ALL
+            .map(|side| SideEdges {
+                side,
+                candidates: Vec::new(),
+                scan_lines: 200,
+                lines_without_rebate: if side == Side::Bottom { 200 } else { 0 },
+                holder_edges: Vec::new(),
+            })
+            .to_vec();
+        let holder = Mask::from_fn(600, 400, |index| index / 600 >= 340);
+        let params = DetectParams::default();
+        let geometry = frame_geometry(&fit, &edges, &holder, FrameFormat::Mm35, &params, None);
+        let crop = geometry.crop;
+        let (width, height) = (crop.width * 600.0, crop.height * 400.0);
+        assert!((height - 280.0 * 0.98).abs() < 1.0, "height {height}");
+        assert!((width - 420.0 * 0.98).abs() < 1.5, "width {width}");
+        assert_eq!(geometry.fallback_sides, vec![Side::Bottom, Side::Right]);
     }
 }
