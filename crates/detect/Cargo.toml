@@ -8,8 +8,14 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# PNG images of the detection steps, for the parameter tuning. Off by
+# default, so the app does not build the PNG writer for it.
+debug-images = ["dep:image"]
+
 [dependencies]
 inverso-core = { path = "../core" }
+image = { workspace = true, optional = true }
 rayon.workspace = true
 serde.workspace = true
 tracing.workspace = true

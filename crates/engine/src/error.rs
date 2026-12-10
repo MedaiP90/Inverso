@@ -63,6 +63,9 @@ pub enum EngineError {
         source: std::io::Error,
     },
 
+    #[error("cannot start the worker threads")]
+    Threads(#[from] rayon::ThreadPoolBuildError),
+
     #[error(transparent)]
     Frame(#[from] FrameError),
 }

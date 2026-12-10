@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use inverso_core::{C41Params, DensityHistogram, FilmBase, LinearImage, density};
+use inverso_detect::{DetectParams, FrameFormat, Polarity, RollDetection};
 use inverso_io::TiffOptions;
 use inverso_project::{Frame, Roll};
 use rayon::prelude::*;
@@ -179,6 +180,56 @@ impl Engine {
             failures,
             cancelled,
         })
+    }
+
+    /// Detects the rotation and the crop of each frame of a roll, with the
+    /// default detection parameters and the 35mm format. `sources` are the
+    /// frame files in roll order. A frame that cannot be decoded is logged
+    /// and gets no geometry.
+    ///
+    /// With `debug_dir`, the detection writes the images of its steps to
+    /// this folder (needs the `debug-images` feature). `progress` gets the
+    /// frames of each detection pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `sources` is empty or if the worker threads
+    /// cannot start.
+    pub fn detect_roll(
+        &self,
+        sources: &[PathBuf],
+        polarity: Polarity,
+        debug_dir: Option<&Path>,
+        progress: impl Fn(Progress) + Sync,
+    ) -> Result<RollDetection, EngineError> {
+        if sources.is_empty() {
+            return Err(EngineError::NoFrames);
+        }
+        let load = |index: usize| {
+            let path = &sources[index];
+            crate::load_frame(path)
+                .inspect_err(|error| {
+                    tracing::warn!(path = %path.display(), %error, "frame skipped");
+                })
+                .ok()
+                .map(|decoded| decoded.camera_image.image)
+        };
+        // Each thread decodes one full-size frame, so the thread count
+        // limits the memory.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(self.options.max_parallel_frames.max(1))
+            .build()?;
+        Ok(pool.install(|| {
+            inverso_detect::detect_roll(
+                sources.len(),
+                load,
+                polarity,
+                FrameFormat::Mm35,
+                &DetectParams::default(),
+                debug_dir,
+                |done, total| progress(Progress { done, total }),
+            )
+        }))
     }
 
     /// Runs `work` for each frame index and returns the results in the

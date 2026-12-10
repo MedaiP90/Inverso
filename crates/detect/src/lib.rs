@@ -1,6 +1,8 @@
 //! Frame detection: rotation, crop, roll consensus, and orientation.
 
 pub mod consensus;
+#[cfg(feature = "debug-images")]
+mod debug;
 pub mod fit;
 mod geometry;
 pub mod gradient;
@@ -23,6 +25,8 @@ pub use params::DetectParams;
 pub use proxy::Proxy;
 pub use scanlines::{EdgeCandidate, SideEdges, scan_side};
 pub use validate::ConfidenceFactors;
+
+use std::path::Path;
 
 use inverso_core::{LinearImage, NormRect};
 use serde::{Deserialize, Serialize};
@@ -146,17 +150,29 @@ pub fn detect_frame(
     roll: RollEstimates<'_>,
 ) -> FrameGeometry {
     let proxy = Proxy::new(image, params.proxy_long_side, params.blur_sigma);
-    detect_proxy(&proxy, polarity, format, params, roll).0
+    detect_proxy(&proxy, polarity, format, params, roll, None).0
+}
+
+/// Where one detection run writes its debug images: the folder, the
+/// 0-based frame index, and the pass (1 or 2). Without the `debug-images`
+/// feature nothing is written.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(feature = "debug-images"), allow(dead_code))]
+pub(crate) struct DebugRun<'a> {
+    pub dir: &'a Path,
+    pub index: usize,
+    pub pass: u8,
 }
 
 /// Detects the geometry of one proxy. It also returns the masks, which give
-/// the roll estimates.
+/// the roll estimates. With `debug`, it writes the debug images of the run.
 pub(crate) fn detect_proxy(
     proxy: &Proxy,
     polarity: Polarity,
     format: FrameFormat,
     params: &DetectParams,
     roll: RollEstimates<'_>,
+    debug: Option<DebugRun<'_>>,
 ) -> (FrameGeometry, FrameMasks) {
     let masks = frame_masks(proxy, polarity, params, roll);
     let gradients = Gradients::new(proxy.blurred_density(), proxy.width());
@@ -181,5 +197,19 @@ pub(crate) fn detect_proxy(
     });
     let fit = fit_frame(&edges, params);
     let geometry = geometry::frame_geometry(&fit, &edges, &masks.holder, format, params, roll.crop);
+    #[cfg(feature = "debug-images")]
+    if let Some(run) = debug {
+        let data = debug::DebugData {
+            proxy,
+            masks: &masks,
+            edges: &edges,
+            fit: &fit,
+            geometry: &geometry,
+            params,
+        };
+        debug::write(run, &data);
+    }
+    #[cfg(not(feature = "debug-images"))]
+    let _ = debug;
     (geometry, masks)
 }

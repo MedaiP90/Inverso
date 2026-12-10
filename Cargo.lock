@@ -1816,6 +1816,7 @@ dependencies = [
  "inverso-io",
  "inverso-project",
  "rayon",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1834,6 +1835,7 @@ dependencies = [
 name = "inverso-detect"
 version = "0.0.1-alpha.2"
 dependencies = [
+ "image",
  "inverso-core",
  "rayon",
  "serde",
@@ -1845,6 +1847,7 @@ name = "inverso-engine"
 version = "0.0.1-alpha.2"
 dependencies = [
  "inverso-core",
+ "inverso-detect",
  "inverso-io",
  "inverso-project",
  "rayon",

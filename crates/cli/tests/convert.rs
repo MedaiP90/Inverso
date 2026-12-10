@@ -205,3 +205,31 @@ fn rotation_without_crop_is_refused() {
         .assert()
         .code(2);
 }
+
+#[test]
+fn detect_prints_frames_and_writes_json_and_debug_images() {
+    let dir = test_dir("detect");
+    let scans = write_roll(&dir);
+    let debug = dir.join("debug");
+    let json = dir.join("detection.json");
+
+    let output = cli()
+        .arg("detect")
+        .arg(&scans)
+        .arg("--debug")
+        .arg(&debug)
+        .arg("--json")
+        .arg(&json)
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), FRAME_COUNT, "{stdout}");
+    assert!(stdout.contains("01 neg-0.tif: rotation"), "{stdout}");
+    let detection: serde_json::Value = serde_json::from_slice(&fs::read(&json).unwrap()).unwrap();
+    assert_eq!(detection["frames"].as_array().unwrap().len(), FRAME_COUNT);
+    for step in ["density", "masks", "edges", "crop"] {
+        assert!(debug.join(format!("01-p1-{step}.png")).is_file(), "{step}");
+    }
+}

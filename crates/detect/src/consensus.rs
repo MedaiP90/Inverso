@@ -1,6 +1,7 @@
 //! Roll consensus and second pass: all frames of a roll share one scan setup.
 
 use std::ops::Range;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use inverso_core::image::CHANNELS;
@@ -9,8 +10,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DetectParams, DetectionFlag, FrameFormat, FrameGeometry, Mask, Polarity, Proxy, RollEstimates,
-    Side, detect_proxy,
+    DebugRun, DetectParams, DetectionFlag, FrameFormat, FrameGeometry, Mask, Polarity, Proxy,
+    RollEstimates, Side, detect_proxy,
 };
 
 /// Smallest roll for the consensus. With fewer frames the median is not reliable.
@@ -101,23 +102,33 @@ struct FirstPass {
 /// correction), or `None` if the frame cannot be used. It is called again
 /// for the second pass, so the proxies do not stay in memory. `progress`
 /// gets (done, total) for each pass.
+///
+/// With `debug_dir`, each detection run writes four PNG images of its steps
+/// to this folder: `<frame>-p<pass>-<step>.png`, with the 1-based frame
+/// number. This needs the `debug-images` feature; without it a warning is
+/// logged and nothing is written.
 pub fn detect_roll(
     frame_count: usize,
     load: impl Fn(usize) -> Option<LinearImage> + Sync,
     polarity: Polarity,
     format: FrameFormat,
     params: &DetectParams,
+    debug_dir: Option<&Path>,
     progress: impl Fn(usize, usize) + Sync,
 ) -> RollDetection {
-    let detect = |index: usize, roll: RollEstimates<'_>| {
+    if cfg!(not(feature = "debug-images")) && debug_dir.is_some() {
+        tracing::warn!("debug images need the `debug-images` feature: none are written");
+    }
+    let detect = |index: usize, pass: u8, roll: RollEstimates<'_>| {
         let image = load(index)?;
         let proxy = Proxy::new(&image, params.proxy_long_side, params.blur_sigma);
-        Some(detect_proxy(&proxy, polarity, format, params, roll))
+        let debug = debug_dir.map(|dir| DebugRun { dir, index, pass });
+        Some(detect_proxy(&proxy, polarity, format, params, roll, debug))
     };
 
     let all: Vec<usize> = (0..frame_count).collect();
     let first = run_parallel(&all, &progress, |index| {
-        detect(index, RollEstimates::default()).map(|(geometry, masks)| FirstPass {
+        detect(index, 1, RollEstimates::default()).map(|(geometry, masks)| FirstPass {
             geometry,
             film_base: masks.film_base,
             holder: masks.holder_separated.then_some(masks.holder),
@@ -146,7 +157,7 @@ pub fn detect_roll(
         })
         .collect();
     let second = run_parallel(&retry, &progress, |index| {
-        detect(index, estimates(index)).map(|(geometry, _)| geometry)
+        detect(index, 2, estimates(index)).map(|(geometry, _)| geometry)
     });
     for (index, geometry) in retry.into_iter().zip(second) {
         // The roll estimates can also be wrong for a frame (for example an
@@ -564,6 +575,7 @@ mod tests {
             Polarity::Negative,
             FrameFormat::Mm35,
             &params,
+            None,
             |_, _| {},
         );
 
@@ -591,6 +603,7 @@ mod tests {
             Polarity::Negative,
             FrameFormat::Mm35,
             &DetectParams::default(),
+            None,
             |_, _| {},
         );
         assert!(roll.frames[0].is_some());

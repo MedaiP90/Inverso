@@ -104,7 +104,7 @@ fn load_roll(args: &ConvertArgs) -> anyhow::Result<Roll> {
 
 /// Lists the scan files: all supported files of one folder sorted by name,
 /// or the given files in their order. The flat-field photo is not a frame.
-fn input_files(inputs: &[PathBuf], flat_field: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
+pub fn input_files(inputs: &[PathBuf], flat_field: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
     let files = match inputs {
         [dir] if dir.is_dir() => {
             let mut files = Vec::new();

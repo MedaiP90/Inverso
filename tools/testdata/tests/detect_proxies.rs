@@ -212,6 +212,7 @@ fn report_roll_consensus() {
             polarity,
             FrameFormat::Mm35,
             &params,
+            None,
             |_, _| {},
         );
         println!(
@@ -280,6 +281,7 @@ fn preview_roll_consensus() {
             polarity,
             FrameFormat::Mm35,
             &params,
+            None,
             |_, _| {},
         );
         for (index, geometry) in detection.frames.iter().enumerate() {

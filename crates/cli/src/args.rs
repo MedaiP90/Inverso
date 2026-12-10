@@ -26,6 +26,28 @@ pub struct Cli {
 pub enum Command {
     /// Convert a roll of negatives to positive 16-bit TIFF files.
     Convert(ConvertArgs),
+    /// Detect the rotation and the crop of each frame, without a conversion.
+    Detect(DetectArgs),
+}
+
+/// Arguments of `detect`.
+#[derive(Debug, Args)]
+pub struct DetectArgs {
+    /// One folder (all supported files, sorted by name) or a list of files.
+    #[arg(required = true)]
+    pub inputs: Vec<PathBuf>,
+
+    /// Film process of the roll. It sets the polarity of the detection.
+    #[arg(long, value_enum, default_value = "c41")]
+    pub film: FilmTypeArg,
+
+    /// Write PNG images of each detection step to this folder.
+    #[arg(long, value_name = "DIR")]
+    pub debug: Option<PathBuf>,
+
+    /// Write the roll detection result as JSON to this file.
+    #[arg(long, value_name = "FILE")]
+    pub json: Option<PathBuf>,
 }
 
 /// Arguments of `convert`. The roll comes from the input files or from a

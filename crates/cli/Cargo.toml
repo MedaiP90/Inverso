@@ -13,13 +13,14 @@ name = "inverso-cli"
 path = "src/main.rs"
 
 [dependencies]
-inverso-engine = { path = "../engine" }
+inverso-engine = { path = "../engine", features = ["debug-images"] }
 inverso-project = { path = "../project" }
 anyhow.workspace = true
 clap.workspace = true
 ctrlc.workspace = true
 indicatif.workspace = true
 rayon.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 

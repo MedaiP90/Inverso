@@ -8,8 +8,13 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# Lets `Engine::detect_roll` write the debug images of the detection.
+debug-images = ["inverso-detect/debug-images"]
+
 [dependencies]
 inverso-core = { path = "../core" }
+inverso-detect = { path = "../detect" }
 inverso-io = { path = "../io" }
 inverso-project = { path = "../project" }
 rayon.workspace = true
