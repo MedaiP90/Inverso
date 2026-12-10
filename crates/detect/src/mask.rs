@@ -17,6 +17,22 @@ enum Operation {
     Erode,
 }
 
+impl Operation {
+    /// Result for a window of `size` pixels with `count` marked pixels.
+    fn apply(self, count: usize, size: usize) -> bool {
+        match self {
+            Operation::Dilate => count > 0,
+            Operation::Erode => count == size,
+        }
+    }
+}
+
+/// Number of pixels of the window of `radius` around `position` that are
+/// inside `0..len`.
+fn window(position: usize, radius: usize, len: usize) -> usize {
+    (position + radius).min(len - 1) - position.saturating_sub(radius) + 1
+}
+
 impl Mask {
     /// Makes a mask with no marked pixel.
     pub fn new(width: usize, height: usize) -> Self {
@@ -157,26 +173,58 @@ impl Mask {
         rows.morph_1d(radius, operation, (0, 1))
     }
 
+    /// One 1D pass with a running count of the marked pixels in each
+    /// window, so the cost does not grow with the radius. The column pass
+    /// keeps one count per column and walks the rows in memory order.
     fn morph_1d(&self, radius: usize, operation: Operation, step: (usize, usize)) -> Self {
-        let (step_x, step_y) = step;
-        Self::from_fn(self.width, self.height, |index| {
-            let (x, y) = (index % self.width, index / self.width);
-            let along = x * step_x + y * step_y;
-            let len = self.width * step_x + self.height * step_y;
-            let mut window =
-                (along.saturating_sub(radius)..=(along + radius).min(len - 1)).map(|position| {
-                    let (wx, wy) = if step_x == 1 {
-                        (position, y)
-                    } else {
-                        (x, position)
-                    };
-                    self.data[wy * self.width + wx]
-                });
-            match operation {
-                Operation::Dilate => window.any(|marked| marked),
-                Operation::Erode => window.all(|marked| marked),
+        let (width, height) = (self.width, self.height);
+        let mut data = vec![false; self.data.len()];
+        if step.0 == 1 {
+            for (row, out) in self
+                .data
+                .chunks_exact(width)
+                .zip(data.chunks_exact_mut(width))
+            {
+                let mut count = row[..=radius.min(width - 1)].iter().filter(|&&m| m).count();
+                for (x, pixel) in out.iter_mut().enumerate() {
+                    *pixel = operation.apply(count, window(x, radius, width));
+                    count += usize::from(row.get(x + radius + 1) == Some(&true));
+                    count -= usize::from(x >= radius && row[x - radius]);
+                }
             }
-        })
+        } else {
+            let row = |y: usize| &self.data[y * width..(y + 1) * width];
+            let mut counts = vec![0usize; width];
+            for y in 0..=radius.min(height - 1) {
+                counts
+                    .iter_mut()
+                    .zip(row(y))
+                    .for_each(|(c, &m)| *c += usize::from(m));
+            }
+            for (y, out) in data.chunks_exact_mut(width).enumerate() {
+                let size = window(y, radius, height);
+                out.iter_mut()
+                    .zip(&counts)
+                    .for_each(|(pixel, &count)| *pixel = operation.apply(count, size));
+                if y + radius + 1 < height {
+                    counts
+                        .iter_mut()
+                        .zip(row(y + radius + 1))
+                        .for_each(|(c, &m)| *c += usize::from(m));
+                }
+                if y >= radius {
+                    counts
+                        .iter_mut()
+                        .zip(row(y - radius))
+                        .for_each(|(c, &m)| *c -= usize::from(m));
+                }
+            }
+        }
+        Self {
+            width,
+            height,
+            data,
+        }
     }
 }
 

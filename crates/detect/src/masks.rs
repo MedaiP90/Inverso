@@ -1,11 +1,12 @@
 //! Holder, backlight, and rebate masks of a frame, and its film base color.
 
+use inverso_core::NormRect;
 use inverso_core::image::CHANNELS;
 
 use crate::Polarity;
 use crate::mask::Mask;
 use crate::params::DetectParams;
-use crate::proxy::{Proxy, density, luminance};
+use crate::proxy::{MIN_LUMINANCE, Proxy, density, luminance};
 
 /// Percentile of `Y` for the reference level of a negative without roll estimate.
 const NEGATIVE_REFERENCE_PERCENTILE: f64 = 0.90;
@@ -46,6 +47,9 @@ pub struct RollEstimates<'a> {
     pub film_base: Option<[f32; CHANNELS]>,
     /// Holder mask of the roll. It is used only if it has the proxy size.
     pub holder: Option<&'a Mask>,
+    /// Median crop of the roll. A weak side takes its size from it, and two
+    /// opposite weak sides take their position from it.
+    pub crop: Option<NormRect>,
 }
 
 /// Masks of one frame. Later detection steps ignore holder and backlight pixels.
@@ -259,11 +263,19 @@ fn negative_rebate(
     let Some(base) = roll.film_base.or_else(|| brightest_median(proxy, free)) else {
         return marked;
     };
-    let base_density = base.map(density);
+    // The density distance test as a linear range, so that no pixel needs a
+    // logarithm: |density(v) - density(b)| < t  <=>  b / 10^t < v < b * 10^t.
+    let factor = 10f32.powf(tolerance);
+    let ranges = base.map(|b| {
+        let b = b.max(MIN_LUMINANCE);
+        (b / factor, b * factor)
+    });
     for &index in free {
         let rgb = proxy.rgb(index);
-        marked[index] =
-            (0..CHANNELS).all(|c| (density(rgb[c]) - base_density[c]).abs() < tolerance);
+        marked[index] = (0..CHANNELS).all(|c| {
+            let value = rgb[c].max(MIN_LUMINANCE);
+            value > ranges[c].0 && value < ranges[c].1
+        });
     }
     marked
 }
@@ -288,10 +300,12 @@ fn brightest_median(proxy: &Proxy, pixels: &[usize]) -> Option<[f32; CHANNELS]> 
     if pixels.is_empty() {
         return None;
     }
-    let mut sorted = pixels.to_vec();
-    sorted.sort_unstable_by(|&a, &b| proxy.luminance()[b].total_cmp(&proxy.luminance()[a]));
-    let count = ((sorted.len() as f64 * FILM_BASE_BRIGHT_SHARE).ceil() as usize).max(1);
-    Some(median_rgb(proxy, &sorted[..count]))
+    let mut brightest = pixels.to_vec();
+    let count = ((brightest.len() as f64 * FILM_BASE_BRIGHT_SHARE).ceil() as usize).max(1);
+    let luminance = proxy.luminance();
+    // Only the set of the brightest pixels matters, not their order.
+    brightest.select_nth_unstable_by(count - 1, |&a, &b| luminance[b].total_cmp(&luminance[a]));
+    Some(median_rgb(proxy, &brightest[..count]))
 }
 
 /// Per-channel median of the linear RGB colors of the `pixels` (not empty).
@@ -520,8 +534,8 @@ mod tests {
         let proxy = Proxy::new(&scene.image, 1000, 1.5);
         let roll_holder = Mask::from_fn(proxy.width(), proxy.height(), |i| i % 7 == 0);
         let roll = RollEstimates {
-            film_base: None,
             holder: Some(&roll_holder),
+            ..RollEstimates::default()
         };
         let masks = frame_masks(&proxy, Polarity::Slide, &DetectParams::default(), roll);
         assert_eq!(masks.holder, roll_holder);
@@ -533,7 +547,7 @@ mod tests {
         let proxy = Proxy::new(&scene.image, 1000, 1.5);
         let roll = RollEstimates {
             film_base: Some(scene.rebate_color),
-            holder: None,
+            ..RollEstimates::default()
         };
         let masks = frame_masks(&proxy, Polarity::Negative, &DetectParams::default(), roll);
         assert!(covered_share(&scene, Region::Rebate, &masks.rebate) > 0.95);

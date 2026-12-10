@@ -7,7 +7,7 @@ use inverso_core::{LinearImage, downscale};
 const LUMINANCE_WEIGHTS: [f32; CHANNELS] = [0.2126, 0.7152, 0.0722];
 
 /// Smallest luminance for the density, so that black gives a finite value.
-const MIN_LUMINANCE: f32 = 1e-5;
+pub(crate) const MIN_LUMINANCE: f32 = 1e-5;
 
 /// Gaussian kernel radius in units of sigma. Three sigma keep 99.7% of the weight.
 const KERNEL_RADIUS_SIGMAS: f32 = 3.0;
@@ -105,7 +105,8 @@ fn gaussian_kernel(sigma: f32) -> Vec<f32> {
     weights.into_iter().map(|w| w / sum).collect()
 }
 
-/// 1D convolution along `step` (`(1, 0)` = rows, `(0, 1)` = columns).
+/// 1D convolution along `step` (`(1, 0)` = rows, `(0, 1)` = columns). The
+/// column pass adds whole weighted rows, so it reads the memory in order.
 fn convolve(
     plane: &[f32],
     width: usize,
@@ -113,24 +114,32 @@ fn convolve(
     kernel: &[f32],
     step: (usize, usize),
 ) -> Vec<f32> {
-    let (step_x, step_y) = step;
     let radius = (kernel.len() / 2) as isize;
     let clamp = |value: isize, len: usize| value.clamp(0, len as isize - 1) as usize;
-    (0..height)
-        .flat_map(|y| (0..width).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            kernel
-                .iter()
-                .enumerate()
-                .map(|(k, weight)| {
-                    let offset = k as isize - radius;
-                    let sx = clamp(x as isize + offset * step_x as isize, width);
-                    let sy = clamp(y as isize + offset * step_y as isize, height);
-                    weight * plane[sy * width + sx]
-                })
-                .sum()
-        })
-        .collect()
+    let mut out = vec![0.0; plane.len()];
+    if step.0 == 1 {
+        for (row, out_row) in plane.chunks_exact(width).zip(out.chunks_exact_mut(width)) {
+            for (x, value) in out_row.iter_mut().enumerate() {
+                *value = kernel
+                    .iter()
+                    .enumerate()
+                    .map(|(k, weight)| weight * row[clamp(x as isize + k as isize - radius, width)])
+                    .sum();
+            }
+        }
+    } else {
+        for (y, out_row) in out.chunks_exact_mut(width).enumerate() {
+            for (k, weight) in kernel.iter().enumerate() {
+                let source = clamp(y as isize + k as isize - radius, height);
+                let row = &plane[source * width..(source + 1) * width];
+                out_row
+                    .iter_mut()
+                    .zip(row)
+                    .for_each(|(o, &v)| *o += weight * v);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]

@@ -99,10 +99,14 @@ pub struct SideFit {
     pub line: Option<Line>,
     /// Share of the scan lines of the side with an inlier.
     pub inlier_ratio: f32,
-    /// Mean edge strength of the inliers.
-    pub mean_strength: f32,
+    /// Mean edge strength of the inliers that are image edges. `None` if
+    /// all inliers are holder edges, which have no edge strength.
+    pub mean_strength: Option<f32>,
     /// `true` if the inlier ratio is below the minimum inlier ratio.
     pub weak: bool,
+    /// `true` if the side is not weak and most of its inliers are holder-edge
+    /// candidates: the holder, not the image edge, limits the side.
+    pub holder_limited: bool,
 }
 
 impl SideFit {
@@ -113,7 +117,7 @@ impl SideFit {
         params: &DetectParams,
     ) -> Self {
         let (inliers, mean_strength) =
-            support.map_or((0, 0.0), |s| (s.inliers.len(), s.mean_strength));
+            support.map_or((0, None), |s| (s.inliers.len(), s.mean_strength));
         let inlier_ratio = inliers as f32 / edges.scan_lines.max(1) as f32;
         Self {
             side: edges.side,
@@ -121,7 +125,15 @@ impl SideFit {
             line,
             inlier_ratio,
             mean_strength,
+            holder_limited: false,
         }
+    }
+
+    /// Weight of the side angle in the frame angle. A fit of holder edges
+    /// only (mounted slide) has no strength, so only its inlier ratio counts;
+    /// such fits are never mixed with fits of image edges.
+    fn weight(&self) -> f32 {
+        self.inlier_ratio * self.mean_strength.unwrap_or(1.0)
     }
 
     /// Angle of a side that is not weak, relative to its axis, in radians.
@@ -148,14 +160,21 @@ pub struct FrameFit {
 /// the frame angle: the weighted median of their angles. A side that is weak
 /// or more than the rectangle tolerance from the frame angle is fitted again
 /// with its direction fixed to the frame angle, so that only its position is
-/// searched.
+/// searched. That fit also uses the holder-edge candidates of the side.
+///
+/// If no side is good, the holder-edge candidates alone give the frame
+/// angle (a mounted slide: the mount opening is the crop). Otherwise the
+/// holder edges never change the angle.
 pub fn fit_frame(edges: &[SideEdges], params: &DetectParams) -> FrameFit {
     let mut sides: Vec<SideFit> = edges.iter().map(|side| fit_side(side, params)).collect();
-    let Some(angle) = weighted_median(
-        sides
+    let angle = frame_angle(&sides).or_else(|| {
+        let holder_fits: Vec<SideFit> = edges
             .iter()
-            .filter_map(|fit| Some((fit.good_angle()?, fit.inlier_ratio * fit.mean_strength))),
-    ) else {
+            .map(|side| fit_free(side, &side.holder_edges, params))
+            .collect();
+        frame_angle(&holder_fits)
+    });
+    let Some(angle) = angle else {
         return FrameFit {
             sides,
             angle_deg: None,
@@ -176,10 +195,24 @@ pub fn fit_frame(edges: &[SideEdges], params: &DetectParams) -> FrameFit {
     }
 }
 
+/// Weighted median of the angles of the good sides, in radians.
+fn frame_angle(sides: &[SideFit]) -> Option<f32> {
+    weighted_median(
+        sides
+            .iter()
+            .filter_map(|fit| Some((fit.good_angle()?, fit.weight()))),
+    )
+}
+
 /// Fits one line to the candidates of a side. RANSAC rejects the sample
 /// lines at more than the largest rotation from the side axis.
 pub fn fit_side(edges: &SideEdges, params: &DetectParams) -> SideFit {
-    let candidates = sorted_candidates(edges);
+    fit_free(edges, &edges.candidates, params)
+}
+
+/// RANSAC line of `candidates`, which belong to the side of `edges`.
+fn fit_free(edges: &SideEdges, candidates: &[EdgeCandidate], params: &DetectParams) -> SideFit {
+    let candidates = sorted(candidates.to_vec());
     let gate = Gate {
         side: edges.side,
         max_angle: params.max_rotation_deg.to_radians(),
@@ -200,8 +233,9 @@ pub fn fit_side(edges: &SideEdges, params: &DetectParams) -> SideFit {
 /// relative to the side axis). Only the offset is searched: the offset of
 /// each candidate is a hypothesis, the one with the best support wins (same
 /// rules as RANSAC), and the mean offset of its inliers is the result.
+/// The holder-edge candidates take part, on the scan lines without rebate.
 fn fit_side_at_angle(edges: &SideEdges, angle: f32, params: &DetectParams) -> SideFit {
-    let candidates = sorted_candidates(edges);
+    let candidates = sorted([edges.candidates.as_slice(), &edges.holder_edges].concat());
     let direction = Line::at_angle(edges.side, angle, 0.0);
     let best = candidates
         .iter()
@@ -225,11 +259,20 @@ fn fit_side_at_angle(edges: &SideEdges, angle: f32, params: &DetectParams) -> Si
         let offset = offsets.iter().sum::<f32>() / offsets.len() as f32;
         Line::at_angle(edges.side, angle, offset)
     });
-    SideFit::new(edges, line, best, params)
+    let holder_inliers = best.as_ref().map_or(0, |support| {
+        support
+            .inliers
+            .iter()
+            .filter(|inlier| inlier.is_holder_edge())
+            .count()
+    });
+    let inliers = best.as_ref().map_or(0, |support| support.inliers.len());
+    let mut fit = SideFit::new(edges, line, best, params);
+    fit.holder_limited = !fit.weak && 2 * holder_inliers > inliers;
+    fit
 }
 
-fn sorted_candidates(edges: &SideEdges) -> Vec<EdgeCandidate> {
-    let mut candidates = edges.candidates.clone();
+fn sorted(mut candidates: Vec<EdgeCandidate>) -> Vec<EdgeCandidate> {
     candidates.sort_by_key(|candidate| candidate.scan_line);
     candidates
 }
@@ -249,7 +292,7 @@ fn weighted_median(values: impl Iterator<Item = (f32, f32)>) -> Option<f32> {
 /// Inliers of one line: at most one candidate for each scan line.
 struct Support {
     inliers: Vec<EdgeCandidate>,
-    mean_strength: f32,
+    mean_strength: Option<f32>,
 }
 
 impl Support {
@@ -267,8 +310,13 @@ impl Support {
                     .map(|(candidate, _)| *candidate)
             })
             .collect();
+        let edges: Vec<f32> = inliers
+            .iter()
+            .filter(|c| !c.is_holder_edge())
+            .map(|c| c.strength)
+            .collect();
         let mean_strength =
-            inliers.iter().map(|c| c.strength).sum::<f32>() / inliers.len().max(1) as f32;
+            (!edges.is_empty()).then(|| edges.iter().sum::<f32>() / edges.len() as f32);
         Self {
             inliers,
             mean_strength,
@@ -281,6 +329,7 @@ impl Support {
         if (own - theirs).abs() >= SUPPORT_TIE_SHARE * own.max(theirs) {
             own > theirs
         } else {
+            // `None` (holder edges only) loses against any image edge.
             self.mean_strength > other.mean_strength
         }
     }
@@ -383,6 +432,7 @@ mod tests {
             candidates,
             scan_lines,
             lines_without_rebate: 0,
+            holder_edges: Vec::new(),
         }
     }
 
@@ -806,6 +856,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn holder_edges_limit_a_side_without_changing_its_strength() {
+        // Scan lines 0–119: holder edges at y = 10. Lines 120–199: image edges.
+        let holder = |line: usize| EdgeCandidate {
+            scan_line: line,
+            point: [100.0 + line as f32, 10.0],
+            strength: 0.0,
+        };
+        let mut side = edges(
+            Side::Top,
+            (120..200)
+                .map(|line| candidate(line, [100.0 + line as f32, 10.0]))
+                .collect(),
+            200,
+        );
+        side.holder_edges = (0..120).map(holder).collect();
+        let fit = fit_side_at_angle(&side, 0.0, &DetectParams::default());
+        assert!(!fit.weak && fit.holder_limited, "{fit:?}");
+        let strength = fit.mean_strength.unwrap();
+        assert!((strength - 0.1).abs() < 1e-6, "strength {strength}");
+
+        side.candidates.clear();
+        let fit = fit_side_at_angle(&side, 0.0, &DetectParams::default());
+        assert!(fit.holder_limited, "{fit:?}");
+        assert_eq!(fit.mean_strength, None);
     }
 
     #[test]

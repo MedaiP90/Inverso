@@ -27,8 +27,16 @@ pub struct EdgeCandidate {
     /// Sub-pixel position in proxy coordinates: pixel (x, y) covers
     /// `[x, x + 1) × [y, y + 1)`.
     pub point: [f32; 2],
-    /// Edge strength (signed inward density gradient), always at least `G_min`.
+    /// Edge strength (signed inward density gradient), always at least
+    /// `G_min`. 0.0 for a holder-edge candidate, which is not an image edge.
     pub strength: f32,
+}
+
+impl EdgeCandidate {
+    /// `true` for a candidate on the inner edge of the holder.
+    pub fn is_holder_edge(&self) -> bool {
+        self.strength == 0.0
+    }
 }
 
 /// Edge candidates of one side.
@@ -41,6 +49,10 @@ pub struct SideEdges {
     pub scan_lines: usize,
     /// Number of scan lines without a rebate pixel in their search range.
     pub lines_without_rebate: usize,
+    /// One candidate on the inner edge of `holder_mask` for each scan line
+    /// without rebate that starts in the holder: there the holder limits the
+    /// side. Its strength is 0.0, because it is not an image edge.
+    pub holder_edges: Vec<EdgeCandidate>,
 }
 
 /// Class of one pixel along a scan line.
@@ -130,10 +142,14 @@ pub fn scan_side(
     let count = params.scan_lines_per_side;
     let mut candidates = Vec::new();
     let mut lines_without_rebate = 0;
+    let mut holder_edges = Vec::new();
     for scan_line in 0..count {
         match scanner.scan(scan_line) {
             Some(found) => candidates.extend(found),
-            None => lines_without_rebate += 1,
+            None => {
+                lines_without_rebate += 1;
+                holder_edges.extend(scanner.holder_edge(scan_line));
+            }
         }
     }
     SideEdges {
@@ -141,6 +157,7 @@ pub fn scan_side(
         candidates,
         scan_lines: count,
         lines_without_rebate,
+        holder_edges,
     }
 }
 
@@ -186,6 +203,30 @@ impl Scanner<'_> {
         Some(candidates)
     }
 
+    /// Candidate on the boundary between the holder and the first pixel
+    /// outside `holder_mask`. `None` if the scan line does not start in the
+    /// holder, or if the holder covers it up to the scan center.
+    fn holder_edge(&self, scan_line: usize) -> Option<EdgeCandidate> {
+        let along = self.along(scan_line);
+        let depth = self.holder_end(along);
+        (depth > 0 && depth < self.frame.across() / 2).then(|| EdgeCandidate {
+            scan_line,
+            point: self.frame.point(along, depth as f32 - 0.5),
+            strength: 0.0,
+        })
+    }
+
+    /// Depth of the first pixel outside `holder_mask`, or the scan center.
+    fn holder_end(&self, along: usize) -> usize {
+        let center = self.frame.across() / 2;
+        (0..center)
+            .find(|&depth| {
+                let (x, y) = self.frame.pixel(along, depth);
+                !self.masks.holder.get(x, y)
+            })
+            .unwrap_or(center)
+    }
+
     /// Position of the scan line on the side, equally spaced over the scan
     /// line range of the side length.
     fn along(&self, scan_line: usize) -> usize {
@@ -226,12 +267,7 @@ impl Scanner<'_> {
             let end = ((expected + half_window).ceil() as usize + 1).min(center);
             return start.min(end)..end;
         }
-        let start = (0..center)
-            .find(|&depth| {
-                let (x, y) = self.frame.pixel(along, depth);
-                !self.masks.holder.get(x, y)
-            })
-            .unwrap_or(center);
+        let start = self.holder_end(along);
         let range_half = (self.params.scan_line_end - self.params.scan_line_start) / 2.0;
         let rotation_shift = self.params.max_rotation_deg.to_radians().tan()
             * range_half
@@ -401,5 +437,16 @@ mod tests {
         let top = &edges[0];
         assert_eq!(top.side, Side::Top);
         assert!(top.lines_without_rebate > top.scan_lines / 2, "{top:?}");
+        assert_eq!(top.holder_edges.len(), top.lines_without_rebate);
+        // The holder covers the image edge: the holder edges are inside the
+        // image area, on one straight row (the holder is not rotated).
+        let rows: Vec<f32> = top.holder_edges.iter().map(|edge| edge.point[1]).collect();
+        let (low, high) = rows.iter().fold((f32::MAX, f32::MIN), |(low, high), &y| {
+            (low.min(y), high.max(y))
+        });
+        assert!(high - low <= 1.0, "holder edge rows {low}..{high}");
+        for edge in &top.holder_edges {
+            assert!(scene.edge_distance(Side::Top, edge.point) < 0.0, "{edge:?}");
+        }
     }
 }

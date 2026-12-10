@@ -1,6 +1,7 @@
 //! Frame detection: rotation, crop, roll consensus, and orientation.
 
 pub mod fit;
+mod geometry;
 pub mod gradient;
 pub mod mask;
 pub mod masks;
@@ -18,6 +19,9 @@ pub use masks::{FrameMasks, RollEstimates, frame_masks};
 pub use params::DetectParams;
 pub use proxy::Proxy;
 pub use scanlines::{EdgeCandidate, SideEdges, scan_side};
+
+use inverso_core::{LinearImage, NormRect};
+use serde::{Deserialize, Serialize};
 
 /// Polarity of the film for the detection. It sets the direction of the
 /// rebate → image area transition and the rules of the masks.
@@ -37,8 +41,17 @@ pub enum FrameFormat {
     Mm35,
 }
 
+impl FrameFormat {
+    /// Expected ratio of the long side to the short side of the image area.
+    pub fn aspect_ratio(self) -> f32 {
+        match self {
+            FrameFormat::Mm35 => 1.5,
+        }
+    }
+}
+
 /// One side of the image area.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Side {
     Top,
     Bottom,
@@ -49,4 +62,80 @@ pub enum Side {
 impl Side {
     /// All four sides.
     pub const ALL: [Side; 4] = [Side::Top, Side::Bottom, Side::Left, Side::Right];
+
+    /// Position of the side in [`Side::ALL`].
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The side across the image area.
+    pub fn opposite(self) -> Side {
+        match self {
+            Side::Top => Side::Bottom,
+            Side::Bottom => Side::Top,
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        }
+    }
+
+    /// `true` for the left and right sides, which give the width.
+    pub(crate) fn is_vertical(self) -> bool {
+        matches!(self, Side::Left | Side::Right)
+    }
+}
+
+/// Reason for a low confidence of a detection. The UI uses it for the
+/// "Check" badge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DetectionFlag {
+    /// The side has too few inliers. A fallback sets its position.
+    WeakEdge(Side),
+    /// The holder, not the image edge, limits the side.
+    HolderLimitsSide(Side),
+    /// The crop does not have the aspect ratio of the format.
+    AspectRatioMismatch,
+    /// The roll median replaced values of the frame.
+    FarFromRollMedian,
+    /// Two opposite sides differ by more than the rectangle tolerance.
+    SidesNotParallel,
+}
+
+/// Detected geometry of one frame. All positions are normalized (0.0–1.0)
+/// coordinates of the scan before rotation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FrameGeometry {
+    /// Rotation of the image area in degrees, positive = clockwise in image
+    /// coordinates (y points down). The crop turns by this angle.
+    pub angle_deg: f32,
+    /// Corners of the image area: top-left, top-right, bottom-right, bottom-left.
+    pub quad: [[f32; 2]; 4],
+    /// Final crop after the inner margin. Its center and size are in the
+    /// rotated frame, as `inverso_core::crop_rotate` expects.
+    pub crop: NormRect,
+    /// 0.0 = no confidence, 1.0 = full confidence.
+    pub confidence: f32,
+    pub flags: Vec<DetectionFlag>,
+    /// Sides that the weak-side fallback set. Their position comes from the
+    /// opposite side and the expected size, so the aspect check skips them.
+    pub fallback_sides: Vec<Side>,
+}
+
+/// Detects the rotation and the crop of one scan.
+///
+/// `image` is the linear RGB scan after the flat-field correction. `roll`
+/// holds the roll estimates of the second pass (empty in the first pass).
+pub fn detect_frame(
+    image: &LinearImage,
+    polarity: Polarity,
+    format: FrameFormat,
+    params: &DetectParams,
+    roll: RollEstimates<'_>,
+) -> FrameGeometry {
+    let proxy = Proxy::new(image, params.proxy_long_side, params.blur_sigma);
+    let masks = frame_masks(&proxy, polarity, params, roll);
+    let gradients = Gradients::new(proxy.blurred_density(), proxy.width());
+    let edges =
+        Side::ALL.map(|side| scan_side(&proxy, &gradients, &masks, polarity, side, params, None));
+    let fit = fit_frame(&edges, params);
+    geometry::frame_geometry(&fit, &edges, &masks.holder, format, params, roll.crop)
 }

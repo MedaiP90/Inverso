@@ -17,3 +17,6 @@ tiff.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+inverso-detect = { path = "../../crates/detect" }

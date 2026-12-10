@@ -15,7 +15,7 @@ use crate::{Polarity, Side};
 const WIDTH: usize = 600;
 const HEIGHT: usize = 400;
 /// Half size of the image area (ratio 1.5, as 35mm).
-const IMAGE_HALF: (f32, f32) = (210.0, 140.0);
+pub(crate) const IMAGE_HALF: (f32, f32) = (210.0, 140.0);
 /// Half size of the holder opening.
 const OPENING_HALF: (f32, f32) = (250.0, 180.0);
 /// Half size of the mount opening: smaller than the image area.
@@ -135,6 +135,7 @@ pub(crate) struct SceneBuilder {
     film_gaps: bool,
     edge_print: bool,
     opening_half: (f32, f32),
+    opening_shift: (f32, f32),
     negative_density: (f32, f32),
     dark_shadows: bool,
     dense_sky: bool,
@@ -152,6 +153,7 @@ impl SceneBuilder {
             film_gaps: false,
             edge_print: false,
             opening_half: OPENING_HALF,
+            opening_shift: (0.0, 0.0),
             negative_density: NEGATIVE_IMAGE_DENSITY,
             dark_shadows: false,
             dense_sky: false,
@@ -206,6 +208,14 @@ impl SceneBuilder {
     /// the holder touches the image area there.
     pub fn holder_on_image(mut self) -> Self {
         self.opening_half = ON_IMAGE_OPENING_HALF;
+        self
+    }
+
+    /// Holder opening with `half` size, moved by `shift` from the scan
+    /// center (in holder coordinates, before the holder rotation).
+    pub fn opening(mut self, half: (f32, f32), shift: (f32, f32)) -> Self {
+        self.opening_half = half;
+        self.opening_shift = shift;
         self
     }
 
@@ -273,6 +283,7 @@ impl SceneBuilder {
 
     fn region_at(&self, point: (f32, f32)) -> Region {
         let (hx, hy) = to_local(point, self.holder_angle_deg);
+        let (hx, hy) = (hx - self.opening_shift.0, hy - self.opening_shift.1);
         let opening = self.opening_half;
         if hx.abs() >= opening.0 || hy.abs() >= opening.1 {
             return Region::Holder;
