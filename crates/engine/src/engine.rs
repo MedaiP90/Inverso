@@ -7,16 +7,20 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use inverso_core::{C41Params, DensityHistogram, FilmBase, LinearImage, density};
 use inverso_detect::{DetectParams, FrameFormat, Polarity, RollDetection};
 use inverso_io::TiffOptions;
-use inverso_project::{Frame, Roll};
+use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 use rayon::prelude::*;
 
 use crate::error::{EngineError, FrameError, FrameFailure};
-use crate::pipeline::{OUTPUT_SPACE, Pipeline, RenderSize, frame_stats};
+use crate::pipeline::{FrameStats, OUTPUT_SPACE, Pipeline, RenderSize, crop_frame, frame_stats};
 
 /// Long side of the frame copies that the analysis keeps for the roll
 /// statistics. Enough for stable percentiles, and small enough to keep all
 /// frames of a roll in memory.
 const ANALYSIS_LONG_SIDE: usize = 1600;
+
+/// Largest density difference per channel between the film base of the
+/// film base area and the detected rebate color that is not reported.
+const BASE_DIFFERENCE_LIMIT: f32 = 0.03;
 
 /// Settings of the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,12 +29,16 @@ pub struct EngineOptions {
     /// full-size frame can need about 0.7 GB while it is decoded, so this
     /// value limits the peak memory. Values below 1 count as 1.
     pub max_parallel_frames: usize,
+    /// Detect the rotation and the crop of each frame in the analysis.
+    /// Without it, the frames use the manual roll crop or the full scan.
+    pub detect_frames: bool,
 }
 
 impl Default for EngineOptions {
     fn default() -> Self {
         Self {
             max_parallel_frames: 4,
+            detect_frames: true,
         }
     }
 }
@@ -67,11 +75,15 @@ impl Engine {
     }
 
     /// Finds the roll parameters: decodes all frames, applies the flat
-    /// field, estimates the film base and the density end points, and
-    /// stores them in `roll.c41`.
+    /// field, detects the rotation and the crop of each frame, estimates the
+    /// film base and the density end points inside the crops, and stores
+    /// the results in the roll (`c41`, the frame geometry, and the roll
+    /// medians of the detection).
     ///
-    /// Frames that cannot be used do not count; they are returned. Only the
-    /// roll statistics change: the settings of `roll` stay as they are.
+    /// The film base comes from the film base area of the roll if it has
+    /// one, else from the detected rebate color, else from a high percentile
+    /// of each frame. Frames that cannot be used do not count; they are
+    /// returned. The settings of `roll` stay as they are.
     ///
     /// # Errors
     ///
@@ -95,21 +107,33 @@ impl Engine {
                 &shared.frames[index],
                 ANALYSIS_LONG_SIDE,
             )
+            .map(|stats| (index, stats))
         });
-
         let (stats, failures) = split_failures(results);
         if stats.is_empty() {
             return Err(EngineError::AllFramesFailed(failures));
         }
-        let samples: Vec<[f32; 3]> = stats.iter().map(|s| s.base_sample).collect();
-        let film_base = FilmBase::from_frame_samples(&samples)?;
+
+        let detection = self
+            .options
+            .detect_frames
+            .then(|| detect_proxies(roll, &stats));
+        for (index, frame) in roll.frames.iter_mut().enumerate() {
+            frame.geometry = detection
+                .as_ref()
+                .and_then(|detection| detection.frames.get(index).cloned().flatten());
+        }
+        roll.detect_medians = detection.as_ref().and_then(|detection| detection.medians);
+
+        let film_base = roll_film_base(roll, &stats, detection.and_then(|d| d.film_base))?;
         let mut histogram = DensityHistogram::default();
-        for frame in &stats {
-            histogram.add(&density(&frame.proxy, &film_base));
+        for (index, frame) in stats {
+            let cropped = crop_frame(roll, &roll.frames[index], frame.proxy);
+            histogram.add(&density(&cropped, &film_base));
         }
         let end_points = histogram.end_points(roll.end_point_percentiles)?;
         tracing::info!(
-            frames = stats.len(),
+            frames = indices.len() - failures.len(),
             failed = failures.len(),
             ?film_base,
             ?end_points,
@@ -259,6 +283,92 @@ impl Engine {
             }));
         }
         results
+    }
+}
+
+/// Runs the roll detection on the analysis copies of the frames. A frame
+/// without a copy (it failed) gets no geometry.
+fn detect_proxies(roll: &Roll, stats: &[(usize, FrameStats)]) -> RollDetection {
+    let load = |index: usize| {
+        stats
+            .iter()
+            .find(|(frame, _)| *frame == index)
+            .map(|(_, frame)| frame.proxy.clone())
+    };
+    let (polarity, format) = detection_kind(roll);
+    inverso_detect::detect_roll(
+        roll.frames.len(),
+        load,
+        polarity,
+        format,
+        &roll.detect_params,
+        None,
+        |_, _| {},
+    )
+}
+
+/// Polarity and frame format of the detection for the film of the roll.
+fn detection_kind(roll: &Roll) -> (Polarity, FrameFormat) {
+    let polarity = match roll.film {
+        FilmType::C41 => Polarity::Negative,
+    };
+    let format = match roll.format {
+        FilmFormat::Mm35 => FrameFormat::Mm35,
+    };
+    (polarity, format)
+}
+
+/// Film base of the roll: from the film base area, else from the detected
+/// rebate color, else from a high percentile of each frame.
+fn roll_film_base(
+    roll: &Roll,
+    stats: &[(usize, FrameStats)],
+    rebate: Option<[f32; 3]>,
+) -> Result<FilmBase, EngineError> {
+    let samples: Vec<[f32; 3]> = stats.iter().map(|(_, frame)| frame.base_sample).collect();
+    let rebate = rebate.map(FilmBase::try_new).transpose()?;
+    if roll.film_base_rect.is_some() {
+        let area = FilmBase::from_frame_samples(&samples)?;
+        match rebate {
+            Some(rebate) => log_base_difference(&area, &rebate),
+            None => tracing::warn!(
+                area = ?area.rgb(),
+                "no frame gives a reliable rebate color to compare with the film base area"
+            ),
+        }
+        return Ok(area);
+    }
+    if let Some(rebate) = rebate {
+        return Ok(rebate);
+    }
+    tracing::warn!(
+        "no frame gives a reliable rebate color: the film base comes from a high percentile \
+         of each frame"
+    );
+    Ok(FilmBase::from_frame_samples(&samples)?)
+}
+
+/// Compares the film base of the film base area with the detected rebate
+/// color, so a wrong area or a wrong rebate estimate becomes visible.
+fn log_base_difference(area: &FilmBase, rebate: &FilmBase) {
+    let difference: Vec<f32> = area
+        .rgb()
+        .iter()
+        .zip(rebate.rgb())
+        .map(|(a, r)| (a / r).log10())
+        .collect();
+    if difference.iter().any(|d| d.abs() > BASE_DIFFERENCE_LIMIT) {
+        tracing::warn!(
+            area = ?area.rgb(),
+            rebate = ?rebate.rgb(),
+            ?difference,
+            "the film base area and the detected rebate color differ (density per channel)"
+        );
+    } else {
+        tracing::info!(
+            ?difference,
+            "the film base area agrees with the detected rebate color"
+        );
     }
 }
 

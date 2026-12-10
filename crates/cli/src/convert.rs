@@ -10,6 +10,7 @@ use inverso_engine::{Engine, EngineOptions, Progress, has_supported_extension};
 use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 
 use crate::args::{ConvertArgs, FilmTypeArg};
+use crate::detect::frame_line;
 
 /// How a conversion ended without a fatal error.
 #[derive(Debug, PartialEq, Eq)]
@@ -36,7 +37,10 @@ pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow:
     apply_settings(&mut roll, &args)?;
     check_out_dir(&roll, &args.out)?;
 
-    let engine = Engine::new(EngineOptions::default());
+    let engine = Engine::new(EngineOptions {
+        detect_frames: !args.no_detect,
+        ..EngineOptions::default()
+    });
     let show = |progress: Progress| {
         bar.set_length(progress.total as u64);
         bar.set_position(progress.done as u64);
@@ -74,6 +78,7 @@ pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow:
     if report.cancelled {
         eprintln!("cancelled: the other frames were not converted");
     }
+    print_frames_to_check(&roll);
     Ok(if report.failures.is_empty() && !report.cancelled {
         Outcome::Complete
     } else {
@@ -146,7 +151,8 @@ fn apply_settings(roll: &mut Roll, args: &ConvertArgs) -> anyhow::Result<()> {
     let changed = args.flat_field.is_some()
         || args.base_rect.is_some()
         || args.crop.is_some()
-        || args.rotate.is_some();
+        || args.rotate.is_some()
+        || args.no_detect;
     if let Some(path) = &args.flat_field {
         roll.flat_field = Some(path.clone());
     }
@@ -168,6 +174,25 @@ fn apply_settings(roll: &mut Roll, args: &ConvertArgs) -> anyhow::Result<()> {
     );
     ensure!(!roll.frames.is_empty(), "the roll has no frames");
     Ok(())
+}
+
+/// Lists the frames whose detected crop has a low confidence, with the
+/// reasons. A manual crop replaces the detected crops, so then there is
+/// nothing to check.
+fn print_frames_to_check(roll: &Roll) {
+    if roll.crop.is_some() {
+        return;
+    }
+    for (index, frame) in roll.frames.iter().enumerate() {
+        if let Some(geometry) = &frame.geometry
+            && geometry.needs_check(&roll.detect_params)
+        {
+            eprintln!(
+                "check: {}",
+                frame_line(index, &frame.source, Some(geometry))
+            );
+        }
+    }
 }
 
 /// Refuses an output folder that holds input scans, so the export can

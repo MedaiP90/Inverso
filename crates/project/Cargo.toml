@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 inverso-core = { path = "../core" }
+inverso-detect = { path = "../detect" }
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true

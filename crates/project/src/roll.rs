@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use inverso_core::{C41Params, EndPointPercentiles, NormRect, ToneCurve};
+use inverso_detect::{DetectParams, FrameGeometry, RollMedians};
 use serde::{Deserialize, Serialize};
 
 /// Film process of a roll.
@@ -43,6 +44,9 @@ pub struct Frame {
     pub source: PathBuf,
     #[serde(default, skip_serializing_if = "FrameOverrides::is_empty")]
     pub overrides: FrameOverrides,
+    /// Detected rotation and crop; `None` if the detection did not run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<FrameGeometry>,
 }
 
 impl Frame {
@@ -52,6 +56,7 @@ impl Frame {
             number,
             source: source.into(),
             overrides: FrameOverrides::default(),
+            geometry: None,
         }
     }
 }
@@ -64,7 +69,8 @@ pub struct Roll {
     /// Photo of the light source without film, for the flat-field correction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flat_field: Option<PathBuf>,
-    /// Manual crop of all frames, in normalized source coordinates.
+    /// Manual crop of all frames, in normalized source coordinates. It
+    /// replaces the detected crop of each frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<NormRect>,
     /// Fine rotation of the crop in degrees, positive = clockwise. It has
@@ -79,6 +85,13 @@ pub struct Roll {
     pub end_point_percentiles: EndPointPercentiles,
     #[serde(default)]
     pub curve: ToneCurve,
+    /// Parameters of the frame detection.
+    #[serde(default)]
+    pub detect_params: DetectParams,
+    /// Median detected geometry of the roll; `None` without the detection
+    /// or with fewer than 4 detected frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detect_medians: Option<RollMedians>,
     /// Result of the analysis; `None` until the roll is analyzed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub c41: Option<C41Params>,
@@ -98,9 +111,22 @@ impl Roll {
             film_base_rect: None,
             end_point_percentiles: EndPointPercentiles::default(),
             curve: ToneCurve::default(),
+            detect_params: DetectParams::default(),
+            detect_medians: None,
             c41: None,
             frames,
         }
+    }
+
+    /// Crop and rotation in degrees of `frame`: the manual roll crop, else
+    /// the detected crop. `None` means the full scan.
+    pub fn frame_crop(&self, frame: &Frame) -> Option<(NormRect, f32)> {
+        self.crop.map(|crop| (crop, self.rotation)).or_else(|| {
+            frame
+                .geometry
+                .as_ref()
+                .map(|geometry| (geometry.crop, geometry.angle_deg))
+        })
     }
 }
 

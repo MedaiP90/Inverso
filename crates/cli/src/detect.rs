@@ -51,7 +51,7 @@ pub fn run(args: &DetectArgs, bar: &ProgressBar) -> anyhow::Result<Outcome> {
 
 /// One line of the frame table: number, file, rotation, crop `x,y,w,h`,
 /// confidence, and flags.
-fn frame_line(index: usize, source: &Path, geometry: Option<&FrameGeometry>) -> String {
+pub(crate) fn frame_line(index: usize, source: &Path, geometry: Option<&FrameGeometry>) -> String {
     let name = source.file_name().unwrap_or(source.as_os_str()).display();
     let Some(geometry) = geometry else {
         return format!(

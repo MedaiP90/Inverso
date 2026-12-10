@@ -61,6 +61,19 @@ pub fn crop_rotate(image: &LinearImage, rect: NormRect, angle_deg: f32) -> Linea
     LinearImage::try_new(width, height, data).expect("crop keeps a valid image size")
 }
 
+/// Turns the image 90° clockwise: the output width is the input height.
+pub fn rotate_cw90(image: &LinearImage) -> LinearImage {
+    let (width, height) = (image.height(), image.width());
+    let data = (0..height)
+        .flat_map(|y| {
+            // Output pixel (x, y) is input pixel (y, last_row - x).
+            (0..width).flat_map(move |x| image.pixel(y, width - 1 - x).unwrap_or_default())
+        })
+        .collect();
+    // The data has exactly width * height * 3 values.
+    LinearImage::try_new(width, height, data).expect("rotation keeps a valid image size")
+}
+
 /// Size with the long side at most `long_side` and the same aspect ratio.
 fn target_size(width: usize, height: usize, long_side: usize) -> (usize, usize) {
     let long = width.max(height);
@@ -145,6 +158,18 @@ mod tests {
         width: 1.0,
         height: 1.0,
     };
+
+    #[test]
+    fn rotate_cw90_moves_the_left_column_to_the_top_row() {
+        let image = numbered(3, 2);
+
+        let turned = rotate_cw90(&image);
+
+        assert_eq!((turned.width(), turned.height()), (2, 3));
+        // Input rows: [0 1 2], [3 4 5]. Clockwise: [3 0], [4 1], [5 2].
+        let values: Vec<f32> = turned.rows().flatten().step_by(CHANNELS).copied().collect();
+        assert_eq!(values, [3.0, 0.0, 4.0, 1.0, 5.0, 2.0]);
+    }
 
     /// Image where each pixel has the value `y * width + x` in all channels.
     fn numbered(width: usize, height: usize) -> LinearImage {

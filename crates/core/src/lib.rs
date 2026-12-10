@@ -23,5 +23,5 @@ pub use film_base::{
 pub use flat_field::{FlatField, FlatFieldError};
 pub use image::{CameraImage, ImageError, LinearImage};
 pub use output::{OutputColorSpace, OutputTransform};
-pub use resample::{NormRect, crop_rotate, downscale};
+pub use resample::{NormRect, crop_rotate, downscale, rotate_cw90};
 pub use tone_curve::{CurvePoint, FilmicCurve, ToneCurve, ToneLut};

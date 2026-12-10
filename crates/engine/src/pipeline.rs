@@ -3,7 +3,7 @@
 use inverso_core::{
     C41Params, DEFAULT_BASE_PERCENTILE, FlatField, LinearImage, OutputColorSpace, OutputTransform,
     ToneLut, crop_rotate, density, downscale, frame_sample_in_rect, frame_sample_percentile,
-    normalize,
+    normalize, rotate_cw90,
 };
 use inverso_project::{Frame, Roll};
 
@@ -34,9 +34,11 @@ pub(crate) fn load_flat_field(roll: &Roll) -> Result<Option<FlatField>, EngineEr
 
 /// Statistics of one frame for the roll analysis.
 pub(crate) struct FrameStats {
-    /// Film base sample of the full frame.
+    /// Film base sample of the full frame, from the film base area or a
+    /// high percentile.
     pub base_sample: [f32; 3],
-    /// Downscaled frame inside the roll crop, for the density histogram.
+    /// Downscaled full frame after the flat field, for the detection and
+    /// the density histogram.
     pub proxy: LinearImage,
 }
 
@@ -60,10 +62,22 @@ pub(crate) fn frame_stats(
         Some(rect) => frame_sample_in_rect(&proxy, rect),
         None => frame_sample_percentile(&proxy, DEFAULT_BASE_PERCENTILE),
     };
-    if let Some(crop) = roll.crop {
-        proxy = crop_rotate(&proxy, crop, roll.rotation);
-    }
     Ok(FrameStats { base_sample, proxy })
+}
+
+/// Cuts the crop of `frame` (manual or detected) from `image`, a full scan
+/// at any scale. A crop that is taller than it is wide turns 90° clockwise,
+/// so the long side is horizontal.
+pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> LinearImage {
+    let image = match roll.frame_crop(frame) {
+        Some((rect, angle_deg)) => crop_rotate(&image, rect, angle_deg),
+        None => image,
+    };
+    if image.height() > image.width() {
+        rotate_cw90(&image)
+    } else {
+        image
+    }
 }
 
 /// Everything that the conversion of a frame needs from an analyzed roll.
@@ -103,9 +117,7 @@ impl<'a> Pipeline<'a> {
         if let Some(flat) = &self.flat {
             image = flat.apply(&image)?;
         }
-        if let Some(crop) = self.roll.crop {
-            image = crop_rotate(&image, crop, self.roll.rotation);
-        }
+        image = crop_frame(self.roll, frame, image);
         if let RenderSize::LongSide(long_side) = size {
             image = downscale(&image, long_side);
         }

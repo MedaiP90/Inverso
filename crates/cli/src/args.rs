@@ -79,12 +79,18 @@ pub struct ConvertArgs {
     pub base_rect: Option<NormRect>,
 
     /// Crop of all frames, normalized `x,y,w,h` (0.0–1.0) before the rotation.
+    /// It replaces the detected crop.
     #[arg(long, value_name = "X,Y,W,H", value_parser = parse_norm_rect)]
     pub crop: Option<NormRect>,
 
     /// Rotation of the crop in degrees, positive = clockwise. Needs a crop.
     #[arg(long, value_name = "DEG", allow_negative_numbers = true, value_parser = parse_degrees)]
     pub rotate: Option<f32>,
+
+    /// Do not detect the rotation and the crop of the frames: use the
+    /// manual crop or the full scan.
+    #[arg(long)]
+    pub no_detect: bool,
 
     /// Write the roll and its analysis to this project file.
     #[arg(long, value_name = "FILE")]

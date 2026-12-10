@@ -97,6 +97,7 @@ fn help_lists_the_convert_options() {
         "--project",
         "--crop",
         "--rotate",
+        "--no-detect",
         "--jobs",
     ] {
         assert!(text.contains(option), "{option} missing in:\n{text}");
@@ -133,7 +134,7 @@ fn folder_of_negatives_converts_all_frames() {
     let out = dir.join("positives");
     let project = dir.join("roll.inverso.toml");
 
-    cli()
+    let output = cli()
         .arg("convert")
         .arg(&scans)
         .args(["--type", "c41", "--jobs", "2", "--out"])
@@ -146,6 +147,11 @@ fn folder_of_negatives_converts_all_frames() {
     assert_eq!(tif_count(&out), FRAME_COUNT);
     let text = fs::read_to_string(&project).unwrap();
     assert!(text.contains("[c41]"), "{text}");
+    assert!(text.contains("[frames.geometry]"), "{text}");
+    assert!(text.contains("[detect_params]"), "{text}");
+    // The scans have no holder and no rebate, so no detected crop is sure.
+    let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
+    assert_eq!(stderr.matches("check: ").count(), FRAME_COUNT, "{stderr}");
 
     // The saved project converts again without the input list.
     let again = dir.join("again");

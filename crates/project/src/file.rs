@@ -11,7 +11,7 @@ use crate::roll::Roll;
 pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 
 /// Version of the project file format that this code writes and reads.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Error of the project file save and load.
 #[derive(Debug, thiserror::Error)]
@@ -121,14 +121,25 @@ pub fn load(path: &Path) -> Result<Roll, ProjectError> {
             found: header.schema_version,
         });
     }
-    let mut roll = toml::from_str::<ProjectFile>(&text)
-        .map_err(parse_error)?
-        .roll;
+    let mut table: toml::Table = toml::from_str(&text).map_err(parse_error)?;
+    migrate(&mut table, header.schema_version);
+    let mut roll = table.try_into::<ProjectFile>().map_err(parse_error)?.roll;
     let dir = project_dir(path).map_err(io_error)?;
     for source in source_paths(&mut roll) {
         *source = normalize(&dir.join(&*source));
     }
     Ok(roll)
+}
+
+/// Changes the content of a project file of an older format `version` to
+/// the current format.
+fn migrate(file: &mut toml::Table, version: u32) {
+    // Version 2 adds only optional fields (the frame geometry and the
+    // detection settings), so a version 1 file keeps all its data: a stored
+    // analysis stays valid, and its frames have no detected crop.
+    if version < 2 {
+        file.insert("schema_version".into(), i64::from(SCHEMA_VERSION).into());
+    }
 }
 
 /// Absolute folder of the project file.
@@ -186,6 +197,7 @@ fn normalize(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use inverso_core::{C41Params, CurvePoint, DensityRange, FilmBase, NormRect};
+    use inverso_detect::{ConfidenceFactors, DetectionFlag, FrameGeometry, RollMedians, Side};
 
     use super::*;
     use crate::roll::{FilmFormat, FilmType, Frame};
@@ -215,6 +227,37 @@ mod tests {
         });
         roll.rotation = -0.5;
         roll.curve.points.push(CurvePoint::new(0.3, 0.25));
+        let crop = NormRect {
+            x: 0.1,
+            y: 0.12,
+            width: 0.8,
+            height: 0.75,
+        };
+        roll.frames[0].geometry = Some(FrameGeometry {
+            angle_deg: 0.25,
+            quad: [[0.1, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.9]],
+            crop,
+            confidence: 0.5,
+            confidence_factors: ConfidenceFactors {
+                edge_strength: 1.0,
+                edge_coverage: 0.9,
+                aspect_ratio: 1.0,
+                parallel_sides: 1.0,
+                holder_limited: 1.0,
+                weak_sides: 0.75,
+            },
+            flags: vec![
+                DetectionFlag::WeakEdge(Side::Top),
+                DetectionFlag::FarFromRollMedian,
+            ],
+            fallback_sides: vec![Side::Top],
+        });
+        roll.detect_params.min_gradient = 0.03;
+        roll.detect_medians = Some(RollMedians {
+            angle_deg: 0.2,
+            crop,
+            edges: [0.1, 0.12, 0.1, 0.1],
+        });
         roll.c41 = Some(C41Params {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
             end_points: [
@@ -235,11 +278,43 @@ mod tests {
         save(&roll, &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
-        assert!(text.starts_with("schema_version = 1\n"), "{text}");
+        assert!(text.starts_with("schema_version = 2\n"), "{text}");
         assert!(text.contains("source = \"scans/001.raf\""), "{text}");
         assert!(text.contains("flat_field = \"../flat.raf\""), "{text}");
         assert!(text.contains("rotation = -0.5"), "{text}");
         assert_eq!(load(&path).unwrap(), roll);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn version_1_file_loads_with_its_analysis() {
+        let dir = test_dir("version-1");
+        let path = dir.join(PROJECT_FILE_NAME);
+        let text = "schema_version = 1\n\
+            film = \"c41\"\n\
+            format = \"35mm\"\n\
+            rotation = 0.5\n\
+            [crop]\nx = 0.1\ny = 0.1\nwidth = 0.8\nheight = 0.8\n\
+            [c41]\nfilm_base = [0.8, 0.5, 0.3]\n\
+            [[c41.end_points]]\nstart = 0.1\nend = 1.9\n\
+            [[c41.end_points]]\nstart = 0.15\nend = 2.1\n\
+            [[c41.end_points]]\nstart = 0.2\nend = 2.5\n\
+            [[frames]]\nnumber = 1\nsource = \"scans/001.raf\"\n";
+        fs::write(&path, text).unwrap();
+
+        let roll = load(&path).unwrap();
+
+        assert_eq!(roll.rotation, 0.5);
+        assert!(roll.crop.is_some() && roll.c41.is_some());
+        assert_eq!(roll.frames[0].source, dir.join("scans/001.raf"));
+        assert_eq!(roll.frames[0].geometry, None);
+        assert_eq!(roll.detect_params, inverso_detect::DetectParams::default());
+        save(&roll, &path).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .starts_with("schema_version = 2\n")
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -259,14 +334,14 @@ mod tests {
     fn load_refuses_a_newer_schema_version() {
         let dir = test_dir("future");
         let path = dir.join(PROJECT_FILE_NAME);
-        fs::write(&path, "schema_version = 2\nnew_field = true\n").unwrap();
+        fs::write(&path, "schema_version = 3\nnew_field = true\n").unwrap();
 
         let result = load(&path);
 
         assert!(
             matches!(
                 result,
-                Err(ProjectError::UnsupportedVersion { found: 2, .. })
+                Err(ProjectError::UnsupportedVersion { found: 3, .. })
             ),
             "{result:?}"
         );
