@@ -181,7 +181,7 @@ Result: `rebate_mask`. In a good scan, `rebate_mask` is a ring around the image 
 3. In density space, "bright → dark" means that density goes up. Thus:
    - **Negatives:** a valid edge has an inward gradient **greater than** `+G_min`.
    - **Slides:** a valid edge has an inward gradient **less than** `−G_min`.
-4. `G_min` = 0.04 density units per pixel (at proxy scale). Set it as a parameter.
+4. `G_min` = 0.02 density units per pixel (at proxy scale, D-54). Set it as a parameter.
 
 ### 5.6 Find the edge points with scan lines
 
@@ -189,7 +189,7 @@ The pipeline uses 1D scan lines. This method is simple, fast, and gives the corr
 
 1. For each side, define **N = 200** scan lines. The scan lines are parallel to the inward direction and are equally spaced between 10% and 90% of the side length. This excludes the corners, where the film holder and the rebate are less regular.
 2. Walk along each scan line from the scan border to the scan center.
-3. Skip all pixels in `holder_mask` or `backlight_mask`.
+3. Skip all pixels in `holder_mask` or `backlight_mask`. Use only the **outer rebate ring** (D-50, D-51): the rebate components that come within 10 px of `holder_mask`, `backlight_mask`, or the scan border. The rebate is always at the outer side of the frame, so a thin picture area with the film base color in the middle of the scan (for example trees) is not rebate and gives no transition. The 10 px gap is for the soft holder edge, which is neither holder nor rebate (up to 7 px on the real proxies). The rebate width itself has no limit, because it differs between the sides. When the holder mask is empty (slide not separated), the dark area touches the scan border, so the rule still works.
 4. Search only the outer part of the scan line: from the first pixel that is not in `holder_mask`, over the **search depth** `rebate_max + tan(max_rotation) × 0.4 × side_length + 10 px`, but not past the scan center. `rebate_max` is the edge search depth parameter (25%) of the proxy size along the scan line; `0.4 × side_length` is the distance from the side center to the outermost scan line (D-46). In the second pass (section 7), search only ±2% of the proxy size along the scan line around the roll median position of this side.
 5. Find all **transitions**: a rebate pixel followed by a run of more than 8 px of non-rebate pixels. Masked pixels end a run. Call the position of the last rebate pixel `r`.
 6. For each transition, search a window of ±6 px around `r` for the pixel with the largest valid inward gradient (see 5.5). If it is below `G_min`, the transition gives no candidate.
@@ -202,30 +202,32 @@ Why several candidates: one scan line can cross more than one transition. Exampl
 
 Result: four sets of candidate edge points, one set for each side.
 
-### 5.7 Fit one line for each side
+### 5.7 Fit the side lines
 
-Each side gets its own line. The pipeline does not force the sides to be parallel or perpendicular at this step.
+Each side first gets its own line. Then the **rectangle rule** (D-49) makes the sides agree: the image area is a rectangle, so the four side lines must be at about 90° to each other (opposite sides parallel, adjacent sides perpendicular). A side line that breaks this rule is a wrong edge, even if it has a high inlier ratio. One good side gives the frame angle with high accuracy; the other sides then need only their position, which is a much simpler and more robust search.
 
-> **Rectangle rule (D-49).** The image area is a rectangle. Thus the four side lines must be at about 90° to each other: opposite sides parallel, adjacent sides perpendicular. Other arrangements are not possible. A side line that breaks this rule is a wrong edge, even if it has a high inlier ratio. On the real proxies the independent fit of each side breaks this rule: some sides fit the image edge exactly, and other sides of the same frame do not. M2-02b adds the constraint to this step (fixed direction from the good sides, then a fit of the position only).
->
-> **Angle gate and outer rebate ring (D-50).** The side lines are roughly parallel to the holder edges and near the holder or the scan border. M2-02b uses these facts only to reject wrong lines: RANSAC rejects lines at a wrong angle (the holder angle is a gate, never the source of the rotation), and only rebate connected to the outer ring gives transitions.
+The **angle gate** (D-50) rejects RANSAC sample lines at a wrong angle. The reference is the scan axis, with the maximum rotation (±7°) as the tolerance. The gate only rejects lines: it never gives the rotation. A gate relative to the holder edges (inner edge of `holder_mask`, tolerance about 3°) is not used: on all test scans the holder is close to the scan axes, so it would add nothing. Add it only if a scan with a strongly rotated holder needs it.
 
 1. For each side, fit a line to the edge points with **RANSAC**:
    - Number of iterations: 500.
    - Inlier distance: 1.0 px (proxy scale).
    - Minimum inlier ratio: 40% of the scan lines.
    - A scan line counts as an inlier only once, even if more than one of its candidates is near the line.
+   - Reject a sample line whose angle to the side axis is more than the maximum rotation (angle gate).
    - Select the line with the most inlier scan lines. If two lines have almost the same support (less than 10% difference), select the line with the higher mean gradient.
 2. Refine each line with a least-squares fit on the inliers only.
 3. Record for each side: the line, the inlier ratio, and the mean gradient at the inliers.
 4. If a side has an inlier ratio below 40%, mark it as **weak** (`DetectionFlag::WeakEdge`).
+5. **Frame angle:** the weighted median of the angles of the sides that are not weak (angle relative to the side axis, as in 5.8; weight `inlier_ratio × mean_gradient`).
+6. **Rectangle rule:** a side that is weak, or whose angle is more than the **rectangle tolerance** (0.5°) from the frame angle, is fitted again with its direction fixed to the frame angle. With a fixed direction the fit is 1D: each candidate gives an offset, and the offset with the most inlier scan lines wins (same inlier distance and tie rule as step 1). The offset is then refined to the mean offset of its inliers (least squares with a fixed direction). The side is weak if the inlier ratio stays below 40%.
+7. **No good side:** if all sides are weak, keep the lines of step 2 and do not set a frame angle. Section 5.8 handles the holder-limited exception.
+
+Result: four side lines, and the frame angle. No side that is not weak is more than the rectangle tolerance from the frame angle.
 
 ### 5.8 Calculate the rotation
 
-1. Calculate the angle of each line that is not weak. Use the angle relative to the nearest axis (horizontal for top and bottom, vertical for left and right).
-2. Reject an angle if it is more than **±7°** from zero.
-3. The rotation is the **weighted median** of the remaining angles. The weight is `inlier_ratio × mean_gradient`.
-4. If the angles of opposite sides differ by more than 0.5°, add `DetectionFlag::SidesNotParallel`. Possible causes: film curl, lens distortion, or a wrong edge.
+1. The rotation is the frame angle of 5.7 step 5: the **weighted median** of the angles of the lines that are not weak, relative to the nearest axis (horizontal for top and bottom, vertical for left and right). The weight is `inlier_ratio × mean_gradient`. The angle gate of 5.7 already rejects lines at more than **±7°**.
+2. If the angles of opposite sides differ by more than 0.5°, add `DetectionFlag::SidesNotParallel`. Possible causes: film curl, lens distortion, or a wrong edge. After the rectangle rule (5.7 step 6) no accepted side is more than 0.5° from the frame angle, so two opposite sides differ by at most 1°.
 
 **Important:** The holder edges are in `holder_mask`. Thus they never give edge points, and they never change the rotation.
 
@@ -233,12 +235,13 @@ Each side gets its own line. The pipeline does not force the sides to be paralle
 
 ### 5.9 Sides limited by the holder
 
-Some holders cover the rebate on one or more sides. On these sides, the holder touches the image area directly.
+Some holders cover the rebate on one or more sides, or leave only a rebate strip of a few pixels. On these sides, the holder touches the image area directly, or so nearly that the blur keeps the strip above the rebate tolerance and the mask opening removes it (D-53). Such a scan line finds no rebate and gives no candidate. On the real proxies, 34 of 83 weak sides have scan lines without rebate: 16 sides on more than 60% of the scan lines, 18 sides on 10–60%.
 
-1. If more than 60% of the scan lines of one side find no rebate, mark the side with `DetectionFlag::HolderLimitsSide`.
-2. On this side, use the **inner edge of `holder_mask`** as the side limit. Fit the line with RANSAC on the inner border pixels of the mask.
-3. **Do not use this line for the rotation** (step 5.8), except when no side has a rebate (see the exception in 5.8). It shows the holder angle, not the frame angle.
-4. After the rotation, move this side inward until the crop rectangle is fully inside the holder opening.
+1. Each scan line without rebate gives one **holder-edge candidate**: the first pixel outside `holder_mask` on the scan line (the inner edge of the mask). This also works for a side where only a part of the scan lines finds no rebate.
+2. Holder-edge candidates never go into the free RANSAC fit of 5.7 (steps 1–4), so they never change the frame angle. They go only into the fit with a fixed direction (5.7 step 6), together with the rebate candidates of the side: the holder angle cannot change the side direction.
+3. If most inliers of the accepted line are holder-edge candidates, mark the side with `DetectionFlag::HolderLimitsSide`. The side is not weak for this reason alone.
+4. **Exception: no rebate side.** If no side is good (5.7 step 7), fit the holder-limited sides with RANSAC on their holder-edge candidates and use their angles for the rotation (see the exception in 5.8).
+5. After the rotation, move this side inward until the crop rectangle is fully inside the holder opening. The holder edge is outside the image edge by at most the thin rebate strip, so the inner margin (5.10) removes the rest.
 
 ### 5.10 Make the crop rectangle
 
@@ -346,7 +349,7 @@ All parameters are in the roll settings file. The UI does not show them by defau
 |---|---|---|
 | Proxy long side | 1000 | px |
 | Blur sigma | 1.5 | px (proxy) |
-| `G_min` | 0.04 | density / px (proxy) |
+| `G_min` | 0.02 | density / px (proxy), D-54 |
 | Rebate color tolerance | 0.08 | density |
 | Holder mask dilation | 3 | px (proxy) |
 | Scan lines per side | 200 | — |
@@ -361,7 +364,8 @@ All parameters are in the roll settings file. The UI does not show them by defau
 | RANSAC iterations | 500 | — |
 | RANSAC inlier distance | 1.0 | px (proxy) |
 | Minimum inlier ratio | 40% | — |
-| Maximum rotation | ±7 | degrees |
+| Maximum rotation (also the angle gate of the line fit) | ±7 | degrees |
+| Rectangle tolerance | 0.5 | degrees (D-49) |
 | Inner margin | 1% | of crop size |
 | Aspect ratio tolerance | 4% | — |
 | "Check" confidence limit | 0.6 | — |
@@ -392,7 +396,7 @@ crates/detect/src/
 ├── masks.rs         # 5.2, 5.3, 5.4
 ├── gradient.rs      # 5.5
 ├── scanlines.rs     # 5.6
-├── fit.rs           # 5.7 (RANSAC, least squares)
+├── fit.rs           # 5.7 (RANSAC, angle gate, rectangle rule)
 ├── geometry.rs      # 5.8, 5.9, 5.10
 ├── validate.rs      # 5.11, 5.12
 ├── consensus.rs     # 6, 7

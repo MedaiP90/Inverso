@@ -31,6 +31,10 @@ const BACKLIGHT_DILATION: usize = 3;
 const FILM_BASE_BRIGHT_SHARE: f64 = 0.10;
 /// Opening radius of the rebate mask, in proxy pixels.
 const REBATE_OPENING: usize = 2;
+/// Largest gap between the outer rebate ring and the holder, the backlight,
+/// or the scan border, in proxy pixels. The soft holder edge on real scans is
+/// neither holder nor rebate and is up to 7 px wide.
+const RING_TOUCH_GAP: usize = 10;
 /// Density difference of the rebate level to the reference level above
 /// which a negative gets one refinement of the backlight and rebate masks.
 const REFINEMENT_LIMIT: f32 = 0.05;
@@ -49,6 +53,8 @@ pub struct RollEstimates<'a> {
 pub struct FrameMasks {
     pub holder: Mask,
     pub backlight: Mask,
+    /// Rebate components that touch the holder, the backlight, or the scan
+    /// border (the outer rebate ring).
     pub rebate: Mask,
     /// Median linear RGB color of the rebate pixels. `None` if the rebate is
     /// empty, or if the holder and the rebate of a slide are not separated.
@@ -98,13 +104,28 @@ pub fn frame_masks(
         }
     }
 
+    let rebate_ring = outer_rebate_ring(&rebate.mask, &holder.mask, &backlight);
     FrameMasks {
         holder: holder.mask,
         backlight,
-        rebate: rebate.mask,
+        rebate: rebate_ring,
         film_base: rebate.film_base,
         holder_separated: holder.separated,
     }
+}
+
+/// Keeps the rebate components that touch the holder, the backlight, or the
+/// scan border, within `RING_TOUCH_GAP`. The rebate is always at the outer
+/// side of the frame, so a free component in the middle of the scan (thin
+/// picture content with the film base color, for example trees) is not
+/// rebate. The rebate width itself has no limit, because it differs between
+/// the sides.
+fn outer_rebate_ring(rebate: &Mask, holder: &Mask, backlight: &Mask) -> Mask {
+    let outer = Mask::from_fn(rebate.width(), rebate.height(), |index| {
+        holder.contains(index) || backlight.contains(index) || rebate.is_border(index)
+    })
+    .dilate(RING_TOUCH_GAP);
+    rebate.keep_components(|component| component.iter().any(|&index| outer.contains(index)))
 }
 
 /// Luminance level of the film base (negatives) or of the image highlights

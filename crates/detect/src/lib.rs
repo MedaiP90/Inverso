@@ -11,7 +11,7 @@ pub mod scanlines;
 #[cfg(test)]
 mod test_scene;
 
-pub use fit::{Line, SideFit, fit_side};
+pub use fit::{FrameFit, Line, SideFit, fit_frame, fit_side};
 pub use gradient::Gradients;
 pub use mask::Mask;
 pub use masks::{FrameMasks, RollEstimates, frame_masks};

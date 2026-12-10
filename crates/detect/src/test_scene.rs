@@ -50,6 +50,10 @@ const SHADOW_WIDTH: f32 = 25.0;
 /// the side, because a shadow with a straight border along the full side
 /// looks the same as the image edge.
 const SHADOW_ROWS: (f32, f32) = (-140.0, -56.0);
+/// Columns and half height of a thin strip with the film base color in the
+/// left part of the image area (a tree trunk), inside the left search range.
+const BASE_STRIP_COLUMNS: (f32, f32) = (-150.0, -130.0);
+const BASE_STRIP_HALF_HEIGHT: f32 = 100.0;
 /// Subsamples per axis, so that the edges are smooth.
 const SUBSAMPLES: usize = 3;
 
@@ -135,6 +139,7 @@ pub(crate) struct SceneBuilder {
     dark_shadows: bool,
     dense_sky: bool,
     rebate_like_holder: bool,
+    base_strip: bool,
 }
 
 impl SceneBuilder {
@@ -151,6 +156,7 @@ impl SceneBuilder {
             dark_shadows: false,
             dense_sky: false,
             rebate_like_holder: false,
+            base_strip: false,
         }
     }
 
@@ -228,6 +234,13 @@ impl SceneBuilder {
         self
     }
 
+    /// Thin vertical strip with the film base color in the image area, not
+    /// connected to the rebate.
+    pub fn base_strip(mut self) -> Self {
+        self.base_strip = true;
+        self
+    }
+
     pub fn build(&self) -> Scene {
         let step = 1.0 / SUBSAMPLES as f32;
         let mut data = Vec::with_capacity(WIDTH * HEIGHT * CHANNELS);
@@ -300,6 +313,9 @@ impl SceneBuilder {
             && u > IMAGE_HALF.0 - SHADOW_WIDTH
             && (SHADOW_ROWS.0..SHADOW_ROWS.1).contains(&v);
         let in_sky = self.dense_sky && v < SKY_HEIGHT - IMAGE_HALF.1;
+        let in_base_strip = self.base_strip
+            && (BASE_STRIP_COLUMNS.0..BASE_STRIP_COLUMNS.1).contains(&u)
+            && v.abs() < BASE_STRIP_HALF_HEIGHT;
         match (self.polarity, region) {
             (Polarity::Negative, Region::Holder) => [NEGATIVE_HOLDER; CHANNELS],
             (Polarity::Negative, Region::Backlight) => [NEGATIVE_BACKLIGHT; CHANNELS],
@@ -307,6 +323,7 @@ impl SceneBuilder {
             (Polarity::Negative, Region::EdgePrint) => negative(NEGATIVE_PRINT_DENSITY),
             (Polarity::Negative, Region::Image) if in_shadow => negative(NEGATIVE_SHADOW_DENSITY),
             (Polarity::Negative, Region::Image) if in_sky => negative(NEGATIVE_SKY_DENSITY),
+            (Polarity::Negative, Region::Image) if in_base_strip => NEGATIVE_BASE,
             (Polarity::Negative, Region::Image) => {
                 let (center, amplitude) = self.negative_density;
                 negative(center + amplitude * texture(u, v))

@@ -384,6 +384,15 @@ mod tests {
     }
 
     #[test]
+    fn base_color_strip_inside_the_image_gives_no_edge_points() {
+        let scene = SceneBuilder::new(Polarity::Negative)
+            .frame_angle(1.0)
+            .base_strip()
+            .build();
+        assert_all_on_image_edge(&scene, &detect_edges(&scene, Polarity::Negative));
+    }
+
+    #[test]
     fn holder_on_the_image_area_gives_scan_lines_without_rebate() {
         let scene = SceneBuilder::new(Polarity::Negative)
             .holder_on_image()

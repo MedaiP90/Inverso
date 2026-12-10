@@ -53,8 +53,12 @@ pub struct DetectParams {
     pub ransac_inlier_distance: f32,
     /// Smallest inlier ratio of a side that is not weak.
     pub min_inlier_ratio: f32,
-    /// Largest absolute rotation angle, in degrees.
+    /// Largest absolute rotation angle, in degrees. The line fit also uses it
+    /// as the angle gate relative to the scan axes.
     pub max_rotation_deg: f32,
+    /// Largest angle difference of an accepted side line to the frame angle,
+    /// in degrees (the sides of the image area are at 90° to each other).
+    pub rectangle_tolerance_deg: f32,
     /// Inner margin of the crop, as a fraction of the crop size.
     pub inner_margin: f32,
     /// Largest relative difference to the expected aspect ratio.
@@ -70,7 +74,7 @@ impl Default for DetectParams {
         Self {
             proxy_long_side: 1000,
             blur_sigma: 1.5,
-            min_gradient: 0.04,
+            min_gradient: 0.02,
             rebate_tolerance: 0.08,
             holder_dilation: 3,
             scan_lines_per_side: 200,
@@ -87,6 +91,7 @@ impl Default for DetectParams {
             ransac_inlier_distance: 1.0,
             min_inlier_ratio: 0.4,
             max_rotation_deg: 7.0,
+            rectangle_tolerance_deg: 0.5,
             inner_margin: 0.01,
             aspect_tolerance: 0.04,
             check_confidence: 0.6,

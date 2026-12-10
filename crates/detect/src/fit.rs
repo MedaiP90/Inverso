@@ -1,5 +1,6 @@
-//! One line for each side: RANSAC over the edge candidates, then a
-//! least-squares refinement on the inliers.
+//! Side lines of one frame: RANSAC over the edge candidates of each side,
+//! then the rectangle rule (all sides at 90° to each other) with a fit of
+//! the position only for the sides that break it.
 
 use crate::Side;
 use crate::params::DetectParams;
@@ -35,6 +36,16 @@ impl Line {
         })
     }
 
+    /// Line of `side` at `angle` (radians, see [`Line::axis_angle`]) and `offset`.
+    pub fn at_angle(side: Side, angle: f32, offset: f32) -> Self {
+        let (sin, cos) = angle.sin_cos();
+        let normal = match side {
+            Side::Left | Side::Right => [cos, sin],
+            Side::Top | Side::Bottom => [-sin, cos],
+        };
+        Self { normal, offset }
+    }
+
     /// Total least-squares line of `points` (smallest sum of squared
     /// perpendicular distances). `None` for fewer than two distinct points.
     pub fn fit(points: &[[f32; 2]]) -> Option<Self> {
@@ -67,6 +78,17 @@ impl Line {
     pub fn distance(&self, point: [f32; 2]) -> f32 {
         dot(self.normal, point) - self.offset
     }
+
+    /// Angle of the line relative to the axis of `side` (vertical for left
+    /// and right, horizontal for top and bottom), in radians. Positive is
+    /// clockwise on the scan (y down), the same for the four sides.
+    pub fn axis_angle(&self, side: Side) -> f32 {
+        let [nx, ny] = self.normal;
+        match side {
+            Side::Left | Side::Right => (ny / nx).atan(),
+            Side::Top | Side::Bottom => (-nx / ny).atan(),
+        }
+    }
 }
 
 /// Fitted line of one side and its quality.
@@ -83,27 +105,145 @@ pub struct SideFit {
     pub weak: bool,
 }
 
-/// Fits one line to the candidates of a side.
+impl SideFit {
+    fn new(
+        edges: &SideEdges,
+        line: Option<Line>,
+        support: Option<Support>,
+        params: &DetectParams,
+    ) -> Self {
+        let (inliers, mean_strength) =
+            support.map_or((0, 0.0), |s| (s.inliers.len(), s.mean_strength));
+        let inlier_ratio = inliers as f32 / edges.scan_lines.max(1) as f32;
+        Self {
+            side: edges.side,
+            weak: line.is_none() || inlier_ratio < params.min_inlier_ratio,
+            line,
+            inlier_ratio,
+            mean_strength,
+        }
+    }
+
+    /// Angle of a side that is not weak, relative to its axis, in radians.
+    fn good_angle(&self) -> Option<f32> {
+        self.line
+            .filter(|_| !self.weak)
+            .map(|line| line.axis_angle(self.side))
+    }
+}
+
+/// Side lines of one frame and the frame angle that they agree on.
+#[derive(Clone, Debug)]
+pub struct FrameFit {
+    /// One fit for each side, in the order of the input.
+    pub sides: Vec<SideFit>,
+    /// Angle of the image area relative to the scan axes, in degrees,
+    /// positive clockwise. `None` if no side is good: then all sides are weak.
+    pub angle_deg: Option<f32>,
+}
+
+/// Fits the side lines of one frame with the rectangle rule.
+///
+/// Each side gets its own RANSAC line first. The good sides (not weak) give
+/// the frame angle: the weighted median of their angles. A side that is weak
+/// or more than the rectangle tolerance from the frame angle is fitted again
+/// with its direction fixed to the frame angle, so that only its position is
+/// searched.
+pub fn fit_frame(edges: &[SideEdges], params: &DetectParams) -> FrameFit {
+    let mut sides: Vec<SideFit> = edges.iter().map(|side| fit_side(side, params)).collect();
+    let Some(angle) = weighted_median(
+        sides
+            .iter()
+            .filter_map(|fit| Some((fit.good_angle()?, fit.inlier_ratio * fit.mean_strength))),
+    ) else {
+        return FrameFit {
+            sides,
+            angle_deg: None,
+        };
+    };
+    let tolerance = params.rectangle_tolerance_deg.to_radians();
+    for (fit, side_edges) in sides.iter_mut().zip(edges) {
+        let agrees = fit
+            .good_angle()
+            .is_some_and(|side_angle| (side_angle - angle).abs() <= tolerance);
+        if !agrees {
+            *fit = fit_side_at_angle(side_edges, angle, params);
+        }
+    }
+    FrameFit {
+        sides,
+        angle_deg: Some(angle.to_degrees()),
+    }
+}
+
+/// Fits one line to the candidates of a side. RANSAC rejects the sample
+/// lines at more than the largest rotation from the side axis.
 pub fn fit_side(edges: &SideEdges, params: &DetectParams) -> SideFit {
-    let mut candidates = edges.candidates.clone();
-    candidates.sort_by_key(|candidate| candidate.scan_line);
+    let candidates = sorted_candidates(edges);
+    let gate = Gate {
+        side: edges.side,
+        max_angle: params.max_rotation_deg.to_radians(),
+    };
     let best = ransac(
         &candidates,
+        gate,
         params.ransac_iterations,
         params.ransac_inlier_distance,
     );
     let line = best
         .as_ref()
         .and_then(|support| Line::fit(&support.points()));
-    let (inliers, mean_strength) = best.map_or((0, 0.0), |s| (s.inliers.len(), s.mean_strength));
-    let inlier_ratio = inliers as f32 / edges.scan_lines.max(1) as f32;
-    SideFit {
-        side: edges.side,
-        weak: line.is_none() || inlier_ratio < params.min_inlier_ratio,
-        line,
-        inlier_ratio,
-        mean_strength,
-    }
+    SideFit::new(edges, line, best, params)
+}
+
+/// Fits the line of a side with its direction fixed to `angle` (radians,
+/// relative to the side axis). Only the offset is searched: the offset of
+/// each candidate is a hypothesis, the one with the best support wins (same
+/// rules as RANSAC), and the mean offset of its inliers is the result.
+fn fit_side_at_angle(edges: &SideEdges, angle: f32, params: &DetectParams) -> SideFit {
+    let candidates = sorted_candidates(edges);
+    let direction = Line::at_angle(edges.side, angle, 0.0);
+    let best = candidates
+        .iter()
+        .map(|candidate| {
+            let line = Line::at_angle(edges.side, angle, direction.distance(candidate.point));
+            Support::of(&line, &candidates, params.ransac_inlier_distance)
+        })
+        .reduce(|best, next| {
+            if next.is_better_than(&best) {
+                next
+            } else {
+                best
+            }
+        });
+    let line = best.as_ref().map(|support| {
+        let offsets: Vec<f32> = support
+            .inliers
+            .iter()
+            .map(|inlier| direction.distance(inlier.point))
+            .collect();
+        let offset = offsets.iter().sum::<f32>() / offsets.len() as f32;
+        Line::at_angle(edges.side, angle, offset)
+    });
+    SideFit::new(edges, line, best, params)
+}
+
+fn sorted_candidates(edges: &SideEdges) -> Vec<EdgeCandidate> {
+    let mut candidates = edges.candidates.clone();
+    candidates.sort_by_key(|candidate| candidate.scan_line);
+    candidates
+}
+
+/// Value where the cumulative weight first reaches half of the total weight.
+fn weighted_median(values: impl Iterator<Item = (f32, f32)>) -> Option<f32> {
+    let mut values: Vec<(f32, f32)> = values.collect();
+    values.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = values.iter().map(|&(_, weight)| weight).sum::<f32>() / 2.0;
+    let mut cumulative = 0.0;
+    values.into_iter().find_map(|(value, weight)| {
+        cumulative += weight;
+        (cumulative >= half).then_some(value)
+    })
 }
 
 /// Inliers of one line: at most one candidate for each scan line.
@@ -153,9 +293,24 @@ impl Support {
     }
 }
 
-/// RANSAC: lines through two random candidates of different scan lines.
-/// Returns the support of the best line. `candidates` must be sorted by scan line.
-fn ransac(candidates: &[EdgeCandidate], iterations: usize, max_distance: f32) -> Option<Support> {
+/// Angle gate of the RANSAC sample lines: the side lines are roughly
+/// parallel to the scan axes. It only rejects lines and never sets the angle.
+#[derive(Clone, Copy)]
+struct Gate {
+    side: Side,
+    /// Largest angle to the side axis, in radians.
+    max_angle: f32,
+}
+
+/// RANSAC: lines through two random candidates of different scan lines that
+/// pass the angle gate. Returns the support of the best line. `candidates`
+/// must be sorted by scan line.
+fn ransac(
+    candidates: &[EdgeCandidate],
+    gate: Gate,
+    iterations: usize,
+    max_distance: f32,
+) -> Option<Support> {
     if candidates.len() < 2 {
         return None;
     }
@@ -168,6 +323,9 @@ fn ransac(candidates: &[EdgeCandidate], iterations: usize, max_distance: f32) ->
                 return None;
             }
             let line = Line::through(a.point, b.point)?;
+            if line.axis_angle(gate.side).abs() > gate.max_angle {
+                return None;
+            }
             Some(Support::of(&line, candidates, max_distance))
         })
         .reduce(|best, next| {
@@ -230,10 +388,77 @@ mod tests {
 
     fn fits_of(scene: &Scene, polarity: Polarity) -> Vec<SideFit> {
         let params = DetectParams::default();
-        detect_edges(scene, polarity)
-            .iter()
-            .map(|side_edges| fit_side(side_edges, &params))
-            .collect()
+        fit_frame(&detect_edges(scene, polarity), &params).sides
+    }
+
+    /// Point on the true edge of `side` of a 420 × 280 px rectangle around
+    /// (300, 200), turned clockwise by `angle_deg`. `along` goes from −1 to 1.
+    fn rectangle_point(side: Side, angle_deg: f32, along: f32) -> [f32; 2] {
+        let (u, v) = match side {
+            Side::Left => (-210.0, 140.0 * along),
+            Side::Right => (210.0, 140.0 * along),
+            Side::Top => (210.0 * along, -140.0),
+            Side::Bottom => (210.0 * along, 140.0),
+        };
+        let (sin, cos) = angle_deg.to_radians().sin_cos();
+        [300.0 + u * cos - v * sin, 200.0 + u * sin + v * cos]
+    }
+
+    /// Point at `inward` px from the true edge of `side` toward the center.
+    fn inside_point(side: Side, angle_deg: f32, along: f32, inward: f32) -> [f32; 2] {
+        let edge = rectangle_point(side, angle_deg, along);
+        let normal = Line::at_angle(side, angle_deg.to_radians(), 0.0).normal;
+        let toward = dot(normal, [300.0 - edge[0], 200.0 - edge[1]]).signum();
+        [
+            edge[0] + toward * inward * normal[0],
+            edge[1] + toward * inward * normal[1],
+        ]
+    }
+
+    /// Position of scan line `index` of 200 along the side, from −0.8 to 0.8.
+    fn along(index: usize) -> f32 {
+        -0.8 + 1.6 * index as f32 / 199.0
+    }
+
+    /// Largest distance of `line` to the true edge of `side` of the rectangle.
+    fn rectangle_error(line: &Line, side: Side, angle_deg: f32) -> f32 {
+        [-0.8, 0.0, 0.8]
+            .map(|t| line.distance(rectangle_point(side, angle_deg, t)).abs())
+            .into_iter()
+            .fold(0.0, f32::max)
+    }
+
+    /// Side edges with a true candidate on each scan line where `on_edge` is
+    /// `true`, plus the `extra` candidates of each scan line.
+    fn rectangle_edges(
+        side: Side,
+        angle_deg: f32,
+        on_edge: impl Fn(usize) -> bool,
+        extra: impl Fn(usize) -> Vec<EdgeCandidate>,
+    ) -> SideEdges {
+        let candidates = (0..200)
+            .flat_map(|scan_line| {
+                let mut found = extra(scan_line);
+                if on_edge(scan_line) {
+                    found.push(candidate(
+                        scan_line,
+                        rectangle_point(side, angle_deg, along(scan_line)),
+                    ));
+                }
+                found
+            })
+            .collect();
+        edges(side, candidates, 200)
+    }
+
+    fn assert_parallel_to_frame(frame: &FrameFit, fit: &SideFit) {
+        let angle = fit.line.unwrap().axis_angle(fit.side).to_degrees();
+        let frame_angle = frame.angle_deg.unwrap();
+        assert!(
+            (angle - frame_angle).abs() < 1e-3,
+            "{:?}: angle {angle}°, frame {frame_angle}°",
+            fit.side
+        );
     }
 
     /// Point of `line` at the position `along` of the side (y for left and
@@ -402,6 +627,200 @@ mod tests {
             .build();
         for fit in fits_of(&scene, Polarity::Slide) {
             assert_on_image_edge(&scene, &fit);
+        }
+    }
+
+    #[test]
+    fn axis_angle_is_the_same_for_all_sides_of_a_turned_rectangle() {
+        for side in Side::ALL {
+            let line = Line::through(
+                rectangle_point(side, 2.5, -1.0),
+                rectangle_point(side, 2.5, 1.0),
+            )
+            .unwrap();
+            let angle = line.axis_angle(side).to_degrees();
+            assert!((angle - 2.5).abs() < 1e-3, "{side:?}: {angle}°");
+            let fixed = Line::at_angle(side, line.axis_angle(side), line.offset);
+            assert!((fixed.axis_angle(side) - line.axis_angle(side)).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn angle_gate_rejects_a_strong_edge_at_fifteen_degrees() {
+        // 40% true edge at 0°, 70% stronger straight edge at 15° inside the image.
+        let steep = Line::at_angle(Side::Top, 15f32.to_radians(), 0.0);
+        let candidates: Vec<EdgeCandidate> = (0..200)
+            .flat_map(|scan_line| {
+                let x = 100.0 + 2.0 * scan_line as f32;
+                let mut found = Vec::new();
+                if scan_line % 10 < 4 {
+                    found.push(candidate(scan_line, [x, 60.0]));
+                }
+                if scan_line % 10 < 7 {
+                    // Point of the steep line through (300, 120).
+                    let y = 120.0 + (steep.normal[0] / steep.normal[1]) * (300.0 - x);
+                    found.push(EdgeCandidate {
+                        strength: 0.5,
+                        ..candidate(scan_line, [x, y])
+                    });
+                }
+                found
+            })
+            .collect();
+        let fit = fit_side(&edges(Side::Top, candidates, 200), &DetectParams::default());
+        let angle = fit.line.unwrap().axis_angle(Side::Top).to_degrees();
+        assert!(angle.abs() < 1.0, "line at {angle}°: {fit:?}");
+        assert!((fit.inlier_ratio - 0.4).abs() < 1e-6, "{fit:?}");
+    }
+
+    #[test]
+    fn rotated_holder_does_not_give_the_frame_angle() {
+        let scene = SceneBuilder::new(Polarity::Negative)
+            .frame_angle(0.5)
+            .holder_angle(3.0)
+            .build();
+        let frame = fit_frame(
+            &detect_edges(&scene, Polarity::Negative),
+            &DetectParams::default(),
+        );
+        for fit in &frame.sides {
+            assert_on_image_edge(&scene, fit);
+            let angle = fit.line.unwrap().axis_angle(fit.side).to_degrees();
+            assert!((angle - 0.5).abs() < 0.1, "{:?}: {angle}°", fit.side);
+        }
+        let angle = frame.angle_deg.unwrap();
+        assert!((angle - 0.5).abs() < 0.05, "frame angle {angle}°");
+    }
+
+    #[test]
+    fn false_straight_edge_at_three_degrees_is_replaced() {
+        let angle_deg = 1.0;
+        let false_edge = |scan_line: usize| {
+            // Stronger straight edge 3° from the frame, 15 px inside at the middle.
+            let point = inside_point(Side::Right, angle_deg + 3.0, along(scan_line), 15.0);
+            vec![EdgeCandidate {
+                strength: 0.3,
+                ..candidate(scan_line, point)
+            }]
+        };
+        let all_edges: Vec<SideEdges> = Side::ALL
+            .map(|side| match side {
+                Side::Right => rectangle_edges(side, angle_deg, |_| true, false_edge),
+                _ => rectangle_edges(side, angle_deg, |_| true, |_| Vec::new()),
+            })
+            .to_vec();
+        let independent = fit_side(&all_edges[3], &DetectParams::default());
+        let independent_angle = independent
+            .line
+            .unwrap()
+            .axis_angle(Side::Right)
+            .to_degrees();
+        assert!((independent_angle - 4.0).abs() < 0.1, "{independent:?}");
+
+        let frame = fit_frame(&all_edges, &DetectParams::default());
+        assert!((frame.angle_deg.unwrap() - angle_deg).abs() < 1e-3);
+        for fit in &frame.sides {
+            assert!(!fit.weak, "{fit:?}");
+            let error = rectangle_error(&fit.line.unwrap(), fit.side, angle_deg);
+            assert!(error < LINE_TOLERANCE, "{:?}: {error} px", fit.side);
+        }
+        assert_parallel_to_frame(&frame, &frame.sides[3]);
+    }
+
+    #[test]
+    fn one_good_side_sets_the_direction_of_the_others() {
+        let angle_deg = 2.0;
+        let mut random = SplitMix64(11);
+        let all_edges: Vec<SideEdges> = Side::ALL
+            .map(|side| {
+                if side == Side::Top {
+                    return rectangle_edges(side, angle_deg, |_| true, |_| Vec::new());
+                }
+                // 25% true candidates, two random outliers on every scan line.
+                let depths: Vec<f32> = (0..400).map(|_| random.below(120) as f32 + 1.0).collect();
+                rectangle_edges(
+                    side,
+                    angle_deg,
+                    |scan_line| scan_line % 4 == 0,
+                    |scan_line| {
+                        (0..2)
+                            .map(|k| {
+                                let inward = depths[2 * scan_line + k];
+                                let point = inside_point(side, angle_deg, along(scan_line), inward);
+                                candidate(scan_line, point)
+                            })
+                            .collect()
+                    },
+                )
+            })
+            .to_vec();
+        let frame = fit_frame(&all_edges, &DetectParams::default());
+        assert!((frame.angle_deg.unwrap() - angle_deg).abs() < 1e-3);
+        for fit in &frame.sides {
+            let error = rectangle_error(&fit.line.unwrap(), fit.side, angle_deg);
+            assert!(
+                error < LINE_TOLERANCE,
+                "{:?}: {error} px ({fit:?})",
+                fit.side
+            );
+            assert_parallel_to_frame(&frame, fit);
+            assert_eq!(fit.weak, fit.side != Side::Top, "{fit:?}");
+        }
+    }
+
+    #[test]
+    fn no_accepted_side_is_off_the_frame_angle() {
+        let params = DetectParams::default();
+        let mut random = SplitMix64(23);
+        for _ in 0..30 {
+            let angle_deg = random.below(1000) as f32 / 100.0 - 5.0;
+            let all_edges: Vec<SideEdges> = Side::ALL
+                .map(|side| {
+                    let share = random.below(10);
+                    let wrong_deg = angle_deg + random.below(600) as f32 / 100.0 - 3.0;
+                    let inward = random.below(30) as f32;
+                    rectangle_edges(
+                        side,
+                        angle_deg,
+                        |scan_line| scan_line % 10 < share,
+                        |scan_line| {
+                            vec![candidate(
+                                scan_line,
+                                inside_point(side, wrong_deg, along(scan_line), inward),
+                            )]
+                        },
+                    )
+                })
+                .to_vec();
+            let frame = fit_frame(&all_edges, &params);
+            let Some(frame_angle) = frame.angle_deg else {
+                assert!(frame.sides.iter().all(|fit| fit.weak));
+                continue;
+            };
+            for fit in frame.sides.iter().filter(|fit| !fit.weak) {
+                let angle = fit.line.unwrap().axis_angle(fit.side).to_degrees();
+                assert!(
+                    (angle - frame_angle).abs() <= params.rectangle_tolerance_deg + 1e-4,
+                    "{:?}: {angle}° against {frame_angle}°",
+                    fit.side
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_good_side_all_sides_stay_weak() {
+        let all_edges: Vec<SideEdges> = Side::ALL
+            .map(|side| rectangle_edges(side, 0.0, |scan_line| scan_line % 10 == 0, |_| Vec::new()))
+            .to_vec();
+        let frame = fit_frame(&all_edges, &DetectParams::default());
+        assert_eq!(frame.angle_deg, None);
+        for (fit, side_edges) in frame.sides.iter().zip(&all_edges) {
+            assert!(fit.weak);
+            assert_eq!(
+                fit.line,
+                fit_side(side_edges, &DetectParams::default()).line
+            );
         }
     }
 }
