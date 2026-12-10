@@ -206,6 +206,8 @@ Result: four sets of candidate edge points, one set for each side.
 
 Each side gets its own line. The pipeline does not force the sides to be parallel or perpendicular at this step.
 
+> **Rectangle rule (D-49).** The image area is a rectangle. Thus the four side lines must be at about 90° to each other: opposite sides parallel, adjacent sides perpendicular. Other arrangements are not possible. A side line that breaks this rule is a wrong edge, even if it has a high inlier ratio. On the real proxies the independent fit of each side breaks this rule: some sides fit the image edge exactly, and other sides of the same frame do not. M2-02b adds the constraint to this step (fixed direction from the good sides, then a fit of the position only).
+
 1. For each side, fit a line to the edge points with **RANSAC**:
    - Number of iterations: 500.
    - Inlier distance: 1.0 px (proxy scale).
