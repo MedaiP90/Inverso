@@ -10,7 +10,9 @@ publish = false
 
 [dependencies]
 inverso-core = { path = "../core" }
+rayon.workspace = true
 serde.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

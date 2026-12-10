@@ -1835,7 +1835,9 @@ name = "inverso-detect"
 version = "0.0.1-alpha.2"
 dependencies = [
  "inverso-core",
+ "rayon",
  "serde",
+ "tracing",
 ]
 
 [[package]]
@@ -1900,6 +1902,7 @@ version = "0.0.1-alpha.2"
 name = "inverso-testdata"
 version = "0.0.1-alpha.2"
 dependencies = [
+ "image",
  "inverso-core",
  "inverso-detect",
  "serde",

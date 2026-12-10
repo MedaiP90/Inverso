@@ -1,5 +1,6 @@
 //! Frame detection: rotation, crop, roll consensus, and orientation.
 
+pub mod consensus;
 pub mod fit;
 mod geometry;
 pub mod gradient;
@@ -13,6 +14,7 @@ mod validate;
 #[cfg(test)]
 mod test_scene;
 
+pub use consensus::{RollDetection, RollMedians, detect_roll};
 pub use fit::{FrameFit, Line, SideFit, fit_frame, fit_side};
 pub use gradient::Gradients;
 pub use mask::Mask;
@@ -144,10 +146,40 @@ pub fn detect_frame(
     roll: RollEstimates<'_>,
 ) -> FrameGeometry {
     let proxy = Proxy::new(image, params.proxy_long_side, params.blur_sigma);
-    let masks = frame_masks(&proxy, polarity, params, roll);
+    detect_proxy(&proxy, polarity, format, params, roll).0
+}
+
+/// Detects the geometry of one proxy. It also returns the masks, which give
+/// the roll estimates.
+pub(crate) fn detect_proxy(
+    proxy: &Proxy,
+    polarity: Polarity,
+    format: FrameFormat,
+    params: &DetectParams,
+    roll: RollEstimates<'_>,
+) -> (FrameGeometry, FrameMasks) {
+    let masks = frame_masks(proxy, polarity, params, roll);
     let gradients = Gradients::new(proxy.blurred_density(), proxy.width());
-    let edges =
-        Side::ALL.map(|side| scan_side(&proxy, &gradients, &masks, polarity, side, params, None));
+    let edges = Side::ALL.map(|side| {
+        let across = if side.is_vertical() {
+            proxy.width()
+        } else {
+            proxy.height()
+        };
+        let expected_depth = roll
+            .edges
+            .map(|depths| depths[side.index()] * across as f32);
+        scan_side(
+            proxy,
+            &gradients,
+            &masks,
+            polarity,
+            side,
+            params,
+            expected_depth,
+        )
+    });
     let fit = fit_frame(&edges, params);
-    geometry::frame_geometry(&fit, &edges, &masks.holder, format, params, roll.crop)
+    let geometry = geometry::frame_geometry(&fit, &edges, &masks.holder, format, params, roll.crop);
+    (geometry, masks)
 }

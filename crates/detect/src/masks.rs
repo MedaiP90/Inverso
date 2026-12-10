@@ -50,6 +50,11 @@ pub struct RollEstimates<'a> {
     /// Median crop of the roll. A weak side takes its size from it, and two
     /// opposite weak sides take their position from it.
     pub crop: Option<NormRect>,
+    /// Median position of each side of the image area (in [`crate::Side::ALL`]
+    /// order), as the distance from the scan border relative to the scan
+    /// size across the side. The scan lines then search only a narrow window
+    /// around it.
+    pub edges: Option<[f32; 4]>,
 }
 
 /// Masks of one frame. Later detection steps ignore holder and backlight pixels.
