@@ -111,7 +111,7 @@ pub enum DetectionFlag {
 The holder threshold, the backlight threshold, and the rebate need each other. The pipeline calculates them in this order:
 
 1. **Reference level** (no mask needed):
-   - With a roll estimate of the film base: use the luminance of that color.
+   - Negatives with a roll estimate of the film base: use the luminance of that color. Slides do not use the roll estimate here: their roll film base is the dark rebate, and the slide reference level is used only for the backlight threshold (D-41).
    - Negatives without a roll estimate: the 90th percentile of `Y` on the full proxy. The holder is dark, so it only moves this value down a little. This assumes that the backlight covers less than 10% of the proxy. If it covers more, the reference level is the backlight level: then the roll film base estimate (second pass, section 7) or a manual film base area corrects the frame.
    - Slides without a roll estimate: the 98th percentile of `Y` on the full proxy (the image highlights).
 2. Holder mask (5.2) with the reference level.
@@ -125,14 +125,14 @@ The holder is the darkest area. It is connected to the scan border.
 
 1. Calculate the histogram of `Y` on the proxy.
 2. Set the holder threshold `T_holder`:
-   - For negatives: `T_holder` = 25% of the reference level (5.1a).
+   - For negatives: `T_holder` in density = `D_ref + 0.75 × (D_holder − D_ref)`, where `D_ref` is the density of the reference level (5.1a) and `D_holder` the density of the 0.5th percentile of `Y`. A dense sky of a well-exposed negative can be 1.5 density above the film base, so a fixed 25% of the reference level (0.6 density) put skies that touch the holder into `holder_mask` (D-44).
    - For slides: `T_holder` = halfway between the 0.5th percentile (holder) and the level of the darkest large non-holder area (rebate). Use Otsu's method on the darkest 30% of the histogram.
    - **Slides, separation test:** the unexposed slide rebate can be almost as dark as the holder. If the two Otsu class means differ by less than the holder separation limit (0.3 density), the holder and the rebate are **not separated**. Then:
      - use the roll holder mask if one is available (section 7);
      - if not, make `holder_mask` empty. The holder and the rebate become one dark area. The scan lines (5.6) still find the dark → bright edge of the image area, because the holder edge is not a rebate → non-rebate transition;
      - the frame gives no film base color (5.4), so the roll black point does not include holder pixels;
      - side limits by the holder (5.9) are not possible on this frame.
-3. Mark the pixels with `Y < T_holder` and low saturation (`S < 0.15`).
+3. Mark the pixels with `Y < T_holder`. There is no saturation test: at holder levels, pixel noise gives a high saturation, so the test rejected almost all holder pixels on real scans (D-42).
 4. Keep only the connected components that touch the scan border (flood fill from the border).
 5. Apply a morphological closing (3 px), then a dilation (**3 px**). The dilation moves the mask over the holder edge, so the holder edge does not create edge points.
 
@@ -142,8 +142,8 @@ Result: `holder_mask`. All later steps ignore these pixels.
 
 The backlight is the brightest area: sprocket holes on 35mm film, and gaps between the film and the holder.
 
-1. Mark the pixels with `Y` above the 99.5th percentile, and at least **1.5 times brighter** than the reference level (5.1a), or the final rebate level after step 5 of 5.1a.
-2. Keep only the connected components with a small area (sprocket holes) or that touch the scan border (gaps).
+1. Mark the pixels with `Y` above the 99.5th percentile, and at least **2.5 times brighter** (negatives) or **1.5 times brighter** (slides) than the reference level (5.1a), or the final rebate level after step 5 of 5.1a.
+2. Keep only the connected components with a small area (sprocket holes), or that touch the scan border or `holder_mask` (gaps). A gap between the film and the holder is often closed by the holder on the outside, so it does not touch the scan border (D-40).
 3. Dilate the mask by 3 px.
 
 Result: `backlight_mask`. All later steps ignore these pixels.
@@ -352,7 +352,8 @@ All parameters are in the roll settings file. The UI does not show them by defau
 | Candidates per scan line | 4 | — |
 | Second-pass search window | ±2% | of scan line length |
 | Holder separation limit (slides) | 0.3 | density |
-| Backlight factor | 1.5 | × reference level |
+| Backlight factor (negatives) | 2.5 | × reference level (D-43) |
+| Backlight factor (slides) | 1.5 | × reference level |
 | RANSAC iterations | 500 | — |
 | RANSAC inlier distance | 1.0 | px (proxy) |
 | Minimum inlier ratio | 40% | — |
@@ -383,6 +384,7 @@ All parameters are in the roll settings file. The UI does not show them by defau
 crates/detect/src/
 ├── lib.rs           # public API: detect_frame(), detect_roll()
 ├── proxy.rs         # 5.1
+├── mask.rs          # binary mask: morphology, connected components
 ├── masks.rs         # 5.2, 5.3, 5.4
 ├── gradient.rs      # 5.5
 ├── scanlines.rs     # 5.6
