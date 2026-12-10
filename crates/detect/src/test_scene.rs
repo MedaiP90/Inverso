@@ -4,8 +4,13 @@
 use inverso_core::LinearImage;
 use inverso_core::image::CHANNELS;
 
-use crate::Polarity;
+use crate::gradient::Gradients;
 use crate::mask::Mask;
+use crate::masks::{RollEstimates, frame_masks};
+use crate::params::DetectParams;
+use crate::proxy::Proxy;
+use crate::scanlines::{SideEdges, scan_side};
+use crate::{Polarity, Side};
 
 const WIDTH: usize = 600;
 const HEIGHT: usize = 400;
@@ -41,6 +46,10 @@ const PRINT_MARK_WIDTH: f32 = 8.0;
 const PRINT_PERIOD: f32 = 20.0;
 /// Width of the dark shadow band at the right side of the image area.
 const SHADOW_WIDTH: f32 = 25.0;
+/// Rows of the shadow band (from the top of the image area): about 30% of
+/// the side, because a shadow with a straight border along the full side
+/// looks the same as the image edge.
+const SHADOW_ROWS: (f32, f32) = (-140.0, -56.0);
 /// Subsamples per axis, so that the edges are smooth.
 const SUBSAMPLES: usize = 3;
 
@@ -74,12 +83,25 @@ pub(crate) struct Scene {
     pub image: LinearImage,
     pub labels: Vec<Region>,
     pub rebate_color: [f32; CHANNELS],
+    frame_angle_deg: f32,
 }
 
 impl Scene {
     /// Center of the scan in pixels.
     pub fn center(&self) -> (usize, usize) {
         (WIDTH / 2, HEIGHT / 2)
+    }
+
+    /// Signed distance in pixels of a continuous position to the true image
+    /// edge of `side`. Positive values are outside the image area.
+    pub fn edge_distance(&self, side: Side, point: [f32; 2]) -> f32 {
+        let (u, v) = to_local((point[0], point[1]), self.frame_angle_deg);
+        match side {
+            Side::Left => -u - IMAGE_HALF.0,
+            Side::Right => u - IMAGE_HALF.0,
+            Side::Top => -v - IMAGE_HALF.1,
+            Side::Bottom => v - IMAGE_HALF.1,
+        }
     }
 
     /// Share of the scan pixels in `region`.
@@ -193,7 +215,8 @@ impl SceneBuilder {
         self
     }
 
-    /// Shadows near the rebate level at the right side of the image area.
+    /// Shadows near the rebate level at the upper part of the right side of
+    /// the image area.
     pub fn dark_shadows(mut self) -> Self {
         self.dark_shadows = true;
         self
@@ -231,6 +254,7 @@ impl SceneBuilder {
             image: LinearImage::try_new(WIDTH, HEIGHT, data).unwrap(),
             labels,
             rebate_color: self.rebate_color(),
+            frame_angle_deg: self.frame_angle_deg,
         }
     }
 
@@ -272,7 +296,9 @@ impl SceneBuilder {
 
     fn color(&self, region: Region, point: (f32, f32)) -> [f32; CHANNELS] {
         let (u, v) = to_local(point, self.frame_angle_deg);
-        let in_shadow = self.dark_shadows && u > IMAGE_HALF.0 - SHADOW_WIDTH;
+        let in_shadow = self.dark_shadows
+            && u > IMAGE_HALF.0 - SHADOW_WIDTH
+            && (SHADOW_ROWS.0..SHADOW_ROWS.1).contains(&v);
         let in_sky = self.dense_sky && v < SKY_HEIGHT - IMAGE_HALF.1;
         match (self.polarity, region) {
             (Polarity::Negative, Region::Holder) => [NEGATIVE_HOLDER; CHANNELS],
@@ -302,6 +328,17 @@ impl SceneBuilder {
             Polarity::Slide => [SLIDE_REBATE; CHANNELS],
         }
     }
+}
+
+/// Edge candidates of the four sides of `scene`, first pass, default parameters.
+pub(crate) fn detect_edges(scene: &Scene, polarity: Polarity) -> Vec<SideEdges> {
+    let params = DetectParams::default();
+    let proxy = Proxy::new(&scene.image, params.proxy_long_side, params.blur_sigma);
+    let masks = frame_masks(&proxy, polarity, &params, RollEstimates::default());
+    let gradients = Gradients::new(proxy.blurred_density(), proxy.width());
+    Side::ALL
+        .map(|side| scan_side(&proxy, &gradients, &masks, polarity, side, &params, None))
+        .to_vec()
 }
 
 /// Film base color with `density` added in each channel.

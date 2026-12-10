@@ -27,12 +27,14 @@ pub struct DetectParams {
     pub scan_line_end: f32,
     /// Half width of the edge search window, in proxy pixels.
     pub edge_search_window: usize,
-    /// Edge search depth, as a fraction of the scan line length.
+    /// Widest rebate that the first-pass edge search covers, as a fraction of
+    /// the proxy size along the scan lines. The search also adds the edge
+    /// shift of a frame at the largest rotation.
     pub edge_search_depth: f32,
     /// Largest number of edge candidates of one scan line.
     pub candidates_per_scan_line: usize,
     /// Half width of the second-pass search window, as a fraction of the
-    /// scan line length.
+    /// proxy size along the scan lines.
     pub second_pass_window: f32,
     /// Smallest density difference between the holder and the rebate of a
     /// slide, below which the two are not separated.

@@ -190,10 +190,10 @@ The pipeline uses 1D scan lines. This method is simple, fast, and gives the corr
 1. For each side, define **N = 200** scan lines. The scan lines are parallel to the inward direction and are equally spaced between 10% and 90% of the side length. This excludes the corners, where the film holder and the rebate are less regular.
 2. Walk along each scan line from the scan border to the scan center.
 3. Skip all pixels in `holder_mask` or `backlight_mask`.
-4. Search only the outer part of the scan line: from the first pixel that is not in `holder_mask` up to the **edge search depth** (25% of the scan line length). In the second pass (section 7), search only ±2% of the scan line length around the roll median position of this side.
+4. Search only the outer part of the scan line: from the first pixel that is not in `holder_mask`, over the **search depth** `rebate_max + tan(max_rotation) × 0.4 × side_length + 10 px`, but not past the scan center. `rebate_max` is the edge search depth parameter (25%) of the proxy size along the scan line; `0.4 × side_length` is the distance from the side center to the outermost scan line (D-46). In the second pass (section 7), search only ±2% of the proxy size along the scan line around the roll median position of this side.
 5. Find all **transitions**: a rebate pixel followed by a run of more than 8 px of non-rebate pixels. Masked pixels end a run. Call the position of the last rebate pixel `r`.
 6. For each transition, search a window of ±6 px around `r` for the pixel with the largest valid inward gradient (see 5.5). If it is below `G_min`, the transition gives no candidate.
-7. Refine each candidate to sub-pixel accuracy with a parabola fit on three gradient values.
+7. Refine each candidate to sub-pixel accuracy: the position where the **linear** luminance crosses the middle of the levels 3 px before and 3 px after the gradient peak. Pixel averaging is linear, so in density a high-contrast edge moves toward its dark side (0.15 px on negatives, 0.25 px on slides in the synthetic tests); a parabola fit on the density gradient keeps this bias (D-47).
 8. Keep **all candidates** of the scan line (at most 4, the outermost ones). The line fit (5.7) selects the right one.
 
 Why several candidates: one scan line can cross more than one transition. Examples: edge print (frame numbers, film name) in the rebate, and dark shadows of an underexposed negative that have almost the film base color. These give transitions that are not the image edge. Edge print covers only a part of the side, and shadow borders are not straight. Only the image edge gives a straight line on almost all scan lines.
@@ -348,9 +348,9 @@ All parameters are in the roll settings file. The UI does not show them by defau
 | Scan lines per side | 200 | — |
 | Scan line range | 10%–90% | of side length |
 | Edge search window | ±6 | px (proxy) |
-| Edge search depth | 25% | of scan line length |
+| Edge search depth | 25% | of proxy size along the scan line, plus rotation shift and 10 px (D-46) |
 | Candidates per scan line | 4 | — |
-| Second-pass search window | ±2% | of scan line length |
+| Second-pass search window | ±2% | of proxy size along the scan line |
 | Holder separation limit (slides) | 0.3 | density |
 | Backlight factor (negatives) | 2.5 | × reference level (D-43) |
 | Backlight factor (slides) | 1.5 | × reference level |
