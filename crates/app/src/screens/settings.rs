@@ -18,6 +18,7 @@ pub struct State {
 pub enum Message {
     Back,
     AutoSaveToggled(bool),
+    CheckFirstToggled(bool),
 }
 
 impl State {
@@ -31,6 +32,10 @@ impl State {
             Message::Back => Action::Back,
             Message::AutoSaveToggled(auto_save) => {
                 self.settings.auto_save = auto_save;
+                Action::SaveSettings(self.settings.clone())
+            }
+            Message::CheckFirstToggled(first) => {
+                self.settings.frames_to_check_first = first;
                 Action::SaveSettings(self.settings.clone())
             }
         }
@@ -48,6 +53,9 @@ impl State {
                 checkbox(self.settings.auto_save)
                     .label("Save the project automatically")
                     .on_toggle(Message::AutoSaveToggled),
+                checkbox(self.settings.frames_to_check_first)
+                    .label("Show the frames to check first in the roll grid")
+                    .on_toggle(Message::CheckFirstToggled),
                 text(path),
                 button("Back").on_press(Message::Back),
             ]

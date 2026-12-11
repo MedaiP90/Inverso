@@ -683,7 +683,11 @@ impl State {
                 roll_grid::Tile::new(index, frame, self.thumbnail(index).cloned(), error)
             })
             .collect();
-        roll_grid::State::new(tiles, self.window_width)
+        roll_grid::State::new(
+            tiles,
+            self.window_width,
+            self.settings.frames_to_check_first,
+        )
     }
 
     /// Opens a dropped project file, or adds a dropped file or folder to the

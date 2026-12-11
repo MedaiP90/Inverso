@@ -1,5 +1,6 @@
-//! Roll grid: thumbnails of all frames of the roll. Frames that need a check
-//! come first. The user selects frames for work on many frames at a time.
+//! Roll grid: thumbnails of all frames of the roll, in roll order or with
+//! the frames to check first (a setting). The user selects frames for work
+//! on many frames at a time.
 
 use std::collections::BTreeSet;
 
@@ -104,6 +105,8 @@ pub struct State {
     modifiers: Modifiers,
     /// Width of a tile for the window width.
     tile_width: f32,
+    /// The frames to check come before the other frames.
+    check_first: bool,
     /// Top offset and height of the visible part of the grid. `None` while
     /// the whole grid fits in the window.
     viewport: Option<(f32, f32)>,
@@ -130,8 +133,9 @@ pub enum Message {
 
 impl State {
     /// Makes the grid of `tiles` for a window of `window_width` pixels.
-    pub fn new(mut tiles: Vec<Tile>, window_width: f32) -> Self {
-        sort_tiles(&mut tiles);
+    /// With `check_first`, the frames to check come first.
+    pub fn new(mut tiles: Vec<Tile>, window_width: f32, check_first: bool) -> Self {
+        sort_tiles(&mut tiles, check_first);
         Self {
             tiles,
             only_to_check: false,
@@ -141,6 +145,7 @@ impl State {
             focus: None,
             modifiers: Modifiers::empty(),
             tile_width: tile_width(window_width),
+            check_first,
             viewport: None,
         }
     }
@@ -161,13 +166,14 @@ impl State {
     }
 
     /// Shows the "Check" badge and the edit mark of the frame at `index`
-    /// again after a change of `frame`. A frame that changes its badge moves to its new place.
+    /// again after a change of `frame`. With the frames to check first, a
+    /// frame that changes its badge moves to its new place.
     pub fn update_check(&mut self, index: usize, frame: &Frame) {
         if let Some(tile) = self.tiles.iter_mut().find(|tile| tile.index == index) {
             tile.check = check_reason(frame);
             tile.edited = !frame.overrides.is_empty();
         }
-        sort_tiles(&mut self.tiles);
+        sort_tiles(&mut self.tiles, self.check_first);
     }
 
     /// Shows a new thumbnail of the frame at `index`.
@@ -608,9 +614,10 @@ fn badge<'a>(
     .into()
 }
 
-/// The frames that need attention come first, then by frame number.
-fn sort_tiles(tiles: &mut [Tile]) {
-    tiles.sort_by_key(|tile| (!tile.needs_attention(), tile.number));
+/// Sorts the tiles by frame number. With `check_first`, the frames that
+/// need attention come before the others.
+fn sort_tiles(tiles: &mut [Tile], check_first: bool) {
+    tiles.sort_by_key(|tile| (check_first && !tile.needs_attention(), tile.number));
 }
 
 /// Why the user must check the crop of `frame` ("Check" badge); `None` if
@@ -673,7 +680,7 @@ mod tests {
 
     #[test]
     fn a_frame_without_its_badge_leaves_the_top_of_the_grid() {
-        let mut state = State::new(vec![tile(0, false), tile(1, true)], 1000.0);
+        let mut state = State::new(vec![tile(0, false), tile(1, true)], 1000.0, true);
         assert_eq!(state.tiles[0].index, 1);
 
         // The frame has no detection now, so it has no badge.
@@ -692,10 +699,10 @@ mod tests {
             + 2.0 * STRIP_PADDING
     }
 
-    /// `count` frames; frames 2 and 4 need a check.
+    /// `count` frames; frames 2 and 4 need a check and come first.
     fn grid_of(count: usize) -> State {
         let tiles = (0..count).map(|index| tile(index, index == 2 || index == 4));
-        State::new(tiles.collect(), width_for(MAX_TILE_WIDTH))
+        State::new(tiles.collect(), width_for(MAX_TILE_WIDTH), true)
     }
 
     /// Six frames: one strip.
@@ -736,7 +743,7 @@ mod tests {
     fn failed_frames_come_first() {
         let mut failed = tile(3, false);
         failed.error = Some("cannot decode".to_owned());
-        let state = State::new(vec![tile(0, false), failed], 1000.0);
+        let state = State::new(vec![tile(0, false), failed], 1000.0, true);
         assert_eq!(state.tiles[0].index, 3);
     }
 
@@ -856,5 +863,13 @@ mod tests {
         let _ = state.update(Message::Resized(width_for(120.0)));
         assert_eq!(state.tile_width, 120.0);
         assert_eq!(tile_height(120.0), 80.0);
+    }
+
+    #[test]
+    fn frames_keep_the_roll_order_by_default() {
+        let tiles = (0..4).map(|index| tile(index, index == 2)).collect();
+        let state = State::new(tiles, width_for(MAX_TILE_WIDTH), false);
+        let order: Vec<usize> = state.tiles.iter().map(|tile| tile.index).collect();
+        assert_eq!(order, [0, 1, 2, 3]);
     }
 }
