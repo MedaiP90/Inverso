@@ -70,7 +70,7 @@ jobs:
       - name: Archive the CLI
         shell: bash
         run: tar -czf "inverso-cli-$VERSION-linux-x86_64.tar.gz" -C target/release inverso-cli
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
@@ -105,7 +105,7 @@ jobs:
       - name: Archive the CLI
         shell: pwsh
         run: Compress-Archive -Path target/release/inverso-cli.exe -DestinationPath "inverso-cli-$env:VERSION-windows-x86_64.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
@@ -168,7 +168,7 @@ jobs:
       - name: Archive the CLI
         shell: bash
         run: tar -czf "inverso-cli-$VERSION-macos-universal.tar.gz" -C universal inverso-cli
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: |
