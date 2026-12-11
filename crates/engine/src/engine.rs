@@ -4,14 +4,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use inverso_core::{C41Params, DensityHistogram, FilmBase, LinearImage, density};
+use inverso_core::{C41Params, DensityHistogram, FilmBase, LinearImage, Matrix3, density};
 use inverso_detect::{DetectParams, FrameFormat, FrameMasks, Polarity, RollDetection};
 use inverso_io::TiffOptions;
 use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 use rayon::prelude::*;
 
 use crate::error::{EngineError, FrameError, FrameFailure};
-use crate::pipeline::{FrameStats, OUTPUT_SPACE, Pipeline, RenderSize, crop_frame, frame_stats};
+use crate::pipeline::{
+    FrameStats, OUTPUT_SPACE, Pipeline, RenderSize, convert, crop_frame, frame_stats,
+};
 
 /// Long side of the frame copies that the analysis keeps for the roll
 /// statistics. Enough for stable percentiles, and small enough to keep all
@@ -43,11 +45,39 @@ impl Default for EngineOptions {
     }
 }
 
-/// Progress of a roll operation: `done` of `total` frames are complete.
+/// Step of a roll operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Decode the scans (analysis).
+    Decode,
+    /// Detect the rotation and the crop of the frames.
+    Detect,
+    /// Collect the density statistics of the roll (analysis).
+    Statistics,
+    /// Render the thumbnails of the frames (analysis).
+    Thumbnails,
+    /// Write the output files.
+    Export,
+}
+
+/// Progress of a roll operation: `done` of `total` frames of `step` are
+/// complete.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Progress {
+    pub step: Step,
     pub done: usize,
     pub total: usize,
+}
+
+/// Result of an analysis that was not stopped by a roll error.
+#[derive(Debug, Default)]
+pub struct Analysis {
+    /// Frames that failed. They do not count in the roll parameters.
+    pub failures: Vec<FrameFailure>,
+    /// Thumbnail of each frame that did not fail, with its index in the
+    /// roll: the final image (encoded output values in 0.0–1.0). Empty if
+    /// the analysis made no thumbnails.
+    pub thumbnails: Vec<(usize, LinearImage)>,
 }
 
 /// Result of an export that was not stopped by a roll error.
@@ -85,22 +115,32 @@ impl Engine {
     /// of each frame. Frames that cannot be used do not count; they are
     /// returned. The settings of `roll` stay as they are.
     ///
+    /// With `thumbnail_long_side`, the analysis also renders a thumbnail of
+    /// each frame from its analysis copy, so the scans are not decoded again.
+    ///
+    /// The analysis checks `cancel` before each frame and between the steps.
+    /// After a cancel, the frame geometry of `roll` can be new, but `c41`
+    /// stays as it was.
+    ///
     /// # Errors
     ///
     /// Returns an error if the roll has no frames, if the flat field
-    /// cannot be used, if all frames fail, or if the statistics fail.
+    /// cannot be used, if all frames fail, if the statistics fail, or if
+    /// `cancel` is set.
     pub fn analyze(
         &self,
         roll: &mut Roll,
+        thumbnail_long_side: Option<usize>,
         progress: impl Fn(Progress) + Sync,
-    ) -> Result<Vec<FrameFailure>, EngineError> {
+        cancel: &AtomicBool,
+    ) -> Result<Analysis, EngineError> {
         if roll.frames.is_empty() {
             return Err(EngineError::NoFrames);
         }
         let flat = crate::pipeline::load_flat_field(roll)?;
         let indices: Vec<usize> = (0..roll.frames.len()).collect();
         let shared: &Roll = roll;
-        let results = self.run_frames(&indices, &progress, &AtomicBool::new(false), |index| {
+        let results = self.run_frames(Step::Decode, &indices, &progress, cancel, |index| {
             frame_stats(
                 shared,
                 flat.as_ref(),
@@ -109,6 +149,7 @@ impl Engine {
             )
             .map(|stats| (index, stats))
         });
+        check_cancel(cancel)?;
         let (stats, failures) = split_failures(results);
         if stats.is_empty() {
             return Err(EngineError::AllFramesFailed(failures));
@@ -117,7 +158,8 @@ impl Engine {
         let detection = self
             .options
             .detect_frames
-            .then(|| detect_proxies(roll, &stats));
+            .then(|| detect_proxies(roll, &stats, &progress));
+        check_cancel(cancel)?;
         for (index, frame) in roll.frames.iter_mut().enumerate() {
             frame.geometry = detection
                 .as_ref()
@@ -126,12 +168,32 @@ impl Engine {
         roll.detect_medians = detection.as_ref().and_then(|detection| detection.medians);
 
         let film_base = roll_film_base(roll, &stats, detection.and_then(|d| d.film_base))?;
+        let total = stats.len();
         let mut histogram = DensityHistogram::default();
-        for (index, frame) in stats {
+        let mut crops = Vec::with_capacity(total);
+        for (done, (index, frame)) in stats.into_iter().enumerate() {
+            check_cancel(cancel)?;
             let cropped = crop_frame(roll, &roll.frames[index], frame.proxy);
             histogram.add(&density(&cropped, &film_base));
+            crops.push((index, cropped, frame.camera_to_xyz));
+            progress(Progress {
+                step: Step::Statistics,
+                done: done + 1,
+                total,
+            });
         }
         let end_points = histogram.end_points(roll.end_point_percentiles)?;
+        let params = C41Params {
+            film_base,
+            end_points,
+        };
+        let thumbnails = match thumbnail_long_side {
+            Some(long_side) => {
+                check_cancel(cancel)?;
+                render_thumbnails(roll, &params, crops, long_side, &progress)
+            }
+            None => Vec::new(),
+        };
         tracing::info!(
             frames = indices.len() - failures.len(),
             failed = failures.len(),
@@ -139,11 +201,11 @@ impl Engine {
             ?end_points,
             "roll analyzed"
         );
-        roll.c41 = Some(C41Params {
-            film_base,
-            end_points,
-        });
-        Ok(failures)
+        roll.c41 = Some(params);
+        Ok(Analysis {
+            failures,
+            thumbnails,
+        })
     }
 
     /// Converts one frame of an analyzed roll to the final image (encoded
@@ -193,7 +255,7 @@ impl Engine {
             path: out_dir.to_owned(),
             source,
         })?;
-        let results = self.run_frames(frames, &progress, cancel, |index| {
+        let results = self.run_frames(Step::Export, frames, &progress, cancel, |index| {
             // The indices were checked above.
             export_frame(&pipeline, &roll.frames[index], out_dir)
         });
@@ -251,7 +313,13 @@ impl Engine {
                 FrameFormat::Mm35,
                 &DetectParams::default(),
                 debug_dir,
-                |done, total| progress(Progress { done, total }),
+                |done, total| {
+                    progress(Progress {
+                        step: Step::Detect,
+                        done,
+                        total,
+                    });
+                },
             )
         }))
     }
@@ -262,6 +330,7 @@ impl Engine {
     /// all threads. A frame does not start after `cancel` is set.
     fn run_frames<T: Send>(
         &self,
+        step: Step,
         indices: &[usize],
         progress: &(impl Fn(Progress) + Sync),
         cancel: &AtomicBool,
@@ -278,7 +347,7 @@ impl Engine {
                 }
                 let result = work(index);
                 let done = done.fetch_add(1, Ordering::Relaxed) + 1;
-                progress(Progress { done, total });
+                progress(Progress { step, done, total });
                 Some((index, result))
             }));
         }
@@ -288,7 +357,11 @@ impl Engine {
 
 /// Runs the roll detection on the analysis copies of the frames. A frame
 /// without a copy (it failed) gets no geometry.
-fn detect_proxies(roll: &Roll, stats: &[(usize, FrameStats)]) -> RollDetection {
+fn detect_proxies(
+    roll: &Roll,
+    stats: &[(usize, FrameStats)],
+    progress: &(impl Fn(Progress) + Sync),
+) -> RollDetection {
     let (polarity, format) = detection_kind(roll);
     inverso_detect::detect_roll(
         roll.frames.len(),
@@ -302,8 +375,50 @@ fn detect_proxies(roll: &Roll, stats: &[(usize, FrameStats)]) -> RollDetection {
         format,
         &roll.detect_params,
         None,
-        |_, _| {},
+        |done, total| {
+            progress(Progress {
+                step: Step::Detect,
+                done,
+                total,
+            });
+        },
     )
+}
+
+/// Renders a thumbnail of each cropped analysis copy, in parallel.
+fn render_thumbnails(
+    roll: &Roll,
+    params: &C41Params,
+    crops: Vec<(usize, LinearImage, Matrix3)>,
+    long_side: usize,
+    progress: &(impl Fn(Progress) + Sync),
+) -> Vec<(usize, LinearImage)> {
+    let curve = roll.curve.lut();
+    let total = crops.len();
+    let done = AtomicUsize::new(0);
+    crops
+        .into_par_iter()
+        .map(|(index, image, camera_to_xyz)| {
+            let size = RenderSize::LongSide(long_side);
+            let thumbnail = convert(params, &curve, image, camera_to_xyz, size);
+            let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+            progress(Progress {
+                step: Step::Thumbnails,
+                done,
+                total,
+            });
+            (index, thumbnail)
+        })
+        .collect()
+}
+
+/// Returns [`EngineError::Cancelled`] if `cancel` is set.
+fn check_cancel(cancel: &AtomicBool) -> Result<(), EngineError> {
+    if cancel.load(Ordering::Relaxed) {
+        Err(EngineError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 /// Runs the roll detection of [`Engine::analyze`] on images that are already

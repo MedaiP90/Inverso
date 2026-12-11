@@ -1,10 +1,11 @@
 //! Top level of the app: the current screen, navigation, the error banner,
 //! and the app settings.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use iced::theme::Mode;
-use iced::widget::{button, column, container, row, text};
+use iced::widget::{button, column, container, image, row, text};
 use iced::{Element, Event, Length, Subscription, Task, Theme, event, system, window};
 
 use crate::screens::{
@@ -37,6 +38,15 @@ pub struct State {
     error: Option<String>,
     /// The open roll; `None` until the user makes or opens one.
     project: Option<Project>,
+    /// The roll settings form of the running analysis, shown again on cancel.
+    before_analysis: Option<roll_settings::State>,
+    /// Version of the roll parameters. Each change of the parameters
+    /// increases it, so old thumbnails are not used.
+    params_version: u64,
+    /// Thumbnails of the open roll, by frame index and parameter version.
+    thumbnails: HashMap<(usize, u64), image::Handle>,
+    /// Frames that failed in the last analysis: index and error text.
+    frame_errors: Vec<(usize, String)>,
     /// Follows the light or dark mode of the system.
     theme: Theme,
 }
@@ -82,6 +92,10 @@ impl State {
             settings_path,
             error: None,
             project: None,
+            before_analysis: None,
+            params_version: 0,
+            thumbnails: HashMap::new(),
+            frame_errors: Vec::new(),
             theme: amber(Mode::None),
         }
     }
@@ -113,6 +127,16 @@ impl State {
 
     pub fn project(&self) -> Option<&Project> {
         self.project.as_ref()
+    }
+
+    /// The thumbnail of a frame for the current roll parameters.
+    pub fn thumbnail(&self, frame: usize) -> Option<&image::Handle> {
+        self.thumbnails.get(&(frame, self.params_version))
+    }
+
+    /// Frames that failed in the last analysis: index and error text.
+    pub fn frame_errors(&self) -> &[(usize, String)] {
+        &self.frame_errors
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -190,19 +214,52 @@ impl State {
             Action::Run(task) => return task,
             Action::Error(error) => self.error = Some(error),
             Action::SaveSettings(settings) => self.save_settings(settings),
-            Action::Analyze(project) => {
-                self.project = Some(*project);
-                self.navigate(Destination::Analysis);
+            Action::Analyze(project) => return self.start_analysis(*project),
+            Action::Analyzed(analyzed) => {
+                self.finish_analysis(*analyzed);
+                self.navigate(Destination::RollGrid);
             }
         }
         Task::none()
     }
 
+    /// Keeps `project` and runs its analysis. The roll settings form is kept
+    /// for a cancel.
+    fn start_analysis(&mut self, project: Project) -> Task<Message> {
+        let (screen, task) = analysis::State::start(project.roll.clone());
+        self.project = Some(project);
+        let previous = std::mem::replace(&mut self.screen, Screen::Analysis(screen));
+        self.before_analysis = match previous {
+            Screen::RollSettings(form) => Some(form),
+            _ => None,
+        };
+        self.before_settings = None;
+        task.map(Message::Analysis)
+    }
+
+    /// Keeps the analyzed roll, its new thumbnails, and its frame errors.
+    fn finish_analysis(&mut self, analyzed: analysis::Analyzed) {
+        self.before_analysis = None;
+        self.params_version += 1;
+        let version = self.params_version;
+        self.thumbnails = analyzed
+            .thumbnails
+            .into_iter()
+            .map(|(frame, thumbnail)| ((frame, version), thumbnail))
+            .collect();
+        self.frame_errors = analyzed.failures;
+        if let Some(project) = &mut self.project {
+            project.roll = analyzed.roll;
+        }
+    }
+
     fn navigate(&mut self, destination: Destination) {
         let next = match destination {
             Destination::Welcome => Screen::Welcome(welcome::State),
-            Destination::RollSettings => Screen::RollSettings(roll_settings::State::default()),
-            Destination::Analysis => Screen::Analysis(analysis::State),
+            Destination::RollSettings => {
+                Screen::RollSettings(self.before_analysis.take().unwrap_or_default())
+            }
+            Destination::Analysis => Screen::Analysis(analysis::State::default()),
             Destination::RollGrid => Screen::RollGrid(roll_grid::State),
             Destination::FrameView => Screen::FrameView(frame_view::State::default()),
             Destination::Settings => Screen::Settings(settings::State::new(
@@ -266,6 +323,7 @@ fn error_banner(error: &str) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use inverso_engine::SourceKind;
+    use inverso_project::{FilmFormat, FilmType, Roll};
 
     use super::*;
     use crate::import::Import;
@@ -299,7 +357,13 @@ mod tests {
                 Destination::Analysis,
             ),
             (
-                Message::Analysis(analysis::Message::ShowRollGrid),
+                Message::Analysis(analysis::Message::Event(analysis::Event::Done(Ok(
+                    Box::new(analysis::Analyzed {
+                        roll: Roll::new(FilmType::C41, FilmFormat::Mm35, Vec::new()),
+                        thumbnails: vec![(0, image::Handle::from_rgba(1, 1, vec![0; 4]))],
+                        failures: vec![(1, "cannot decode".to_owned())],
+                    }),
+                )))),
                 Destination::RollGrid,
             ),
             (
@@ -320,6 +384,30 @@ mod tests {
             assert_eq!(state.destination(), expected);
         }
         assert!(state.project().is_some());
+        assert!(state.thumbnail(0).is_some());
+        assert_eq!(state.frame_errors().len(), 1);
+    }
+
+    #[test]
+    fn cancel_returns_to_the_filled_roll_settings() {
+        let mut state = state();
+        let _ = state.update(Message::Welcome(welcome::Message::NewRoll));
+        let _ = state.update(Message::RollSettings(roll_settings::Message::Imported(
+            Import {
+                scans: vec![(PathBuf::from("/roll/01.tif"), SourceKind::Tiff)],
+                skipped: Vec::new(),
+            },
+        )));
+        let _ = state.update(Message::RollSettings(roll_settings::Message::Analyze));
+        assert_eq!(state.destination(), Destination::Analysis);
+
+        let _ = state.update(Message::Analysis(analysis::Message::Cancel));
+
+        assert_eq!(state.destination(), Destination::RollSettings);
+        let Screen::RollSettings(form) = &state.screen else {
+            unreachable!("the destination is the roll settings");
+        };
+        assert!(form.project().is_some());
     }
 
     #[test]

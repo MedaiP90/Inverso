@@ -1,9 +1,9 @@
 //! The steps from a scan file to the final image of one frame.
 
 use inverso_core::{
-    C41Params, DEFAULT_BASE_PERCENTILE, FlatField, LinearImage, OutputColorSpace, OutputTransform,
-    ToneLut, crop_rotate, density, downscale, frame_sample_in_rect, frame_sample_percentile,
-    normalize, rotate_cw90,
+    C41Params, DEFAULT_BASE_PERCENTILE, FlatField, LinearImage, Matrix3, OutputColorSpace,
+    OutputTransform, ToneLut, crop_rotate, density, downscale, frame_sample_in_rect,
+    frame_sample_percentile, normalize, rotate_cw90,
 };
 use inverso_project::{Frame, Roll};
 
@@ -40,6 +40,8 @@ pub(crate) struct FrameStats {
     /// Downscaled full frame after the flat field, for the detection and
     /// the density histogram.
     pub proxy: LinearImage,
+    /// Color matrix of the scan, for the thumbnails.
+    pub camera_to_xyz: Matrix3,
 }
 
 /// Decodes a frame and keeps only a small corrected copy and its film
@@ -54,6 +56,7 @@ pub(crate) fn frame_stats(
     // The flat field is smooth, so it is applied after the downscale, at a
     // fraction of the cost.
     let mut proxy = downscale(&decoded.camera_image.image, proxy_long_side);
+    let camera_to_xyz = decoded.camera_image.camera_to_xyz;
     drop(decoded);
     if let Some(flat) = flat {
         proxy = flat.apply(&proxy)?;
@@ -62,7 +65,11 @@ pub(crate) fn frame_stats(
         Some(rect) => frame_sample_in_rect(&proxy, rect),
         None => frame_sample_percentile(&proxy, DEFAULT_BASE_PERCENTILE),
     };
-    Ok(FrameStats { base_sample, proxy })
+    Ok(FrameStats {
+        base_sample,
+        proxy,
+        camera_to_xyz,
+    })
 }
 
 /// Cuts the crop of `frame` (manual or detected) from `image`, a full scan
@@ -78,6 +85,22 @@ pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> Line
     } else {
         image
     }
+}
+
+/// Converts a flat-fielded and cropped scan to the final image: encoded
+/// output values in 0.0–1.0.
+pub(crate) fn convert(
+    params: &C41Params,
+    curve: &ToneLut,
+    mut image: LinearImage,
+    camera_to_xyz: Matrix3,
+    size: RenderSize,
+) -> LinearImage {
+    if let RenderSize::LongSide(long_side) = size {
+        image = downscale(&image, long_side);
+    }
+    let normalized = normalize(&density(&image, &params.film_base), &params.end_points);
+    OutputTransform::new(camera_to_xyz, OUTPUT_SPACE).render(&normalized, curve)
 }
 
 /// Everything that the conversion of a frame needs from an analyzed roll.
@@ -117,15 +140,14 @@ impl<'a> Pipeline<'a> {
         if let Some(flat) = &self.flat {
             image = flat.apply(&image)?;
         }
-        image = crop_frame(self.roll, frame, image);
-        if let RenderSize::LongSide(long_side) = size {
-            image = downscale(&image, long_side);
-        }
-        let normalized = normalize(
-            &density(&image, &self.params.film_base),
-            &self.params.end_points,
-        );
-        Ok(OutputTransform::new(camera_to_xyz, OUTPUT_SPACE).render(&normalized, &self.curve))
+        let image = crop_frame(self.roll, frame, image);
+        Ok(convert(
+            &self.params,
+            &self.curve,
+            image,
+            camera_to_xyz,
+            size,
+        ))
     }
 
     /// Input files of the frame, which the export must never replace.

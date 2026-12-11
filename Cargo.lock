@@ -1819,6 +1819,7 @@ dependencies = [
  "iced",
  "inverso-core",
  "inverso-engine",
+ "inverso-io",
  "inverso-project",
  "rfd",
  "serde",

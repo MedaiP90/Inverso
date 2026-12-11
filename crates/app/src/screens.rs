@@ -48,6 +48,8 @@ pub enum Action<M> {
     SaveSettings(Settings),
     /// Keep the new project and show the analysis.
     Analyze(Box<Project>),
+    /// Keep the analyzed roll and show the roll grid.
+    Analyzed(Box<analysis::Analyzed>),
 }
 
 impl<M: Send + 'static> Action<M> {
@@ -61,6 +63,7 @@ impl<M: Send + 'static> Action<M> {
             Self::Error(error) => Action::Error(error),
             Self::SaveSettings(settings) => Action::SaveSettings(settings),
             Self::Analyze(project) => Action::Analyze(project),
+            Self::Analyzed(analyzed) => Action::Analyzed(analyzed),
         }
     }
 }

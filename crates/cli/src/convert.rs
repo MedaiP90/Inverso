@@ -49,7 +49,7 @@ pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow:
         bar.set_message("analyzing");
         // The engine logs the frames that the analysis skips; the export
         // fails on them again and lists them at the end.
-        engine.analyze(&mut roll, show)?;
+        engine.analyze(&mut roll, None, show, cancel)?;
     }
     if let Some(path) = &args.save_project {
         inverso_project::save(&roll, path)?;

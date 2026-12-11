@@ -26,6 +26,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+inverso-io = { path = "../io" }
 wgpu.workspace = true
 
 [lints]
