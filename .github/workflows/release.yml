@@ -204,7 +204,7 @@ jobs:
           else
             echo "Inverso ${{ needs.check.outputs.version }}" > notes.md
           fi
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           prerelease: ${{ needs.check.outputs.prerelease }}
           body_path: notes.md
