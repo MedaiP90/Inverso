@@ -16,7 +16,7 @@ pub use inverso_io::{
     DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,
     probe,
 };
-pub use pipeline::RenderSize;
+pub use pipeline::{RenderSize, Rendered};
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.
 ///

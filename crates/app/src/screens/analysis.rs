@@ -11,7 +11,7 @@ use iced::{Center, Element, Task, task};
 use inverso_engine::{Analysis, Engine, Progress, Step};
 use inverso_project::Roll;
 
-use super::{Action, Destination};
+use super::{Action, Destination, error_text};
 use crate::preview::encoded_to_rgba;
 
 /// Long side of the roll grid thumbnails in pixels.
@@ -167,10 +167,6 @@ fn progress_text(progress: Progress) -> String {
 }
 
 /// The error with all its causes, on one line.
-fn error_text(error: impl std::error::Error + Send + Sync + 'static) -> String {
-    format!("{:#}", anyhow::Error::new(error))
-}
-
 #[cfg(test)]
 mod tests {
     use iced::futures::StreamExt;

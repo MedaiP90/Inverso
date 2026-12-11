@@ -180,10 +180,33 @@ fn render_gives_the_requested_size() {
         .analyze(&mut roll, None, |_| {}, &no_cancel())
         .unwrap();
 
-    let image = engine.render(&roll, 1, RenderSize::LongSide(60)).unwrap();
+    let rendered = engine.render(&roll, 1, RenderSize::LongSide(60)).unwrap();
 
+    let image = &rendered.image;
     assert_eq!(image.width(), 60);
     assert!((39..=41).contains(&image.height()), "{}", image.height());
+    let full = engine.render(&roll, 1, RenderSize::Full).unwrap();
+    assert_eq!(
+        (rendered.full_width, rendered.full_height),
+        (full.image.width(), full.image.height())
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn render_negative_gives_the_uncropped_scan() {
+    let dir = test_dir("negative");
+    let roll = negative_roll(&dir);
+
+    let rendered = Engine::default()
+        .render_negative(&roll, 0, RenderSize::LongSide(300))
+        .unwrap();
+
+    assert_eq!(
+        (rendered.image.width(), rendered.image.height()),
+        (300, 200)
+    );
+    assert_eq!((rendered.full_width, rendered.full_height), SCAN);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -203,7 +226,7 @@ fn a_crop_taller_than_wide_gives_a_landscape_output() {
         .analyze(&mut roll, None, |_| {}, &no_cancel())
         .unwrap();
 
-    let image = engine.render(&roll, 0, RenderSize::Full).unwrap();
+    let image = engine.render(&roll, 0, RenderSize::Full).unwrap().image;
 
     assert_eq!((image.width(), image.height()), (240, 120));
     fs::remove_dir_all(dir).unwrap();
@@ -221,7 +244,7 @@ fn without_detection_the_full_scan_is_used() {
         .analyze(&mut roll, None, |_| {}, &no_cancel())
         .unwrap();
 
-    let image = engine.render(&roll, 0, RenderSize::Full).unwrap();
+    let image = engine.render(&roll, 0, RenderSize::Full).unwrap().image;
 
     assert!(roll.frames.iter().all(|frame| frame.geometry.is_none()));
     assert_eq!((image.width(), image.height()), SCAN);

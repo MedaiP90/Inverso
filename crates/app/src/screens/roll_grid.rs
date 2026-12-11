@@ -133,7 +133,7 @@ impl State {
         match message {
             Message::CloseRoll => return Action::Navigate(Destination::Welcome),
             Message::Clicked(frame) => self.select(frame, self.modifiers),
-            Message::Opened(_) => return Action::Navigate(Destination::FrameView),
+            Message::Opened(frame) => return Action::OpenFrame(frame),
             Message::OnlyToCheckToggled(only) => self.only_to_check = only,
             Message::Resized(width) => self.columns = columns(width),
             Message::Scrolled(top, height) => self.viewport = Some((top, height)),
@@ -524,7 +524,7 @@ mod tests {
         click(&mut state, 1, Modifiers::empty());
         assert!(matches!(
             press(&mut state, Named::Enter, Modifiers::empty()),
-            Action::Navigate(Destination::FrameView)
+            Action::OpenFrame(1)
         ));
     }
 

@@ -1,97 +1,519 @@
-//! Single-frame view. For now it shows one decoded scan file with zoom and pan.
+//! Single-frame view: one frame of the analyzed roll, large, with zoom and
+//! pan. "After" shows the positive. "Before" shows the negative after the
+//! flat field, not cropped, with the crop as a read-only overlay.
 
-use std::path::{Path, PathBuf};
+use std::thread;
 
-use iced::widget::{button, center, column, image, row, text};
-use iced::{Element, Length, Task};
+use iced::futures::channel::oneshot;
+use iced::keyboard::{self, Key, key::Named};
+use iced::widget::{button, center, column, container, image, row, stack, text, toggler};
+use iced::{Element, Length, Point, Rectangle, Size, Task};
+use inverso_engine::{Engine, RenderSize};
+use inverso_project::Roll;
 
-use super::{Action, Destination};
-use crate::preview::to_rgba_preview;
+use super::{Action, Destination, error_text};
+use crate::preview::{encoded_to_rgba, to_rgba_preview};
+use crate::widgets::{Crop, CropOverlay, ImageView, Viewport};
 
-/// What the screen shows.
-#[derive(Debug, Default)]
-enum Content {
-    #[default]
-    Empty,
-    Loading,
-    Loaded(image::Handle),
+/// Long side of the preview render in pixels: sharp on a large screen and
+/// fast enough to render while the user waits.
+const PREVIEW_LONG_SIDE: usize = 1600;
+/// Width of the side panel in logical pixels.
+const PANEL_WIDTH: f32 = 220.0;
+
+/// The processing stage that the view shows.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// The negative after the flat field, full scan.
+    Before,
+    /// The converted and cropped positive.
+    After,
 }
 
-#[derive(Debug, Default)]
+/// An image that the view asks the engine for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    frame: usize,
+    stage: Stage,
+    full_resolution: bool,
+}
+
+/// A rendered image, ready for display.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    request: Request,
+    handle: image::Handle,
+    /// Size of the image at full resolution, in scan pixels.
+    size: Size,
+}
+
+#[derive(Debug)]
 pub struct State {
-    /// The file of the last load request. Results for other files are stale.
-    file: Option<PathBuf>,
-    content: Content,
+    roll: Roll,
+    /// The last image that the user asked for.
+    wanted: Request,
+    /// A request that waits for the running render.
+    queued: Option<Request>,
+    /// At most one render runs, so fast frame changes do not decode many
+    /// scans at the same time.
+    running: Option<Request>,
+    /// The image on screen. It stays until the next one is ready.
+    shown: Option<Shown>,
+    viewport: Viewport,
+    overlay: CropOverlay,
+    grid: bool,
 }
 
 #[derive(Debug, Clone)]
 pub enum Message {
     BackToGrid,
-    Loaded(PathBuf, Result<image::Handle, String>),
+    Previous,
+    Next,
+    BeforeToggled(bool),
+    GridToggled(bool),
+    Fit,
+    ActualPixels,
+    ViewportChanged(Viewport),
+    Rendered(Request, Result<Shown, String>),
+    Keyboard(keyboard::Event),
 }
 
 impl State {
-    /// Makes the screen and starts to decode `file` on a background thread,
-    /// so the UI stays responsive.
-    pub fn open(file: PathBuf) -> (Self, Task<Message>) {
-        let mut state = Self::default();
-        let task = state.load(file);
+    /// Makes the screen for the frame at `frame` of the analyzed `roll` and
+    /// starts the render of its preview.
+    pub fn open(roll: Roll, frame: usize) -> (Self, Task<Message>) {
+        let mut overlay = CropOverlay::default();
+        overlay.set_read_only(true);
+        let wanted = Request {
+            frame,
+            stage: Stage::After,
+            full_resolution: false,
+        };
+        let mut state = Self {
+            roll,
+            wanted,
+            queued: None,
+            running: None,
+            shown: None,
+            viewport: Viewport::fit(),
+            overlay,
+            grid: false,
+        };
+        let task = state.ask(wanted);
         (state, task)
     }
 
     pub fn update(&mut self, message: Message) -> Action<Message> {
-        match message {
-            Message::BackToGrid => Action::Navigate(Destination::RollGrid),
-            Message::Loaded(file, _) if self.file.as_ref() != Some(&file) => Action::None,
-            Message::Loaded(_, Ok(handle)) => {
-                self.content = Content::Loaded(handle);
-                Action::None
+        let task = match message {
+            Message::BackToGrid => return Action::Navigate(Destination::RollGrid),
+            Message::Previous => self.go_to_frame(self.wanted.frame.checked_sub(1)),
+            Message::Next => self.go_to_frame(Some(self.wanted.frame + 1)),
+            Message::BeforeToggled(before) => {
+                let stage = if before { Stage::Before } else { Stage::After };
+                self.ask(Request {
+                    stage,
+                    full_resolution: false,
+                    ..self.wanted
+                })
             }
-            Message::Loaded(_, Err(error)) => {
-                self.content = Content::Empty;
-                Action::Error(error)
+            Message::GridToggled(grid) => {
+                self.grid = grid;
+                self.overlay.set_grid(grid);
+                Task::none()
             }
-        }
+            Message::Fit => self.set_viewport(Viewport::fit()),
+            Message::ActualPixels => self.set_viewport(self.viewport.actual_pixels()),
+            Message::ViewportChanged(viewport) => self.set_viewport(viewport),
+            Message::Rendered(request, result) => return self.finish(request, result),
+            Message::Keyboard(event) => return self.key(event),
+        };
+        Action::Run(task)
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let content: Element<'_, Message> = match &self.content {
-            Content::Empty => center(text("No frame.")).into(),
-            Content::Loading => center(text("Loading…")).into(),
-            Content::Loaded(handle) => image::viewer(handle.clone())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
-        };
-        let toolbar = row![button("Back to roll grid").on_press(Message::BackToGrid)];
-        column![toolbar, content].spacing(8).padding(8).into()
+        row![self.image_area(), self.panel()]
+            .spacing(8)
+            .padding(8)
+            .into()
+    }
+
+    /// Index of the frame that the view shows or loads.
+    pub fn frame(&self) -> usize {
+        self.wanted.frame
     }
 }
 
 impl State {
-    /// Starts to decode `file` on a background thread, so the UI stays responsive.
-    fn load(&mut self, file: PathBuf) -> Task<Message> {
-        tracing::info!(file = %file.display(), "loading frame");
-        self.file = Some(file.clone());
-        self.content = Content::Loading;
-        let task_file = file.clone();
-        Task::perform(async move { decode_preview(&task_file) }, move |result| {
-            Message::Loaded(file, result)
+    fn image_area(&self) -> Element<'_, Message> {
+        let content: Element<'_, Message> = match &self.shown {
+            None if self.running.is_some() => center(text("Rendering…")).into(),
+            None => center(text("No image.")).into(),
+            Some(shown) => {
+                let image = ImageView::new(&shown.handle, shown.size, self.viewport)
+                    .view()
+                    .map(Message::ViewportChanged);
+                if self.shows_crop(shown) {
+                    // The overlay is read-only, so it never publishes a crop.
+                    let overlay = self
+                        .overlay
+                        .view()
+                        .map(|_: Crop| unreachable!("a read-only crop overlay publishes nothing"));
+                    stack![image, overlay].into()
+                } else {
+                    image
+                }
+            }
+        };
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true)
+            .into()
+    }
+
+    fn panel(&self) -> Element<'_, Message> {
+        let count = self.roll.frames.len();
+        let index = self.wanted.frame;
+        let title = match self.roll.frames.get(index) {
+            Some(frame) => format!("Frame {} ({} of {count})", frame.number, index + 1),
+            None => "No frame".to_owned(),
+        };
+        let before = self.wanted.stage == Stage::Before;
+        let zoom = match self.viewport.chosen_scale() {
+            Some(scale) => format!("Zoom {:.0}%", scale * 100.0),
+            None => "Zoom: fit".to_owned(),
+        };
+        let status = if self.running.is_some() {
+            "Rendering…"
+        } else {
+            ""
+        };
+        column![
+            button("Back to roll grid").on_press(Message::BackToGrid),
+            text(title),
+            row![
+                button("Previous").on_press_maybe((index > 0).then_some(Message::Previous)),
+                button("Next").on_press_maybe((index + 1 < count).then_some(Message::Next)),
+            ]
+            .spacing(8),
+            toggler(before)
+                .label("Before (negative)")
+                .on_toggle(Message::BeforeToggled),
+            toggler(self.grid)
+                .label("Grid")
+                .on_toggle_maybe(before.then_some(Message::GridToggled)),
+            row![
+                button("Fit").on_press(Message::Fit),
+                button("100%").on_press(Message::ActualPixels),
+            ]
+            .spacing(8),
+            text(zoom),
+            text(status),
+        ]
+        .spacing(12)
+        .width(PANEL_WIDTH)
+        .into()
+    }
+
+    /// The crop shows only on the uncropped negative of a frame with a crop.
+    fn shows_crop(&self, shown: &Shown) -> bool {
+        shown.request.stage == Stage::Before && self.frame_crop(shown.request.frame).is_some()
+    }
+
+    fn frame_crop(&self, frame: usize) -> Option<Crop> {
+        let (rect, angle_degrees) = self.roll.frame_crop(self.roll.frames.get(frame)?)?;
+        Some(Crop {
+            rect: Rectangle::new(
+                Point::new(rect.x, rect.y),
+                Size::new(rect.width, rect.height),
+            ),
+            angle_degrees,
         })
+    }
+
+    /// Shows the preview of another frame in the same stage. `None` or an
+    /// index past the last frame changes nothing.
+    fn go_to_frame(&mut self, frame: Option<usize>) -> Task<Message> {
+        match frame.filter(|&frame| frame < self.roll.frames.len()) {
+            Some(frame) => self.ask(Request {
+                frame,
+                full_resolution: false,
+                ..self.wanted
+            }),
+            None => Task::none(),
+        }
+    }
+
+    /// Keeps the new zoom and pan. From 100% the view asks for the full
+    /// resolution, because the preview has fewer pixels than the screen.
+    fn set_viewport(&mut self, viewport: Viewport) -> Task<Message> {
+        self.viewport = viewport;
+        if let Some(shown) = &self.shown {
+            self.overlay.set_viewport(viewport, shown.size);
+        }
+        // shortcut: renders the full frame, not only the visible part; render tiles if the full render is too slow.
+        let actual_size = viewport.chosen_scale().is_some_and(|scale| scale >= 1.0);
+        if actual_size && !self.wanted.full_resolution {
+            return self.ask(Request {
+                full_resolution: true,
+                ..self.wanted
+            });
+        }
+        Task::none()
+    }
+
+    /// Asks for an image. It starts now if no render runs, else after the
+    /// running render; an older waiting request is dropped.
+    fn ask(&mut self, request: Request) -> Task<Message> {
+        self.wanted = request;
+        self.queued = (self.running != Some(request)).then_some(request);
+        self.start_queued()
+    }
+
+    fn start_queued(&mut self) -> Task<Message> {
+        if self.running.is_some() {
+            return Task::none();
+        }
+        let Some(request) = self.queued.take() else {
+            return Task::none();
+        };
+        self.running = Some(request);
+        render(self.roll.clone(), request)
+    }
+
+    /// Shows a finished render, unless the user asked for another image
+    /// while it ran. Then starts the waiting request.
+    fn finish(&mut self, request: Request, result: Result<Shown, String>) -> Action<Message> {
+        if self.running == Some(request) {
+            self.running = None;
+        }
+        let stale = request != self.wanted;
+        let task = self.start_queued();
+        match result {
+            _ if stale => Action::Run(task),
+            Ok(shown) => {
+                self.show(shown);
+                Action::Run(task)
+            }
+            Err(error) => Action::Error(error),
+        }
+    }
+
+    /// Puts `shown` on screen. A new frame or stage starts at the fit zoom;
+    /// a full-resolution render of the same image keeps the zoom and pan.
+    fn show(&mut self, shown: Shown) {
+        let same_image = self.shown.as_ref().is_some_and(|old| {
+            old.request.frame == shown.request.frame && old.request.stage == shown.request.stage
+        });
+        if !same_image {
+            self.viewport = Viewport::fit();
+        }
+        if let Some(crop) = self.frame_crop(shown.request.frame) {
+            self.overlay.set_crop(crop);
+        }
+        self.overlay.set_viewport(self.viewport, shown.size);
+        self.shown = Some(shown);
+    }
+
+    fn key(&mut self, event: keyboard::Event) -> Action<Message> {
+        let keyboard::Event::KeyPressed {
+            key: Key::Named(named),
+            ..
+        } = event
+        else {
+            return Action::None;
+        };
+        match named {
+            Named::ArrowLeft => self.update(Message::Previous),
+            Named::ArrowRight => self.update(Message::Next),
+            Named::Escape => self.update(Message::BackToGrid),
+            _ => Action::None,
+        }
     }
 }
 
-// shortcut: shows the decoded scan, not the converted positive; use the engine render when the app has an analyzed roll.
-fn decode_preview(file: &Path) -> Result<image::Handle, String> {
-    let frame = inverso_engine::load_frame(file).map_err(|error| {
-        let message = format!("{:#}", anyhow::Error::new(error));
-        tracing::error!("{message}");
-        message
-    })?;
-    let preview = to_rgba_preview(&frame.camera_image.image);
-    Ok(image::Handle::from_rgba(
-        preview.width,
-        preview.height,
-        preview.pixels,
-    ))
+/// Renders the image of `request` on its own thread, because the CPU work
+/// must not block the async executor of the window.
+fn render(roll: Roll, request: Request) -> Task<Message> {
+    Task::perform(
+        async move {
+            let (sender, receiver) = oneshot::channel();
+            thread::spawn(move || _ = sender.send(render_image(&roll, request)));
+            receiver
+                .await
+                .unwrap_or_else(|_| Err("the render stopped unexpectedly".to_owned()))
+        },
+        move |result| Message::Rendered(request, result),
+    )
+}
+
+fn render_image(roll: &Roll, request: Request) -> Result<Shown, String> {
+    let size = if request.full_resolution {
+        RenderSize::Full
+    } else {
+        RenderSize::LongSide(PREVIEW_LONG_SIDE)
+    };
+    tracing::info!(?request, "rendering frame");
+    let engine = Engine::default();
+    let (rendered, rgba) = match request.stage {
+        Stage::Before => {
+            let rendered = engine
+                .render_negative(roll, request.frame, size)
+                .map_err(error_text)?;
+            let rgba = to_rgba_preview(&rendered.image);
+            (rendered, rgba)
+        }
+        Stage::After => {
+            let rendered = engine
+                .render(roll, request.frame, size)
+                .map_err(error_text)?;
+            let rgba = encoded_to_rgba(&rendered.image);
+            (rendered, rgba)
+        }
+    };
+    Ok(Shown {
+        request,
+        handle: image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels),
+        size: Size::new(rendered.full_width as f32, rendered.full_height as f32),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use inverso_core::NormRect;
+    use inverso_project::{FilmFormat, FilmType, Frame};
+
+    use super::*;
+
+    fn roll(frames: u32) -> Roll {
+        let frames = (1..=frames)
+            .map(|number| Frame::new(number, format!("/roll/{number:02}.tif")))
+            .collect();
+        let mut roll = Roll::new(FilmType::C41, FilmFormat::Mm35, frames);
+        roll.crop = Some(NormRect {
+            x: 0.1,
+            y: 0.1,
+            width: 0.8,
+            height: 0.8,
+        });
+        roll
+    }
+
+    fn request(frame: usize, stage: Stage, full_resolution: bool) -> Request {
+        Request {
+            frame,
+            stage,
+            full_resolution,
+        }
+    }
+
+    fn rendered(request: Request) -> Message {
+        let shown = Shown {
+            request,
+            handle: image::Handle::from_rgba(1, 1, vec![0; 4]),
+            size: Size::new(3000.0, 2000.0),
+        };
+        Message::Rendered(request, Ok(shown))
+    }
+
+    #[test]
+    fn previous_and_next_stay_in_the_roll() {
+        let (mut state, _) = State::open(roll(2), 0);
+        let _ = state.update(Message::Previous);
+        assert_eq!(state.frame(), 0);
+        let _ = state.update(Message::Next);
+        let _ = state.update(Message::Next);
+        assert_eq!(state.frame(), 1);
+        assert_eq!(state.wanted, request(1, Stage::After, false));
+    }
+
+    #[test]
+    fn only_one_render_runs_and_stale_results_are_dropped() {
+        let (mut state, _) = State::open(roll(3), 0);
+        let first = request(0, Stage::After, false);
+        assert_eq!(state.running, Some(first));
+        let _ = state.update(Message::Next);
+        let _ = state.update(Message::Next);
+        assert_eq!(state.running, Some(first));
+        assert_eq!(state.queued, Some(request(2, Stage::After, false)));
+
+        let action = state.update(Message::Rendered(first, Err("failed".to_owned())));
+
+        assert!(
+            matches!(action, Action::Run(_)),
+            "a stale error is not shown"
+        );
+        assert!(state.shown.is_none());
+        assert_eq!(state.running, Some(request(2, Stage::After, false)));
+        assert_eq!(state.queued, None);
+    }
+
+    #[test]
+    fn render_error_of_the_wanted_image_is_shown() {
+        let (mut state, _) = State::open(roll(1), 0);
+        let action = state.update(Message::Rendered(
+            request(0, Stage::After, false),
+            Err("cannot decode".to_owned()),
+        ));
+        assert!(matches!(action, Action::Error(error) if error == "cannot decode"));
+        assert_eq!(state.running, None);
+    }
+
+    #[test]
+    fn zoom_to_actual_pixels_asks_for_full_resolution() {
+        let (mut state, _) = State::open(roll(1), 0);
+        let _ = state.update(rendered(request(0, Stage::After, false)));
+        assert_eq!(state.running, None);
+
+        let _ = state.update(Message::ActualPixels);
+
+        let full = request(0, Stage::After, true);
+        assert_eq!(state.running, Some(full));
+        let _ = state.update(rendered(full));
+        assert_eq!(state.viewport.chosen_scale(), Some(1.0), "the zoom stays");
+    }
+
+    #[test]
+    fn a_new_frame_or_stage_starts_at_fit() {
+        let (mut state, _) = State::open(roll(2), 0);
+        let _ = state.update(rendered(request(0, Stage::After, false)));
+        let _ = state.update(Message::ActualPixels);
+        let _ = state.update(Message::BeforeToggled(true));
+        let _ = state.update(rendered(request(0, Stage::After, true)));
+        let before = request(0, Stage::Before, false);
+        assert_eq!(state.running, Some(before));
+
+        let _ = state.update(rendered(before));
+
+        assert_eq!(state.viewport, Viewport::fit());
+        let shown = state.shown.as_ref().unwrap();
+        assert_eq!(shown.request, before);
+        assert!(state.shows_crop(shown), "the negative shows the crop");
+    }
+
+    #[test]
+    fn arrow_keys_change_the_frame() {
+        let (mut state, _) = State::open(roll(2), 0);
+        let key = |named| {
+            Message::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Named(named),
+                modified_key: Key::Named(named),
+                physical_key: keyboard::key::Physical::Unidentified(
+                    keyboard::key::NativeCode::Unidentified,
+                ),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::empty(),
+                text: None,
+                repeat: false,
+            })
+        };
+        let _ = state.update(key(Named::ArrowRight));
+        assert_eq!(state.frame(), 1);
+        let _ = state.update(key(Named::ArrowLeft));
+        assert_eq!(state.frame(), 0);
+        assert!(matches!(
+            state.update(key(Named::Escape)),
+            Action::Navigate(Destination::RollGrid)
+        ));
+    }
 }

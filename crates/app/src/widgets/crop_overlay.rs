@@ -1,7 +1,8 @@
 //! Crop overlay: a rotated rectangle with 4 corner handles, 4 draggable
 //! edges, 1 move handle at the center, and 1 rotation handle near the center.
 //!
-//! The canvas area is the image area. The crop rectangle is normalized
+//! The image area is the whole canvas, or the image rectangle of a
+//! [`Viewport`] when the image is zoomed. The crop rectangle is normalized
 //! (0.0–1.0) and not rotated. The angle is in degrees, positive is clockwise
 //! (y points down), around the center of the rectangle.
 
@@ -10,6 +11,8 @@ use iced::widget::canvas::{
     self, Action, Cache, Event, Fill, Frame, Geometry, Path, Stroke, Style, fill,
 };
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
+
+use super::image_view::Viewport;
 
 /// Distance in pixels in which a press catches a handle.
 const HANDLE_RADIUS: f32 = 8.0;
@@ -52,6 +55,12 @@ enum Handle {
 #[derive(Debug, Default)]
 pub struct CropOverlay {
     crop: Crop,
+    /// Zoom and pan, and the full image size; `None` if the image fills the canvas.
+    placement: Option<(Viewport, Size)>,
+    /// Shows the crop without handles and ignores the mouse.
+    read_only: bool,
+    /// Shows rule-of-thirds lines in the crop.
+    grid: bool,
     cache: Cache,
 }
 
@@ -65,6 +74,31 @@ impl CropOverlay {
         self.cache.clear();
     }
 
+    /// Places the overlay on an image of `image_size` pixels that is shown
+    /// with `viewport`.
+    pub fn set_viewport(&mut self, viewport: Viewport, image_size: Size) {
+        self.placement = Some((viewport, image_size));
+        self.cache.clear();
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+        self.cache.clear();
+    }
+
+    pub fn set_grid(&mut self, grid: bool) {
+        self.grid = grid;
+        self.cache.clear();
+    }
+
+    /// The image area in a canvas of size `bounds`.
+    fn area(&self, bounds: Size) -> Rectangle {
+        match self.placement {
+            Some((viewport, image)) => viewport.image_rect(bounds, image),
+            None => Rectangle::with_size(bounds),
+        }
+    }
+
     pub fn view(&self) -> Element<'_, Crop> {
         canvas::Canvas::new(self)
             .width(Length::Fill)
@@ -72,8 +106,8 @@ impl CropOverlay {
             .into()
     }
 
-    fn draw_content(&self, frame: &mut Frame, theme: &Theme) {
-        let size = frame.size();
+    /// Draws the overlay on an image area of `size` at the frame origin.
+    fn draw_content(&self, frame: &mut Frame, size: Size, theme: &Theme) {
         let corners = corners(self.crop, size);
         let outline = Path::new(|builder| {
             builder.move_to(corners[0]);
@@ -105,6 +139,15 @@ impl CropOverlay {
             &outline,
             Stroke::default().with_width(1.5).with_color(Color::WHITE),
         );
+        if self.grid {
+            frame.stroke(
+                &grid_lines(corners),
+                Stroke::default().with_color(Color::WHITE.scale_alpha(0.6)),
+            );
+        }
+        if self.read_only {
+            return;
+        }
 
         let center = center(self.crop, size);
         let rotation = rotation_handle(self.crop, size);
@@ -164,10 +207,15 @@ impl canvas::Program<Crop> for CropOverlay {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<Crop>> {
-        let size = bounds.size();
+        if self.read_only {
+            return None;
+        }
+        let area = self.area(bounds.size());
+        let size = area.size();
+        let offset = area.position() - Point::ORIGIN;
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let pixel = cursor.position_in(bounds)?;
+                let pixel = cursor.position_in(bounds)? - offset;
                 let corners = corners(self.crop, size);
                 state.drag = Some(match hit_handle(self.crop, pixel, size)? {
                     Handle::Corner(index) => Drag::Corner {
@@ -190,7 +238,7 @@ impl canvas::Program<Crop> for CropOverlay {
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let drag = state.drag?;
-                let pixel = cursor.position_from(bounds.position())?;
+                let pixel = cursor.position_from(bounds.position())? - offset;
                 let crop = match drag {
                     Drag::Corner { fixed } => Crop {
                         rect: resize_from_corner(fixed, pixel, self.crop.angle_degrees, size),
@@ -237,8 +285,10 @@ impl canvas::Program<Crop> for CropOverlay {
         bounds: Rectangle,
         _cursor: Cursor,
     ) -> Vec<Geometry> {
+        let area = self.area(bounds.size());
         let content = self.cache.draw(renderer, bounds.size(), |frame| {
-            self.draw_content(frame, theme)
+            frame.translate(area.position() - Point::ORIGIN);
+            self.draw_content(frame, area.size(), theme);
         });
         vec![content]
     }
@@ -249,12 +299,17 @@ impl canvas::Program<Crop> for CropOverlay {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> mouse::Interaction {
+        if self.read_only {
+            return mouse::Interaction::default();
+        }
         if state.drag.is_some() {
             return mouse::Interaction::Grabbing;
         }
-        let over_handle = cursor
-            .position_in(bounds)
-            .is_some_and(|pixel| hit_handle(self.crop, pixel, bounds.size()).is_some());
+        let area = self.area(bounds.size());
+        let over_handle = cursor.position_in(bounds).is_some_and(|pixel| {
+            let pixel = pixel - (area.position() - Point::ORIGIN);
+            hit_handle(self.crop, pixel, area.size()).is_some()
+        });
         if over_handle {
             mouse::Interaction::Grab
         } else {
@@ -296,6 +351,20 @@ fn corners(crop: Crop, size: Size) -> [Point; 4] {
         Vector::new(-half_width, half_height),
     ]
     .map(|offset| center + rotate(offset, crop.angle_degrees))
+}
+
+/// Rule-of-thirds lines between the opposite edges of the rotated crop.
+fn grid_lines(corners: [Point; 4]) -> Path {
+    let along = |from: Point, to: Point, t: f32| from + (to - from) * t;
+    let [top_left, top_right, bottom_right, bottom_left] = corners;
+    Path::new(|builder| {
+        for t in [1.0 / 3.0, 2.0 / 3.0] {
+            builder.move_to(along(top_left, top_right, t));
+            builder.line_to(along(bottom_left, bottom_right, t));
+            builder.move_to(along(top_left, bottom_left, t));
+            builder.line_to(along(top_right, bottom_right, t));
+        }
+    })
 }
 
 /// Returns the rotation handle position in pixels: above the center, toward

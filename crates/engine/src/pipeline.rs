@@ -18,6 +18,31 @@ pub enum RenderSize {
     LongSide(usize),
 }
 
+/// A rendered image and the size of the same view at full resolution, so a
+/// viewer can show a downscaled image at its true scale.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rendered {
+    pub image: LinearImage,
+    pub full_width: usize,
+    pub full_height: usize,
+}
+
+impl Rendered {
+    /// Downscales `full` to `size` and keeps the size of `full`.
+    pub(crate) fn new(full: LinearImage, size: RenderSize) -> Self {
+        let (full_width, full_height) = (full.width(), full.height());
+        let image = match size {
+            RenderSize::Full => full,
+            RenderSize::LongSide(long_side) => downscale(&full, long_side),
+        };
+        Self {
+            image,
+            full_width,
+            full_height,
+        }
+    }
+}
+
 /// Output color space until the export settings exist.
 pub(crate) const OUTPUT_SPACE: OutputColorSpace = OutputColorSpace::Srgb;
 
@@ -30,6 +55,14 @@ pub(crate) fn load_flat_field(roll: &Roll) -> Result<Option<FlatField>, EngineEr
     FlatField::from_image(&photo.camera_image.image)
         .map(Some)
         .map_err(EngineError::FlatField)
+}
+
+/// Returns the frame of `roll` at `index`, or an error if there is none.
+pub(crate) fn frame_at(roll: &Roll, index: usize) -> Result<&Frame, EngineError> {
+    roll.frames.get(index).ok_or(EngineError::FrameIndex {
+        index,
+        count: roll.frames.len(),
+    })
 }
 
 /// Statistics of one frame for the roll analysis.
@@ -87,19 +120,15 @@ pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> Line
     }
 }
 
-/// Converts a flat-fielded and cropped scan to the final image: encoded
-/// output values in 0.0–1.0.
+/// Converts a flat-fielded, cropped, and resized scan to the final image:
+/// encoded output values in 0.0–1.0.
 pub(crate) fn convert(
     params: &C41Params,
     curve: &ToneLut,
-    mut image: LinearImage,
+    image: &LinearImage,
     camera_to_xyz: Matrix3,
-    size: RenderSize,
 ) -> LinearImage {
-    if let RenderSize::LongSide(long_side) = size {
-        image = downscale(&image, long_side);
-    }
-    let normalized = normalize(&density(&image, &params.film_base), &params.end_points);
+    let normalized = normalize(&density(image, &params.film_base), &params.end_points);
     OutputTransform::new(camera_to_xyz, OUTPUT_SPACE).render(&normalized, curve)
 }
 
@@ -125,29 +154,21 @@ impl<'a> Pipeline<'a> {
 
     /// Returns the frame at `index`, or an error if there is none.
     pub fn frame(&self, index: usize) -> Result<&'a Frame, EngineError> {
-        self.roll.frames.get(index).ok_or(EngineError::FrameIndex {
-            index,
-            count: self.roll.frames.len(),
-        })
+        frame_at(self.roll, index)
     }
 
     /// Converts one frame to the final image: encoded output values in
     /// 0.0–1.0, ready for the export.
-    pub fn develop(&self, frame: &Frame, size: RenderSize) -> Result<LinearImage, FrameError> {
+    pub fn develop(&self, frame: &Frame, size: RenderSize) -> Result<Rendered, FrameError> {
         let decoded = inverso_io::decode(&frame.source)?;
         let camera_to_xyz = decoded.camera_image.camera_to_xyz;
         let mut image = decoded.camera_image.image;
         if let Some(flat) = &self.flat {
             image = flat.apply(&image)?;
         }
-        let image = crop_frame(self.roll, frame, image);
-        Ok(convert(
-            &self.params,
-            &self.curve,
-            image,
-            camera_to_xyz,
-            size,
-        ))
+        let mut rendered = Rendered::new(crop_frame(self.roll, frame, image), size);
+        rendered.image = convert(&self.params, &self.curve, &rendered.image, camera_to_xyz);
+        Ok(rendered)
     }
 
     /// Input files of the frame, which the export must never replace.

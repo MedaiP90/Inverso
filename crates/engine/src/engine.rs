@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use inverso_core::{C41Params, DensityHistogram, FilmBase, LinearImage, Matrix3, density};
+use inverso_core::{
+    C41Params, DensityHistogram, FilmBase, LinearImage, Matrix3, density, downscale,
+};
 use inverso_detect::{DetectParams, FrameFormat, FrameMasks, Polarity, RollDetection};
 use inverso_io::TiffOptions;
 use inverso_project::{FilmFormat, FilmType, Frame, Roll};
@@ -12,7 +14,8 @@ use rayon::prelude::*;
 
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::pipeline::{
-    FrameStats, OUTPUT_SPACE, Pipeline, RenderSize, convert, crop_frame, frame_stats,
+    FrameStats, OUTPUT_SPACE, Pipeline, RenderSize, Rendered, convert, crop_frame, frame_at,
+    frame_stats, load_flat_field,
 };
 
 /// Long side of the frame copies that the analysis keeps for the roll
@@ -137,7 +140,7 @@ impl Engine {
         if roll.frames.is_empty() {
             return Err(EngineError::NoFrames);
         }
-        let flat = crate::pipeline::load_flat_field(roll)?;
+        let flat = load_flat_field(roll)?;
         let indices: Vec<usize> = (0..roll.frames.len()).collect();
         let shared: &Roll = roll;
         let results = self.run_frames(Step::Decode, &indices, &progress, cancel, |index| {
@@ -220,10 +223,35 @@ impl Engine {
         roll: &Roll,
         frame_index: usize,
         size: RenderSize,
-    ) -> Result<LinearImage, EngineError> {
+    ) -> Result<Rendered, EngineError> {
         // shortcut: the flat field is decoded again for each call; cache it when the app renders many frames.
         let pipeline = Pipeline::new(roll)?;
         Ok(pipeline.develop(pipeline.frame(frame_index)?, size)?)
+    }
+
+    /// Gives the negative of one frame as the analysis sees it: the full
+    /// scan after the flat field, not cropped and not converted (linear
+    /// camera RGB). The roll does not have to be analyzed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index is out of range, or if the frame or the
+    /// flat field cannot be used.
+    pub fn render_negative(
+        &self,
+        roll: &Roll,
+        frame_index: usize,
+        size: RenderSize,
+    ) -> Result<Rendered, EngineError> {
+        let frame = frame_at(roll, frame_index)?;
+        let flat = load_flat_field(roll)?;
+        let decoded = inverso_io::decode(&frame.source).map_err(FrameError::from)?;
+        // The flat field is smooth, so it is applied after the downscale.
+        let mut rendered = Rendered::new(decoded.camera_image.image, size);
+        if let Some(flat) = flat {
+            rendered.image = flat.apply(&rendered.image).map_err(FrameError::from)?;
+        }
+        Ok(rendered)
     }
 
     /// Exports the frames at `frames` (indices in the roll) at full
@@ -399,8 +427,8 @@ fn render_thumbnails(
     crops
         .into_par_iter()
         .map(|(index, image, camera_to_xyz)| {
-            let size = RenderSize::LongSide(long_side);
-            let thumbnail = convert(params, &curve, image, camera_to_xyz, size);
+            let small = downscale(&image, long_side);
+            let thumbnail = convert(params, &curve, &small, camera_to_xyz);
             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
             progress(Progress {
                 step: Step::Thumbnails,
@@ -511,7 +539,7 @@ fn log_base_difference(area: &FilmBase, rebate: &FilmBase) {
 
 /// Writes one frame and returns the path of the file.
 fn export_frame(pipeline: &Pipeline, frame: &Frame, out_dir: &Path) -> Result<PathBuf, FrameError> {
-    let image = pipeline.develop(frame, RenderSize::Full)?;
+    let image = pipeline.develop(frame, RenderSize::Full)?.image;
     let stem = frame.source.file_stem().unwrap_or(frame.source.as_os_str());
     let path = out_dir.join(stem).with_extension("tif");
     inverso_io::export_tiff16(

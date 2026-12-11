@@ -50,6 +50,8 @@ pub enum Action<M> {
     Analyze(Box<Project>),
     /// Keep the analyzed roll and show the roll grid.
     Analyzed(Box<analysis::Analyzed>),
+    /// Show the frame view of the frame at this index of the open roll.
+    OpenFrame(usize),
 }
 
 impl<M: Send + 'static> Action<M> {
@@ -64,6 +66,12 @@ impl<M: Send + 'static> Action<M> {
             Self::SaveSettings(settings) => Action::SaveSettings(settings),
             Self::Analyze(project) => Action::Analyze(project),
             Self::Analyzed(analyzed) => Action::Analyzed(analyzed),
+            Self::OpenFrame(frame) => Action::OpenFrame(frame),
         }
     }
+}
+
+/// Error text with all its causes, for the error banner.
+fn error_text(error: impl std::error::Error + Send + Sync + 'static) -> String {
+    format!("{:#}", anyhow::Error::new(error))
 }

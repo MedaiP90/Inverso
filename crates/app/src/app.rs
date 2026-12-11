@@ -21,7 +21,7 @@ enum Screen {
     RollSettings(roll_settings::State),
     Analysis(analysis::State),
     RollGrid(roll_grid::State),
-    FrameView(frame_view::State),
+    FrameView(Box<frame_view::State>),
     Settings(settings::State),
 }
 
@@ -71,8 +71,8 @@ pub enum Message {
 }
 
 impl State {
-    /// Loads the app settings, makes the start state, and opens `file` in the
-    /// frame view if there is one.
+    /// Loads the app settings, makes the start state, and starts a roll
+    /// import with `file` if there is one.
     pub fn boot(file: Option<PathBuf>) -> (Self, Task<Message>) {
         let settings_path = Settings::default_path();
         if settings_path.is_none() {
@@ -83,7 +83,7 @@ impl State {
             .map(Settings::load)
             .unwrap_or_default();
         let mut state = Self::new(settings, settings_path);
-        let task = file.map_or_else(Task::none, |file| state.open_file(file));
+        let task = file.map_or_else(Task::none, |file| state.import_dropped(file));
         let theme = system::theme().map(Message::SystemThemeChanged);
         (state, Task::batch([theme, task]))
     }
@@ -207,9 +207,11 @@ impl State {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let grid_keys = match self.screen {
+        let screen_keys = match self.screen {
             Screen::RollGrid(_) => keyboard::listen()
                 .map(|event| Message::RollGrid(roll_grid::Message::Keyboard(event))),
+            Screen::FrameView(_) => keyboard::listen()
+                .map(|event| Message::FrameView(frame_view::Message::Keyboard(event))),
             _ => Subscription::none(),
         };
         Subscription::batch([
@@ -221,7 +223,7 @@ impl State {
                 _ => None,
             }),
             system::theme_changes().map(Message::SystemThemeChanged),
-            grid_keys,
+            screen_keys,
         ])
     }
 
@@ -242,6 +244,7 @@ impl State {
                 self.finish_analysis(*analyzed);
                 self.navigate(Destination::RollGrid);
             }
+            Action::OpenFrame(frame) => return self.open_frame(frame),
         }
         Task::none()
     }
@@ -291,7 +294,10 @@ impl State {
                 }
                 None => self.roll_grid(),
             }),
-            Destination::FrameView => Screen::FrameView(frame_view::State::default()),
+            Destination::FrameView => {
+                tracing::warn!("the frame view opens only with a frame of the open roll");
+                return;
+            }
             Destination::Settings => Screen::Settings(settings::State::new(
                 self.settings.clone(),
                 self.settings_path.clone(),
@@ -299,12 +305,9 @@ impl State {
         };
         let previous = std::mem::replace(&mut self.screen, next);
         self.before_settings = None;
-        match (destination, previous) {
-            (Destination::Settings, previous) => self.before_settings = Some(previous),
-            (Destination::FrameView, Screen::RollGrid(grid)) => {
-                self.before_frame_view = Some(grid);
-            }
-            (Destination::Welcome, _) => self.before_frame_view = None,
+        match destination {
+            Destination::Settings => self.before_settings = Some(previous),
+            Destination::Welcome => self.before_frame_view = None,
             _ => {}
         }
     }
@@ -338,10 +341,19 @@ impl State {
         )))
     }
 
-    /// Shows `file` in the frame view.
-    fn open_file(&mut self, file: PathBuf) -> Task<Message> {
-        let (screen, task) = frame_view::State::open(file);
-        self.screen = Screen::FrameView(screen);
+    /// Shows the frame at `frame` of the open roll in the frame view. The
+    /// roll grid is kept, so "Back" restores it.
+    fn open_frame(&mut self, frame: usize) -> Task<Message> {
+        let Some(project) = &self.project else {
+            tracing::warn!(frame, "no open roll: the frame view does not open");
+            return Task::none();
+        };
+        let (screen, task) = frame_view::State::open(project.roll.clone(), frame);
+        if let Screen::RollGrid(grid) =
+            std::mem::replace(&mut self.screen, Screen::FrameView(Box::new(screen)))
+        {
+            self.before_frame_view = Some(grid);
+        }
         self.before_settings = None;
         task.map(Message::FrameView)
     }
@@ -382,7 +394,7 @@ fn error_banner(error: &str) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use inverso_engine::SourceKind;
-    use inverso_project::{FilmFormat, FilmType, Roll};
+    use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 
     use super::*;
     use crate::import::Import;
@@ -447,13 +459,51 @@ mod tests {
         assert_eq!(state.frame_errors().len(), 1);
     }
 
+    /// A state with an open roll of `frames` frames on the roll grid.
+    fn state_with_roll(frames: u32) -> State {
+        let mut state = state();
+        let frames = (1..=frames)
+            .map(|number| Frame::new(number, format!("/roll/{number:02}.tif")))
+            .collect();
+        state.project = Some(Project {
+            roll: Roll::new(FilmType::C41, FilmFormat::Mm35, frames),
+            file: PathBuf::from("/roll/roll.inverso.toml"),
+        });
+        state.navigate(Destination::RollGrid);
+        state
+    }
+
+    #[test]
+    fn frame_view_opens_the_frame_and_escape_goes_back() {
+        let mut state = state_with_roll(3);
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(2)));
+        let Screen::FrameView(view) = &state.screen else {
+            panic!("expected the frame view");
+        };
+        assert_eq!(view.frame(), 2);
+
+        let escape = keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            modified_key: keyboard::Key::Named(keyboard::key::Named::Escape),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers: keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        };
+        let _ = state.update(Message::FrameView(frame_view::Message::Keyboard(escape)));
+        assert_eq!(state.destination(), Destination::RollGrid);
+    }
+
     #[test]
     fn grid_selection_stays_after_the_frame_view() {
-        let mut state = state();
-        let _ = state.update(Message::Welcome(welcome::Message::OpenProject));
+        let mut state = state_with_roll(4);
         assert_eq!(state.destination(), Destination::RollGrid);
         let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(3)));
         let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(3)));
+        assert_eq!(state.destination(), Destination::FrameView);
         let _ = state.update(Message::FrameView(frame_view::Message::BackToGrid));
         let Screen::RollGrid(grid) = &state.screen else {
             panic!("expected the roll grid");
@@ -507,30 +557,12 @@ mod tests {
     }
 
     #[test]
-    fn load_error_shows_banner_until_dismissed() {
+    fn error_shows_banner_until_dismissed() {
         let mut state = state();
-        let file = PathBuf::from("missing.raf");
-        let _ = state.open_file(file.clone());
-        assert_eq!(state.destination(), Destination::FrameView);
-
-        let _ = state.update(Message::FrameView(frame_view::Message::Loaded(
-            file,
-            Err("cannot decode".to_owned()),
-        )));
+        let _ = state.perform(Action::Error("cannot decode".to_owned()));
         assert_eq!(state.error(), Some("cannot decode"));
 
         let _ = state.update(Message::ErrorDismissed);
-        assert_eq!(state.error(), None);
-    }
-
-    #[test]
-    fn stale_load_result_is_ignored() {
-        let mut state = state();
-        let _ = state.open_file(PathBuf::from("new.raf"));
-        let _ = state.update(Message::FrameView(frame_view::Message::Loaded(
-            PathBuf::from("old.raf"),
-            Err("cannot decode".to_owned()),
-        )));
         assert_eq!(state.error(), None);
     }
 
