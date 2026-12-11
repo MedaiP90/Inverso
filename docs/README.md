@@ -122,6 +122,7 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-96 | Import check by content (M3-02, user choice): `inverso_io::probe(path)` reads the first 64 KiB, not the whole file. JPEG or TIFF magic bytes = supported; other content is a RAW file only with a camera RAW extension (rawler list). A damaged RAW file passes and fails later in the analysis. | 1, 4.1 |
 | D-97 | Project file of a roll with scans from more than one folder (M3-02, user choice): the roll settings form shows a `pick_list` of the scan folders, and `roll.inverso.toml` goes into the chosen folder. "Analyze" stays disabled until the user chooses one. | 4.1 |
 | D-98 | Roll import in the app (M3-02): the folder dialog, the file dialog, and drag and drop all add to the scan list (sorted by path, no duplicates); "Clear" empties it. A drop on any screen opens the roll settings. The flat-field file is not a frame, also when it is in the scan list. The default inner margin is `DetectParams::default()` (1.5%, D-83), not the 1% of the prompt; valid range 0–20%. | 4.1 |
+| D-99 | App theme (user request): amber, like the orange base of color negative film. Primary `#e8913a` (dark) / `#b8621b` (light); backgrounds have only a small warm tint (`#1e1a17` / `#f7f2ec`) because a strongly colored surround changes how the user sees photo colors. Warnings are yellow, so they look different from the primary. The theme follows the light or dark mode of the system (`iced::system::theme_changes`). | 4.2 |
 
 ## Progress
 

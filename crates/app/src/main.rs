@@ -15,5 +15,6 @@ fn main() -> iced::Result {
     )
     .title("Inverso")
     .subscription(State::subscription)
+    .theme(State::theme)
     .run()
 }

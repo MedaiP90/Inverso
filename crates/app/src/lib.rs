@@ -6,4 +6,5 @@ pub mod import;
 pub mod preview;
 pub mod screens;
 pub mod settings;
+pub mod theme;
 pub mod widgets;

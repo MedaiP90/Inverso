@@ -3,13 +3,15 @@
 
 use std::path::PathBuf;
 
+use iced::theme::Mode;
 use iced::widget::{button, column, container, row, text};
-use iced::{Element, Event, Length, Subscription, Task, event, window};
+use iced::{Element, Event, Length, Subscription, Task, Theme, event, system, window};
 
 use crate::screens::{
     Action, Destination, Project, analysis, frame_view, roll_grid, roll_settings, settings, welcome,
 };
 use crate::settings::Settings;
+use crate::theme::amber;
 
 /// The screen that the window shows, with its state.
 #[derive(Debug)]
@@ -35,6 +37,8 @@ pub struct State {
     error: Option<String>,
     /// The open roll; `None` until the user makes or opens one.
     project: Option<Project>,
+    /// Follows the light or dark mode of the system.
+    theme: Theme,
 }
 
 /// Events of the app.
@@ -48,6 +52,7 @@ pub enum Message {
     Settings(settings::Message),
     FileDropped(PathBuf),
     ErrorDismissed,
+    SystemThemeChanged(Mode),
 }
 
 impl State {
@@ -64,7 +69,8 @@ impl State {
             .unwrap_or_default();
         let mut state = Self::new(settings, settings_path);
         let task = file.map_or_else(Task::none, |file| state.open_file(file));
-        (state, task)
+        let theme = system::theme().map(Message::SystemThemeChanged);
+        (state, Task::batch([theme, task]))
     }
 
     /// Makes the state on the welcome screen.
@@ -76,6 +82,7 @@ impl State {
             settings_path,
             error: None,
             project: None,
+            theme: amber(Mode::None),
         }
     }
 
@@ -98,6 +105,10 @@ impl State {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    pub fn theme(&self) -> Theme {
+        self.theme.clone()
     }
 
     pub fn project(&self) -> Option<&Project> {
@@ -125,6 +136,10 @@ impl State {
                 screen.update(message).map(Message::Settings)
             }
             (_, Message::FileDropped(path)) => return self.import_dropped(path),
+            (_, Message::SystemThemeChanged(mode)) => {
+                self.theme = amber(mode);
+                Action::None
+            }
             (_, Message::ErrorDismissed) => {
                 self.error = None;
                 Action::None
@@ -154,10 +169,13 @@ impl State {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        event::listen_with(|event, _status, _window| match event {
-            Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
-            _ => None,
-        })
+        Subscription::batch([
+            event::listen_with(|event, _status, _window| match event {
+                Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
+                _ => None,
+            }),
+            system::theme_changes().map(Message::SystemThemeChanged),
+        ])
     }
 
     fn perform(&mut self, action: Action<Message>) -> Task<Message> {
