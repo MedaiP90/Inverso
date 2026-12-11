@@ -35,6 +35,9 @@ pub enum EngineError {
     #[error("the roll has no frames")]
     NoFrames,
 
+    #[error("the operation was cancelled")]
+    Cancelled,
+
     #[error("the roll is not analyzed yet")]
     NotAnalyzed,
 

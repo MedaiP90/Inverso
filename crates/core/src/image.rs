@@ -118,6 +118,11 @@ impl LinearImage {
         })
     }
 
+    /// Returns a copy with all values multiplied by `gain`.
+    pub fn scaled(&self, gain: f32) -> Self {
+        self.map_channels(|_, value| value * gain)
+    }
+
     /// Returns the value at `percentile` (0.0–1.0) of each channel.
     pub fn channel_percentiles(&self, percentile: f64) -> [f32; CHANNELS] {
         std::array::from_fn(|channel| {

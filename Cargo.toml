@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tools/*"]
 
 [workspace.package]
-version = "0.0.1-alpha.3"
+version = "0.1.0-alpha.1"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
@@ -29,6 +29,12 @@ tiff = { version = "0.11.3", default-features = false, features = ["deflate", "l
 rawler = "0.8.0"
 # Input ICC profiles (and later output profiles). Used only in `inverso-io`.
 lcms2 = "6.3.0"
+# Native file dialogs of the app (xdg-desktop-portal on Linux, so it works on Wayland).
+rfd = "0.18.0"
+# Only the icon enum and the font bytes: its `iced` feature asks for any iced 0.x.
+lucide-icons = "1.89.0"
+# Config folder of the app settings.
+directories = "6.0.0"
 image = { version = "0.25.10", default-features = false, features = ["tiff", "png", "jpeg"] }
 # iced and wgpu must change together, by hand: keep the exact pin.
 iced = { version = "=0.14.0", features = ["wgpu", "tiny-skia", "canvas", "image-without-codecs"] }
@@ -44,3 +50,13 @@ all = { level = "warn", priority = -1 }
 [workspace.lints.cargo]
 # shortcut: some pinned versions have no user yet; set back to "warn" when every workspace dependency is used.
 unused_workspace_dependencies = "allow"
+
+# Debug builds of the image code are too slow to use the app (a RAW decode
+# takes about 10 s instead of 1 s). Dependencies are built once, so full
+# optimization costs little build time; workspace crates get light
+# optimization and keep fast rebuilds.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

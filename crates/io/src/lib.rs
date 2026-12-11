@@ -7,7 +7,7 @@ mod raster;
 mod raw;
 
 pub use decode::{
-    DecodeWarning, DecodedFrame, SourceInfo, SourceKind, decode, has_supported_extension,
+    DecodeWarning, DecodedFrame, SourceInfo, SourceKind, decode, has_supported_extension, probe,
 };
 pub use export::{ExportError, TiffCompression, TiffOptions, export_tiff16};
 

@@ -11,7 +11,7 @@ use inverso_core::{
     DensityRange, FilmBase, FilmicCurve, LinearImage, NormRect, OutputColorSpace, ToneCurve,
     crop_rotate,
 };
-use inverso_engine::{Engine, EngineOptions, FrameError, Progress, RenderSize};
+use inverso_engine::{Engine, EngineError, EngineOptions, FrameError, RenderSize, Step};
 use inverso_io::TiffOptions;
 use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 
@@ -23,6 +23,10 @@ const OPENING: (usize, usize) = (500, 360);
 const IMAGE: (usize, usize) = (420, 280);
 /// Linear value of the holder: about 2.5 density below the film base.
 const HOLDER: f32 = 0.0006;
+
+fn no_cancel() -> AtomicBool {
+    AtomicBool::new(false)
+}
 
 fn test_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("inverso-engine-{name}"));
@@ -128,7 +132,10 @@ fn analyze_then_export_restores_the_positives_without_a_manual_crop() {
     let mut roll = negative_roll(&dir);
     let engine = Engine::default();
 
-    let failures = engine.analyze(&mut roll, |_| {}).unwrap();
+    let failures = engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap()
+        .failures;
     for frame in &roll.frames {
         let geometry = frame.geometry.as_ref().unwrap();
         // A confidence of 0.8 or more makes the rebate color the film base.
@@ -169,12 +176,67 @@ fn render_gives_the_requested_size() {
     let dir = test_dir("render");
     let mut roll = negative_roll(&dir);
     let engine = Engine::default();
-    engine.analyze(&mut roll, |_| {}).unwrap();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
 
-    let image = engine.render(&roll, 1, RenderSize::LongSide(60)).unwrap();
+    let rendered = engine.render(&roll, 1, RenderSize::LongSide(60)).unwrap();
 
+    let image = &rendered.image;
     assert_eq!(image.width(), 60);
     assert!((39..=41).contains(&image.height()), "{}", image.height());
+    let full = engine.render(&roll, 1, RenderSize::Full).unwrap();
+    assert_eq!(
+        (rendered.full_width, rendered.full_height),
+        (full.image.width(), full.image.height())
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn render_negative_gives_the_uncropped_scan() {
+    let dir = test_dir("negative");
+    let roll = negative_roll(&dir);
+
+    let rendered = Engine::default()
+        .render_negative(&roll, 0, RenderSize::LongSide(300))
+        .unwrap();
+
+    assert_eq!(
+        (rendered.image.width(), rendered.image.height()),
+        (300, 200)
+    );
+    assert_eq!((rendered.full_width, rendered.full_height), SCAN);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_engine_decodes_the_flat_field_photo_once() {
+    let dir = test_dir("flat-cache");
+    let mut roll = negative_roll(&dir);
+    let flat_path = dir.join("flat.tif");
+    // An even flat field (same aspect ratio as the scans) changes nothing.
+    let flat = LinearImage::try_new(SCAN.0, SCAN.1, vec![0.5; SCAN.0 * SCAN.1 * 3]).unwrap();
+    inverso_io::export_tiff16(
+        &map(&flat, srgb_encode),
+        OutputColorSpace::Srgb,
+        &flat_path,
+        &[],
+        TiffOptions::default(),
+    )
+    .unwrap();
+    roll.flat_field = Some(flat_path.clone());
+    let engine = Engine::default();
+    engine
+        .render_negative(&roll, 0, RenderSize::LongSide(60))
+        .unwrap();
+
+    fs::remove_file(&flat_path).unwrap();
+
+    // The photo is gone, so this works only with the cached flat field.
+    engine
+        .render_negative(&roll, 1, RenderSize::LongSide(60))
+        .unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -190,9 +252,11 @@ fn a_crop_taller_than_wide_gives_a_landscape_output() {
         height: 0.6,
     });
     let engine = Engine::default();
-    engine.analyze(&mut roll, |_| {}).unwrap();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
 
-    let image = engine.render(&roll, 0, RenderSize::Full).unwrap();
+    let image = engine.render(&roll, 0, RenderSize::Full).unwrap().image;
 
     assert_eq!((image.width(), image.height()), (240, 120));
     fs::remove_dir_all(dir).unwrap();
@@ -206,9 +270,11 @@ fn without_detection_the_full_scan_is_used() {
         detect_frames: false,
         ..EngineOptions::default()
     });
-    engine.analyze(&mut roll, |_| {}).unwrap();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
 
-    let image = engine.render(&roll, 0, RenderSize::Full).unwrap();
+    let image = engine.render(&roll, 0, RenderSize::Full).unwrap().image;
 
     assert!(roll.frames.iter().all(|frame| frame.geometry.is_none()));
     assert_eq!((image.width(), image.height()), SCAN);
@@ -222,17 +288,28 @@ fn a_missing_frame_does_not_stop_the_analysis() {
     roll.frames.push(Frame::new(4, dir.join("missing.tif")));
     let progress = std::sync::Mutex::new(Vec::new());
 
-    let failures = Engine::default()
-        .analyze(&mut roll, |p| progress.lock().unwrap().push(p))
+    let analysis = Engine::default()
+        .analyze(
+            &mut roll,
+            Some(64),
+            |p| progress.lock().unwrap().push(p),
+            &no_cancel(),
+        )
         .unwrap();
+    let failures = analysis.failures;
 
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].index, 3);
     assert!(matches!(failures[0].error, FrameError::Decode(_)));
     assert!(roll.c41.is_some());
-    let mut done: Vec<Progress> = progress.into_inner().unwrap();
-    done.sort_by_key(|p| p.done);
-    assert_eq!(done.last(), Some(&Progress { done: 4, total: 4 }));
+    let progress = progress.into_inner().unwrap();
+    let decoded = progress.iter().filter(|p| p.step == Step::Decode);
+    assert_eq!(decoded.map(|p| p.done).max(), Some(4));
+    assert!(progress.iter().any(|p| p.step == Step::Detect));
+    let thumbnails: Vec<usize> = analysis.thumbnails.iter().map(|(i, _)| *i).collect();
+    assert_eq!(thumbnails, [0, 1, 2]);
+    let (_, thumbnail) = &analysis.thumbnails[0];
+    assert_eq!(thumbnail.width().max(thumbnail.height()), 64);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -244,7 +321,9 @@ fn cancel_stops_the_export_before_all_frames() {
         max_parallel_frames: 1,
         ..EngineOptions::default()
     });
-    engine.analyze(&mut roll, |_| {}).unwrap();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
     let cancel = AtomicBool::new(false);
     let out_dir = dir.join("out");
 
@@ -261,5 +340,32 @@ fn cancel_stops_the_export_before_all_frames() {
     assert!(report.cancelled);
     assert_eq!(report.written.len(), 1);
     assert_eq!(fs::read_dir(&out_dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cancel_stops_the_analysis_after_the_current_frame() {
+    let dir = test_dir("cancel-analysis");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::new(EngineOptions {
+        max_parallel_frames: 1,
+        ..EngineOptions::default()
+    });
+    let cancel = AtomicBool::new(false);
+    let decoded = std::sync::Mutex::new(0);
+
+    let result = engine.analyze(
+        &mut roll,
+        Some(64),
+        |_| {
+            *decoded.lock().unwrap() += 1;
+            cancel.store(true, Ordering::Relaxed);
+        },
+        &cancel,
+    );
+
+    assert!(matches!(result, Err(EngineError::Cancelled)));
+    assert_eq!(decoded.into_inner().unwrap(), 1);
+    assert!(roll.c41.is_none());
     fs::remove_dir_all(dir).unwrap();
 }

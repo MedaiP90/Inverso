@@ -92,6 +92,15 @@ impl FilmBase {
         Self::try_new(channel_medians(&inliers).unwrap_or(median))
     }
 
+    /// Film base of a scan that got `gain` times the light. `gain` must be
+    /// a positive finite number.
+    pub fn scaled(self, gain: f32) -> Self {
+        debug_assert!(gain.is_finite() && gain > 0.0, "gain {gain}");
+        Self {
+            rgb: self.rgb.map(|value| value * gain),
+        }
+    }
+
     /// Linear RGB value of the film base.
     pub fn rgb(&self) -> [f32; CHANNELS] {
         self.rgb

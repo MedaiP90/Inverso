@@ -1,4 +1,5 @@
-//! Custom `Canvas` widgets: histogram, tone curve editor, and crop overlay.
+//! Custom `Canvas` widgets: histogram, tone curve editor, crop overlay, and
+//! zoomable image.
 //!
 //! Each widget owns its data and a draw cache. It does not change its data by
 //! itself: it publishes an event, and the caller applies the change with the
@@ -8,7 +9,9 @@
 pub mod crop_overlay;
 pub mod curve_editor;
 pub mod histogram;
+pub mod image_view;
 
 pub use crop_overlay::{Crop, CropOverlay};
 pub use curve_editor::CurveEditor;
 pub use histogram::Histogram;
+pub use image_view::{ImageView, Viewport};

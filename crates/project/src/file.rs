@@ -265,6 +265,7 @@ mod tests {
                 DensityRange::new(0.15, 2.1),
                 DensityRange::new(0.2, 2.5),
             ],
+            reference_exposure: Some(0.004),
         });
         roll
     }

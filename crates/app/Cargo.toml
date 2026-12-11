@@ -15,12 +15,19 @@ path = "src/main.rs"
 [dependencies]
 inverso-core = { path = "../core" }
 inverso-engine = { path = "../engine" }
+inverso-project = { path = "../project" }
 anyhow.workspace = true
+directories.workspace = true
 iced.workspace = true
+lucide-icons.workspace = true
+rfd.workspace = true
+serde.workspace = true
+toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+inverso-io = { path = "../io" }
 wgpu.workspace = true
 
 [lints]

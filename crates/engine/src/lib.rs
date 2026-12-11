@@ -6,16 +6,17 @@ mod pipeline;
 
 use std::path::Path;
 
-pub use engine::{Engine, EngineOptions, ExportReport, Progress, detect_images};
+pub use engine::{Analysis, Engine, EngineOptions, ExportReport, Progress, Step, detect_images};
 pub use error::{EngineError, FrameError, FrameFailure};
 pub use inverso_detect::{
-    ConfidenceFactors, DetectionFlag, FrameGeometry, FrameMasks, Mask, Polarity, RollDetection,
-    RollMedians, Side,
+    ConfidenceFactors, DetectParams, DetectionFlag, FrameGeometry, FrameMasks, Mask, Polarity,
+    RollDetection, RollMedians, Side,
 };
 pub use inverso_io::{
     DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,
+    probe,
 };
-pub use pipeline::RenderSize;
+pub use pipeline::{RenderSize, Rendered};
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.
 ///

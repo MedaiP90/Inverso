@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use inverso_core::CameraImage;
@@ -43,12 +44,39 @@ impl fmt::Display for DecodeWarning {
 
 /// EXIF data of the scanning device. Later steps keep it as "scanning
 /// device" metadata, never as the camera of the photo.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SourceInfo {
     pub make: Option<String>,
     pub model: Option<String>,
     /// EXIF date text, for example "2026:12:09 10:30:00".
     pub capture_date: Option<String>,
+    /// Relative exposure of the scan (see [`scan_exposure`]); `None` if the
+    /// file has no exposure time.
+    pub exposure: Option<f32>,
+}
+
+/// Relative exposure of a scan: exposure time × ISO / f-number².
+///
+/// Scans of one roll with auto exposure have different exposures, so the
+/// same film base has a different level in each file. Values of one camera
+/// can be compared; the unit has no meaning. A missing or invalid ISO or
+/// f-number counts as 1 (a manual lens gives no f-number).
+pub(crate) fn scan_exposure(exif: &Exif) -> Option<f32> {
+    let ratio = |value: Option<rawler::formats::tiff::Rational>| {
+        value
+            .filter(|value| value.d != 0)
+            .map(|value| value.n as f32 / value.d as f32)
+            .filter(|value| *value > 0.0)
+    };
+    let time = ratio(exif.exposure_time)?;
+    let iso = exif
+        .iso_speed_ratings
+        .map(u32::from)
+        .or(exif.iso_speed)
+        .filter(|iso| *iso > 0)
+        .map_or(1.0, |iso| iso as f32);
+    let f_number = ratio(exif.fnumber).unwrap_or(1.0);
+    Some(time * iso / (f_number * f_number))
 }
 
 /// One decoded input file.
@@ -90,6 +118,38 @@ pub fn decode(path: &Path) -> Result<DecodedFrame, DecodeError> {
     Ok(frame)
 }
 
+/// Finds the kind of an input file from its first bytes, without a decode,
+/// so that many files can be checked fast (for example at roll import).
+///
+/// A file without JPEG or TIFF magic bytes is a RAW file only if its
+/// extension is a known camera RAW extension. A DNG file whose first image
+/// directory is not near the start can be reported as [`SourceKind::Raw`].
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or is not of a supported format.
+pub fn probe(path: &Path) -> Result<SourceKind, DecodeError> {
+    // Enough for the first image directory of a TIFF or DNG file.
+    const HEADER_LEN: u64 = 64 * 1024;
+
+    let io_error = |source| DecodeError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let mut header = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(HEADER_LEN).read_to_end(&mut header))
+        .map_err(io_error)?;
+    let kind = detect_kind(path, &header);
+    if kind == SourceKind::Raw && !has_raw_extension(path) {
+        return Err(DecodeError::unsupported_format(
+            path,
+            "not an image file of a known format",
+        ));
+    }
+    Ok(kind)
+}
+
 fn detect_kind(path: &Path, bytes: &[u8]) -> SourceKind {
     const TIFF_MAGIC: [&[u8]; 4] = [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"];
 
@@ -122,6 +182,16 @@ pub fn has_supported_extension(path: &Path) -> bool {
         .any(|known| ext.eq_ignore_ascii_case(known))
 }
 
+fn has_raw_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            rawler::decoders::supported_extensions()
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
+}
+
 fn has_tiff_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -145,6 +215,7 @@ pub(crate) fn source_info_from_tiff(bytes: &[u8]) -> SourceInfo {
     SourceInfo {
         make: text(TiffCommonTag::Make),
         model: text(TiffCommonTag::Model),
+        exposure: scan_exposure(&exif),
         capture_date: exif
             .date_time_original
             .or(exif.create_date)
@@ -154,7 +225,32 @@ pub(crate) fn source_info_from_tiff(bytes: &[u8]) -> SourceInfo {
 
 #[cfg(test)]
 mod tests {
+    use rawler::formats::tiff::Rational;
+
     use super::*;
+
+    #[test]
+    fn scan_exposure_is_time_times_iso_over_f_number_squared() {
+        let exif = Exif {
+            exposure_time: Some(Rational { n: 1, d: 250 }),
+            iso_speed_ratings: Some(200),
+            fnumber: Some(Rational { n: 4, d: 1 }),
+            ..Exif::default()
+        };
+        assert_eq!(scan_exposure(&exif), Some(200.0 / 250.0 / 16.0));
+    }
+
+    #[test]
+    fn scan_exposure_counts_a_missing_iso_or_f_number_as_one() {
+        // A manual lens writes the f-number 0/0.
+        let exif = Exif {
+            exposure_time: Some(Rational { n: 1, d: 100 }),
+            fnumber: Some(Rational { n: 0, d: 0 }),
+            ..Exif::default()
+        };
+        assert_eq!(scan_exposure(&exif), Some(0.01));
+        assert_eq!(scan_exposure(&Exif::default()), None);
+    }
 
     #[test]
     fn detect_kind_uses_content_before_extension() {
@@ -164,6 +260,30 @@ mod tests {
             detect_kind(Path::new("scan.RAF"), b"FUJIFILMCCD-RAW "),
             SourceKind::Raw
         );
+    }
+
+    #[test]
+    fn probe_reads_content_and_rejects_unknown_files() {
+        let dir = std::env::temp_dir().join(format!("inverso-probe-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0];
+        assert_eq!(probe(&file("a.tif", &jpeg)).unwrap(), SourceKind::Jpeg);
+        assert_eq!(probe(&file("b.tif", b"II*\0")).unwrap(), SourceKind::Tiff);
+        assert_eq!(probe(&file("c.RAF", b"FUJIFILM")).unwrap(), SourceKind::Raw);
+        assert!(matches!(
+            probe(&file("d.jpg", b"text")),
+            Err(DecodeError::UnsupportedFormat { .. })
+        ));
+        assert!(matches!(
+            probe(&dir.join("missing.tif")),
+            Err(DecodeError::Io { .. })
+        ));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

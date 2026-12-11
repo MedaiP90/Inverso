@@ -1,7 +1,8 @@
 //! Crop overlay: a rotated rectangle with 4 corner handles, 4 draggable
-//! edges, and 1 rotation handle inside the rectangle.
+//! edges, 1 move handle at the center, and 1 rotation handle near the center.
 //!
-//! The canvas area is the image area. The crop rectangle is normalized
+//! The image area is the whole canvas, or the image rectangle of a
+//! [`Viewport`] when the image is zoomed. The crop rectangle is normalized
 //! (0.0–1.0) and not rotated. The angle is in degrees, positive is clockwise
 //! (y points down), around the center of the rectangle.
 
@@ -11,11 +12,13 @@ use iced::widget::canvas::{
 };
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
 
+use super::image_view::Viewport;
+
 /// Distance in pixels in which a press catches a handle.
 const HANDLE_RADIUS: f32 = 8.0;
-/// Distance in pixels from the top edge into the crop to the rotation
-/// handle. Inside the crop, the handle always stays on the image.
-const ROTATION_HANDLE_OFFSET: f32 = 28.0;
+/// Distance in pixels from the center toward the top edge to the rotation
+/// handle. Near the center, the handle stays on the image at all angles.
+const ROTATION_HANDLE_DISTANCE: f32 = 28.0;
 /// Smallest crop side in pixels, so the handles stay apart.
 const MIN_SIDE: f32 = 2.0 * HANDLE_RADIUS;
 
@@ -44,6 +47,7 @@ enum Handle {
     /// Edge index: top, right, bottom, left. Edge `i` goes from corner `i`
     /// to corner `i + 1`.
     Edge(usize),
+    Move,
     Rotation,
 }
 
@@ -51,6 +55,12 @@ enum Handle {
 #[derive(Debug, Default)]
 pub struct CropOverlay {
     crop: Crop,
+    /// Zoom and pan, and the full image size; `None` if the image fills the canvas.
+    placement: Option<(Viewport, Size)>,
+    /// Shows the crop without handles and ignores the mouse.
+    read_only: bool,
+    /// Shows rule-of-thirds lines in the crop.
+    grid: bool,
     cache: Cache,
 }
 
@@ -64,6 +74,31 @@ impl CropOverlay {
         self.cache.clear();
     }
 
+    /// Places the overlay on an image of `image_size` pixels that is shown
+    /// with `viewport`.
+    pub fn set_viewport(&mut self, viewport: Viewport, image_size: Size) {
+        self.placement = Some((viewport, image_size));
+        self.cache.clear();
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only = read_only;
+        self.cache.clear();
+    }
+
+    pub fn set_grid(&mut self, grid: bool) {
+        self.grid = grid;
+        self.cache.clear();
+    }
+
+    /// The image area in a canvas of size `bounds`.
+    fn area(&self, bounds: Size) -> Rectangle {
+        match self.placement {
+            Some((viewport, image)) => viewport.image_rect(bounds, image),
+            None => Rectangle::with_size(bounds),
+        }
+    }
+
     pub fn view(&self) -> Element<'_, Crop> {
         canvas::Canvas::new(self)
             .width(Length::Fill)
@@ -71,8 +106,8 @@ impl CropOverlay {
             .into()
     }
 
-    fn draw_content(&self, frame: &mut Frame, theme: &Theme) {
-        let size = frame.size();
+    /// Draws the overlay on an image area of `size` at the frame origin.
+    fn draw_content(&self, frame: &mut Frame, size: Size, theme: &Theme) {
         let corners = corners(self.crop, size);
         let outline = Path::new(|builder| {
             builder.move_to(corners[0]);
@@ -104,11 +139,20 @@ impl CropOverlay {
             &outline,
             Stroke::default().with_width(1.5).with_color(Color::WHITE),
         );
+        if self.grid {
+            frame.stroke(
+                &grid_lines(corners),
+                Stroke::default().with_color(Color::WHITE.scale_alpha(0.6)),
+            );
+        }
+        if self.read_only {
+            return;
+        }
 
-        let top_center = midpoint(corners[0], corners[1]);
+        let center = center(self.crop, size);
         let rotation = rotation_handle(self.crop, size);
         frame.stroke(
-            &Path::line(top_center, rotation),
+            &Path::line(center, rotation),
             Stroke::default().with_color(Color::WHITE),
         );
         for handle in corners.into_iter().chain([rotation]) {
@@ -116,6 +160,13 @@ impl CropOverlay {
             frame.fill(&circle, accent);
             frame.stroke(&circle, Stroke::default().with_color(Color::WHITE));
         }
+        // The move handle has inverted colors, so it differs from the rotation handle.
+        let circle = Path::circle(center, HANDLE_RADIUS - 2.0);
+        frame.fill(&circle, Color::WHITE);
+        frame.stroke(
+            &circle,
+            Stroke::default().with_width(2.0).with_color(accent),
+        );
     }
 }
 
@@ -139,6 +190,10 @@ enum Drag {
         span: Vector,
         horizontal: bool,
     },
+    /// A move drag keeps the size; `grab` is the crop center relative to the cursor.
+    Move {
+        grab: Vector,
+    },
     Rotation,
 }
 
@@ -152,10 +207,15 @@ impl canvas::Program<Crop> for CropOverlay {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<Crop>> {
-        let size = bounds.size();
+        if self.read_only {
+            return None;
+        }
+        let area = self.area(bounds.size());
+        let size = area.size();
+        let offset = area.position() - Point::ORIGIN;
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let pixel = cursor.position_in(bounds)?;
+                let pixel = cursor.position_in(bounds)? - offset;
                 let corners = corners(self.crop, size);
                 state.drag = Some(match hit_handle(self.crop, pixel, size)? {
                     Handle::Corner(index) => Drag::Corner {
@@ -169,13 +229,16 @@ impl canvas::Program<Crop> for CropOverlay {
                             horizontal: index.is_multiple_of(2),
                         }
                     }
+                    Handle::Move => Drag::Move {
+                        grab: center(self.crop, size) - pixel,
+                    },
                     Handle::Rotation => Drag::Rotation,
                 });
                 Some(Action::capture())
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 let drag = state.drag?;
-                let pixel = cursor.position_from(bounds.position())?;
+                let pixel = cursor.position_from(bounds.position())? - offset;
                 let crop = match drag {
                     Drag::Corner { fixed } => Crop {
                         rect: resize_from_corner(fixed, pixel, self.crop.angle_degrees, size),
@@ -194,6 +257,10 @@ impl canvas::Program<Crop> for CropOverlay {
                             self.crop.angle_degrees,
                             size,
                         ),
+                        ..self.crop
+                    },
+                    Drag::Move { grab } => Crop {
+                        rect: move_to(self.crop.rect, pixel + grab, size),
                         ..self.crop
                     },
                     Drag::Rotation => Crop {
@@ -218,8 +285,10 @@ impl canvas::Program<Crop> for CropOverlay {
         bounds: Rectangle,
         _cursor: Cursor,
     ) -> Vec<Geometry> {
+        let area = self.area(bounds.size());
         let content = self.cache.draw(renderer, bounds.size(), |frame| {
-            self.draw_content(frame, theme)
+            frame.translate(area.position() - Point::ORIGIN);
+            self.draw_content(frame, area.size(), theme);
         });
         vec![content]
     }
@@ -230,12 +299,17 @@ impl canvas::Program<Crop> for CropOverlay {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> mouse::Interaction {
+        if self.read_only {
+            return mouse::Interaction::default();
+        }
         if state.drag.is_some() {
             return mouse::Interaction::Grabbing;
         }
-        let over_handle = cursor
-            .position_in(bounds)
-            .is_some_and(|pixel| hit_handle(self.crop, pixel, bounds.size()).is_some());
+        let area = self.area(bounds.size());
+        let over_handle = cursor.position_in(bounds).is_some_and(|pixel| {
+            let pixel = pixel - (area.position() - Point::ORIGIN);
+            hit_handle(self.crop, pixel, area.size()).is_some()
+        });
         if over_handle {
             mouse::Interaction::Grab
         } else {
@@ -251,10 +325,6 @@ fn rotate(vector: Vector, degrees: f32) -> Vector {
         vector.x * cos - vector.y * sin,
         vector.x * sin + vector.y * cos,
     )
-}
-
-fn midpoint(a: Point, b: Point) -> Point {
-    Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
 }
 
 /// Converts the normalized crop rectangle to pixels in a canvas of `size`.
@@ -283,31 +353,44 @@ fn corners(crop: Crop, size: Size) -> [Point; 4] {
     .map(|offset| center + rotate(offset, crop.angle_degrees))
 }
 
-/// Returns the rotation handle position in pixels, inside the crop below the
-/// middle of the top edge. In a low crop it moves to the center at most.
+/// Rule-of-thirds lines between the opposite edges of the rotated crop.
+fn grid_lines(corners: [Point; 4]) -> Path {
+    let along = |from: Point, to: Point, t: f32| from + (to - from) * t;
+    let [top_left, top_right, bottom_right, bottom_left] = corners;
+    Path::new(|builder| {
+        for t in [1.0 / 3.0, 2.0 / 3.0] {
+            builder.move_to(along(top_left, top_right, t));
+            builder.line_to(along(bottom_left, bottom_right, t));
+            builder.move_to(along(top_left, bottom_left, t));
+            builder.line_to(along(top_right, bottom_right, t));
+        }
+    })
+}
+
+/// Returns the rotation handle position in pixels: above the center, toward
+/// the top edge. In a low crop it moves to the top edge at most.
 fn rotation_handle(crop: Crop, size: Size) -> Point {
     let rect = to_pixels(crop.rect, size);
-    let half_height = rect.height / 2.0;
-    let offset = Vector::new(
-        0.0,
-        -(half_height - ROTATION_HANDLE_OFFSET.min(half_height)),
-    );
+    let offset = Vector::new(0.0, -ROTATION_HANDLE_DISTANCE.min(rect.height / 2.0));
     rect.center() + rotate(offset, crop.angle_degrees)
 }
 
 /// Returns the handle nearest to `pixel`, if it is in the handle radius.
-/// The corner and rotation handles come before the edges, so a press on a
-/// corner never catches its edges.
+/// The corner, move, and rotation handles come before the edges, so a press
+/// on a corner never catches its edges.
 fn hit_handle(crop: Crop, pixel: Point, size: Size) -> Option<Handle> {
     let corners = corners(crop, size);
     let points = corners
         .into_iter()
         .enumerate()
         .map(|(index, point)| (Handle::Corner(index), pixel.distance(point)))
-        .chain([(
-            Handle::Rotation,
-            pixel.distance(rotation_handle(crop, size)),
-        )]);
+        .chain([
+            (Handle::Move, pixel.distance(center(crop, size))),
+            (
+                Handle::Rotation,
+                pixel.distance(rotation_handle(crop, size)),
+            ),
+        ]);
     let edges = (0..4).map(|index| {
         let distance = distance_to_segment(pixel, corners[index], corners[(index + 1) % 4]);
         (Handle::Edge(index), distance)
@@ -375,6 +458,15 @@ fn resize_from_edge(
     resize_from_corner(fixed, fixed + rotate(local, degrees), degrees, size)
 }
 
+/// Moves the normalized `rect` so that its center is at `center` (in pixels).
+/// The size does not change, and the rectangle stays inside the image area.
+fn move_to(rect: Rectangle, center: Point, size: Size) -> Rectangle {
+    // shortcut: clamps the unrotated rectangle only, as the resize does; fix together with the resize clamp.
+    let x = (center.x / size.width - rect.width / 2.0).clamp(0.0, 1.0 - rect.width);
+    let y = (center.y / size.height - rect.height / 2.0).clamp(0.0, 1.0 - rect.height);
+    Rectangle::new(Point::new(x, y), rect.size())
+}
+
 /// Returns the clockwise angle in degrees from "up" to the direction from
 /// `center` to `cursor`, in -180–180.
 fn angle_towards(center: Point, cursor: Point) -> f32 {
@@ -416,16 +508,23 @@ mod tests {
     }
 
     #[test]
-    fn hit_handle_finds_corners_and_rotation_handle() {
-        let crop = crop(0.0);
+    fn hit_handle_finds_corners_move_and_rotation_handles() {
+        let crop = Crop {
+            rect: Rectangle::new(Point::new(0.25, 0.1), Size::new(0.5, 0.8)),
+            angle_degrees: 0.0,
+        };
         assert_eq!(
-            hit_handle(crop, Point::new(52.0, 27.0), SIZE),
+            hit_handle(crop, Point::new(52.0, 12.0), SIZE),
             Some(Handle::Corner(0))
         );
+        assert_eq!(
+            hit_handle(crop, Point::new(102.0, 51.0), SIZE),
+            Some(Handle::Move)
+        );
         let rotation = rotation_handle(crop, SIZE);
-        // The crop is 50 px high, so the handle is at its center.
-        assert_eq!(rotation, Point::new(100.0, 50.0));
+        assert_eq!(rotation, Point::new(100.0, 50.0 - ROTATION_HANDLE_DISTANCE));
         assert_eq!(hit_handle(crop, rotation, SIZE), Some(Handle::Rotation));
+        let crop = self::crop(0.0);
         assert_eq!(
             hit_handle(crop, Point::new(80.0, 27.0), SIZE),
             Some(Handle::Edge(0))
@@ -475,7 +574,22 @@ mod tests {
             rect: Rectangle::new(Point::new(0.25, 0.4), Size::new(0.5, 0.2)),
             angle_degrees: 0.0,
         };
-        assert_eq!(rotation_handle(low, SIZE), center(low, SIZE));
+        // The crop is 20 px high: the handle stops at the top edge.
+        assert_eq!(rotation_handle(low, SIZE), Point::new(100.0, 40.0));
+    }
+
+    #[test]
+    fn move_keeps_size_and_stays_inside_image() {
+        let rect = crop(0.0).rect;
+        let moved = move_to(rect, Point::new(110.0, 60.0), SIZE);
+        assert_near(moved.x, 0.3);
+        assert_near(moved.y, 0.35);
+        assert_eq!(moved.size(), rect.size());
+
+        let outside = move_to(rect, Point::new(-50.0, 500.0), SIZE);
+        assert_near(outside.x, 0.0);
+        assert_near(outside.y, 0.5);
+        assert_eq!(outside.size(), rect.size());
     }
 
     /// Drags edge `index` of `start` to `cursor`, as the widget does.
