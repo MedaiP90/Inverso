@@ -1819,6 +1819,7 @@ dependencies = [
  "iced",
  "inverso-core",
  "inverso-engine",
+ "inverso-project",
  "rfd",
  "serde",
  "toml 1.2.3+spec-1.1.0",

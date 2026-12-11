@@ -1,5 +1,6 @@
 //! The roll: its frames, settings, and the parameters of the analysis.
 
+use std::fmt;
 use std::path::PathBuf;
 
 use inverso_core::{C41Params, EndPointPercentiles, NormRect, ToneCurve};
@@ -22,6 +23,22 @@ pub enum FilmFormat {
     #[default]
     #[serde(rename = "35mm")]
     Mm35,
+}
+
+impl fmt::Display for FilmType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::C41 => "C-41",
+        })
+    }
+}
+
+impl fmt::Display for FilmFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Mm35 => "35mm",
+        })
+    }
 }
 
 /// Changes of one frame relative to the roll parameters.

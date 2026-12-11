@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 inverso-core = { path = "../core" }
 inverso-engine = { path = "../engine" }
+inverso-project = { path = "../project" }
 anyhow.workspace = true
 directories.workspace = true
 iced.workspace = true

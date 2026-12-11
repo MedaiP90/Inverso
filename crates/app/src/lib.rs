@@ -2,6 +2,7 @@
 //! folder uses the widgets too.
 
 pub mod app;
+pub mod import;
 pub mod preview;
 pub mod screens;
 pub mod settings;

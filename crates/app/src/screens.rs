@@ -9,9 +9,19 @@ pub mod roll_settings;
 pub mod settings;
 pub mod welcome;
 
+use std::path::PathBuf;
+
 use iced::Task;
+use inverso_project::Roll;
 
 use crate::settings::Settings;
+
+/// A roll and the path of its project file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Project {
+    pub roll: Roll,
+    pub file: PathBuf,
+}
 
 /// The screens that the app can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +46,8 @@ pub enum Action<M> {
     Error(String),
     /// Keep and save changed app settings.
     SaveSettings(Settings),
+    /// Keep the new project and show the analysis.
+    Analyze(Box<Project>),
 }
 
 impl<M: Send + 'static> Action<M> {
@@ -48,6 +60,7 @@ impl<M: Send + 'static> Action<M> {
             Self::Run(task) => Action::Run(task.map(wrap)),
             Self::Error(error) => Action::Error(error),
             Self::SaveSettings(settings) => Action::SaveSettings(settings),
+            Self::Analyze(project) => Action::Analyze(project),
         }
     }
 }

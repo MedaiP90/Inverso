@@ -7,7 +7,7 @@ use iced::widget::{button, column, container, row, text};
 use iced::{Element, Event, Length, Subscription, Task, event, window};
 
 use crate::screens::{
-    Action, Destination, analysis, frame_view, roll_grid, roll_settings, settings, welcome,
+    Action, Destination, Project, analysis, frame_view, roll_grid, roll_settings, settings, welcome,
 };
 use crate::settings::Settings;
 
@@ -33,6 +33,8 @@ pub struct State {
     settings_path: Option<PathBuf>,
     /// Last non-fatal error, shown in a banner until the user dismisses it.
     error: Option<String>,
+    /// The open roll; `None` until the user makes or opens one.
+    project: Option<Project>,
 }
 
 /// Events of the app.
@@ -73,6 +75,7 @@ impl State {
             settings,
             settings_path,
             error: None,
+            project: None,
         }
     }
 
@@ -97,6 +100,10 @@ impl State {
         &self.settings
     }
 
+    pub fn project(&self) -> Option<&Project> {
+        self.project.as_ref()
+    }
+
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let action = match (&mut self.screen, message) {
             (Screen::Welcome(screen), Message::Welcome(message)) => {
@@ -117,7 +124,7 @@ impl State {
             (Screen::Settings(screen), Message::Settings(message)) => {
                 screen.update(message).map(Message::Settings)
             }
-            (_, Message::FileDropped(file)) => return self.open_file(file),
+            (_, Message::FileDropped(path)) => return self.import_dropped(path),
             (_, Message::ErrorDismissed) => {
                 self.error = None;
                 Action::None
@@ -165,6 +172,10 @@ impl State {
             Action::Run(task) => return task,
             Action::Error(error) => self.error = Some(error),
             Action::SaveSettings(settings) => self.save_settings(settings),
+            Action::Analyze(project) => {
+                self.project = Some(*project);
+                self.navigate(Destination::Analysis);
+            }
         }
         Task::none()
     }
@@ -172,7 +183,7 @@ impl State {
     fn navigate(&mut self, destination: Destination) {
         let next = match destination {
             Destination::Welcome => Screen::Welcome(welcome::State),
-            Destination::RollSettings => Screen::RollSettings(roll_settings::State),
+            Destination::RollSettings => Screen::RollSettings(roll_settings::State::default()),
             Destination::Analysis => Screen::Analysis(analysis::State),
             Destination::RollGrid => Screen::RollGrid(roll_grid::State),
             Destination::FrameView => Screen::FrameView(frame_view::State::default()),
@@ -183,6 +194,17 @@ impl State {
         };
         let previous = std::mem::replace(&mut self.screen, next);
         self.before_settings = (destination == Destination::Settings).then_some(previous);
+    }
+
+    /// Adds a dropped file or folder to the import of a new roll. The window
+    /// sends one event for each dropped path.
+    fn import_dropped(&mut self, path: PathBuf) -> Task<Message> {
+        if self.destination() != Destination::RollSettings {
+            self.navigate(Destination::RollSettings);
+        }
+        self.update(Message::RollSettings(roll_settings::Message::Dropped(
+            vec![path],
+        )))
     }
 
     /// Shows `file` in the frame view.
@@ -225,7 +247,10 @@ fn error_banner(error: &str) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
+    use inverso_engine::SourceKind;
+
     use super::*;
+    use crate::import::Import;
 
     fn state() -> State {
         State::new(Settings::default(), None)
@@ -245,7 +270,14 @@ mod tests {
                 Destination::RollSettings,
             ),
             (
-                Message::RollSettings(roll_settings::Message::StartAnalysis),
+                Message::RollSettings(roll_settings::Message::Imported(Import {
+                    scans: vec![(PathBuf::from("/roll/01.tif"), SourceKind::Tiff)],
+                    skipped: Vec::new(),
+                })),
+                Destination::RollSettings,
+            ),
+            (
+                Message::RollSettings(roll_settings::Message::Analyze),
                 Destination::Analysis,
             ),
             (
@@ -269,6 +301,14 @@ mod tests {
             let _ = state.update(message);
             assert_eq!(state.destination(), expected);
         }
+        assert!(state.project().is_some());
+    }
+
+    #[test]
+    fn dropped_file_starts_a_roll_import() {
+        let mut state = state();
+        let _ = state.update(Message::FileDropped(PathBuf::from("scan.raf")));
+        assert_eq!(state.destination(), Destination::RollSettings);
     }
 
     #[test]
@@ -291,7 +331,7 @@ mod tests {
     fn load_error_shows_banner_until_dismissed() {
         let mut state = state();
         let file = PathBuf::from("missing.raf");
-        let _ = state.update(Message::FileDropped(file.clone()));
+        let _ = state.open_file(file.clone());
         assert_eq!(state.destination(), Destination::FrameView);
 
         let _ = state.update(Message::FrameView(frame_view::Message::Loaded(
@@ -307,7 +347,7 @@ mod tests {
     #[test]
     fn stale_load_result_is_ignored() {
         let mut state = state();
-        let _ = state.update(Message::FileDropped(PathBuf::from("new.raf")));
+        let _ = state.open_file(PathBuf::from("new.raf"));
         let _ = state.update(Message::FrameView(frame_view::Message::Loaded(
             PathBuf::from("old.raf"),
             Err("cannot decode".to_owned()),

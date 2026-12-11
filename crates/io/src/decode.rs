@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 use inverso_core::CameraImage;
@@ -90,6 +91,38 @@ pub fn decode(path: &Path) -> Result<DecodedFrame, DecodeError> {
     Ok(frame)
 }
 
+/// Finds the kind of an input file from its first bytes, without a decode,
+/// so that many files can be checked fast (for example at roll import).
+///
+/// A file without JPEG or TIFF magic bytes is a RAW file only if its
+/// extension is a known camera RAW extension. A DNG file whose first image
+/// directory is not near the start can be reported as [`SourceKind::Raw`].
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or is not of a supported format.
+pub fn probe(path: &Path) -> Result<SourceKind, DecodeError> {
+    // Enough for the first image directory of a TIFF or DNG file.
+    const HEADER_LEN: u64 = 64 * 1024;
+
+    let io_error = |source| DecodeError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    let mut header = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(HEADER_LEN).read_to_end(&mut header))
+        .map_err(io_error)?;
+    let kind = detect_kind(path, &header);
+    if kind == SourceKind::Raw && !has_raw_extension(path) {
+        return Err(DecodeError::unsupported_format(
+            path,
+            "not an image file of a known format",
+        ));
+    }
+    Ok(kind)
+}
+
 fn detect_kind(path: &Path, bytes: &[u8]) -> SourceKind {
     const TIFF_MAGIC: [&[u8]; 4] = [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"];
 
@@ -120,6 +153,16 @@ pub fn has_supported_extension(path: &Path) -> bool {
         .iter()
         .chain(rawler::decoders::supported_extensions())
         .any(|known| ext.eq_ignore_ascii_case(known))
+}
+
+fn has_raw_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            rawler::decoders::supported_extensions()
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        })
 }
 
 fn has_tiff_extension(path: &Path) -> bool {
@@ -164,6 +207,30 @@ mod tests {
             detect_kind(Path::new("scan.RAF"), b"FUJIFILMCCD-RAW "),
             SourceKind::Raw
         );
+    }
+
+    #[test]
+    fn probe_reads_content_and_rejects_unknown_files() {
+        let dir = std::env::temp_dir().join(format!("inverso-probe-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0];
+        assert_eq!(probe(&file("a.tif", &jpeg)).unwrap(), SourceKind::Jpeg);
+        assert_eq!(probe(&file("b.tif", b"II*\0")).unwrap(), SourceKind::Tiff);
+        assert_eq!(probe(&file("c.RAF", b"FUJIFILM")).unwrap(), SourceKind::Raw);
+        assert!(matches!(
+            probe(&file("d.jpg", b"text")),
+            Err(DecodeError::UnsupportedFormat { .. })
+        ));
+        assert!(matches!(
+            probe(&dir.join("missing.tif")),
+            Err(DecodeError::Io { .. })
+        ));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
