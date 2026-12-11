@@ -23,6 +23,10 @@ pub struct Settings {
     pub auto_save: bool,
     /// Project files that the user opened or saved, the last one first.
     pub recent_projects: Vec<PathBuf>,
+    /// The roll grid shows the frames to check before the other frames.
+    /// Off by default: the strips keep the roll order and the "Check"
+    /// badge marks the frames.
+    pub frames_to_check_first: bool,
 }
 
 impl Default for Settings {
@@ -31,6 +35,7 @@ impl Default for Settings {
             version: CURRENT_VERSION,
             auto_save: true,
             recent_projects: Vec::new(),
+            frames_to_check_first: false,
         }
     }
 }
@@ -138,6 +143,7 @@ mod tests {
             version: 3,
             auto_save: false,
             recent_projects: vec![PathBuf::from("/rolls/a/roll.inverso.toml")],
+            frames_to_check_first: true,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

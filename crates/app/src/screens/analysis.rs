@@ -7,7 +7,7 @@ use std::thread;
 
 use iced::futures::Stream;
 use iced::futures::channel::mpsc;
-use iced::widget::{button, center, column, image, progress_bar, text};
+use iced::widget::{button, center, column, image, progress_bar, row, text};
 use iced::{Center, Element, Task, task};
 use inverso_core::LinearImage;
 use inverso_engine::{Analysis, Engine, Progress, RenderSize, Step};
@@ -15,6 +15,7 @@ use inverso_project::Roll;
 
 use super::{Action, Destination, error_text};
 use crate::preview::encoded_to_rgba;
+use crate::theme::{Icon, SANS_SEMIBOLD, icon, readout};
 
 /// Long side of the roll grid thumbnails in pixels.
 const THUMBNAIL_LONG_SIDE: usize = 320;
@@ -143,12 +144,18 @@ impl State {
         } else {
             "Analysis"
         };
+        let counter = self.progress.map_or_else(
+            || "--".to_owned(),
+            |progress| format!("{:02} / {:02}", progress.done, progress.total),
+        );
         center(
             column![
-                text(title).size(24),
+                text(title).size(24).font(SANS_SEMIBOLD),
+                readout(counter, 44.0),
                 progress_bar(0.0..=1.0, fraction),
                 text(status),
-                button(back).on_press(Message::Cancel),
+                button(row![icon(Icon::X), text(back)].spacing(6).align_y(Center))
+                    .on_press(Message::Cancel),
             ]
             .spacing(12)
             .max_width(480)
@@ -195,9 +202,9 @@ pub fn render_thumbnails(roll: Roll, cancel: Arc<AtomicBool>) -> impl Stream<Ite
                 _ = sender.unbounded_send(Event::Done(Err("cancelled".to_owned())));
                 return;
             }
-            match engine.render(&roll, index, RenderSize::LongSide(THUMBNAIL_LONG_SIDE)) {
-                Ok(rendered) => thumbnails.push((index, thumbnail_handle(&rendered.image))),
-                Err(error) => failures.push((index, error_text(error))),
+            match render_thumbnail(&engine, &roll, index) {
+                Ok(thumbnail) => thumbnails.push((index, thumbnail)),
+                Err(error) => failures.push((index, error)),
             }
             let progress = Progress {
                 step: Step::Thumbnails,
@@ -214,6 +221,39 @@ pub fn render_thumbnails(roll: Roll, cancel: Arc<AtomicBool>) -> impl Stream<Ite
         _ = sender.unbounded_send(Event::Done(Ok(Box::new(analyzed))));
     });
     receiver
+}
+
+/// A thumbnail that rendered again after an edit: the frame index, the
+/// edit generation that the render used, and the thumbnail or the error.
+pub type Rerendered = (usize, u64, Result<image::Handle, String>);
+
+/// Renders the thumbnails of `frames` (frame index and edit generation)
+/// again on its own thread, one frame after the other. A set `cancel` stops
+/// it before the next frame.
+pub fn rerender_thumbnails(
+    roll: Roll,
+    frames: Vec<(usize, u64)>,
+    cancel: Arc<AtomicBool>,
+) -> impl Stream<Item = Rerendered> {
+    let (sender, receiver) = mpsc::unbounded();
+    thread::spawn(move || {
+        let engine = Engine::default();
+        for (index, generation) in frames {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let thumbnail = render_thumbnail(&engine, &roll, index);
+            _ = sender.unbounded_send((index, generation, thumbnail));
+        }
+    });
+    receiver
+}
+
+fn render_thumbnail(engine: &Engine, roll: &Roll, index: usize) -> Result<image::Handle, String> {
+    engine
+        .render(roll, index, RenderSize::LongSide(THUMBNAIL_LONG_SIDE))
+        .map(|rendered| thumbnail_handle(&rendered.image))
+        .map_err(error_text)
 }
 
 /// Uploads an image with encoded output values as a thumbnail.

@@ -161,6 +161,9 @@ fn apply_settings(roll: &mut Roll, args: &ConvertArgs) -> anyhow::Result<()> {
     }
     if let Some(rect) = args.crop {
         roll.crop = Some(rect);
+        // The manual crop must apply to all frames, not only to the
+        // frames without a detected crop.
+        roll.crop_offset = None;
     }
     if let Some(degrees) = args.rotate {
         roll.rotation = degrees;

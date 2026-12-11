@@ -1,0 +1,231 @@
+//! The parameters of one frame: roll parameters, detection results, and
+//! frame overrides merged into one value.
+
+use inverso_core::NormRect;
+use inverso_project::{CropOffset, Frame, Orientation, Roll};
+
+/// The whole scan as a crop.
+const FULL_SCAN: NormRect = NormRect {
+    x: 0.0,
+    y: 0.0,
+    width: 1.0,
+    height: 1.0,
+};
+
+/// The values that the conversion of one frame uses.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameParams {
+    /// Crop in normalized source coordinates and its rotation in degrees;
+    /// `None` means the full scan.
+    pub crop: Option<(NormRect, f32)>,
+    pub orientation: Orientation,
+    /// Exposure correction in EV.
+    pub exposure: f32,
+    pub temperature: f32,
+    pub tint: f32,
+}
+
+/// Merges the parameters of `frame` in this order, the first that is set
+/// wins: the frame overrides, then the roll values, then the detection.
+///
+/// The crop comes from the override, else from the detected crop with the
+/// roll crop offset, else from the manual roll crop, else from the
+/// detected crop. An override of only the crop or only the rotation keeps
+/// the other value.
+pub fn effective_params(roll: &Roll, frame: &Frame) -> FrameParams {
+    let overrides = &frame.overrides;
+    let roll_crop = roll_crop(roll, frame);
+    let crop = if overrides.crop.is_none() && overrides.rotation.is_none() {
+        roll_crop
+    } else {
+        let (rect, angle) = roll_crop.unwrap_or((FULL_SCAN, 0.0));
+        Some((
+            overrides.crop.unwrap_or(rect),
+            overrides.rotation.unwrap_or(angle),
+        ))
+    };
+    FrameParams {
+        crop,
+        orientation: overrides.orientation.unwrap_or_default(),
+        exposure: overrides.exposure.unwrap_or(roll.exposure),
+        temperature: overrides.temperature.unwrap_or(roll.temperature),
+        tint: overrides.tint.unwrap_or(roll.tint),
+    }
+}
+
+/// The difference from the `detected` crop to the `edited` crop, both with
+/// their rotation in degrees.
+pub fn crop_offset(detected: (NormRect, f32), edited: (NormRect, f32)) -> CropOffset {
+    let ((from, from_angle), (to, to_angle)) = (detected, edited);
+    CropOffset {
+        x: to.x - from.x,
+        y: to.y - from.y,
+        width: to.width - from.width,
+        height: to.height - from.height,
+        rotation: to_angle - from_angle,
+    }
+}
+
+/// Crop of `frame` from the roll values and the detection, without the
+/// frame overrides.
+fn roll_crop(roll: &Roll, frame: &Frame) -> Option<(NormRect, f32)> {
+    let detected = frame
+        .geometry
+        .as_ref()
+        .map(|geometry| (geometry.crop, geometry.angle_deg));
+    match (roll.crop_offset, detected) {
+        (Some(offset), Some(detected)) => Some(offset_crop(detected, offset)),
+        _ => roll.crop.map(|crop| (crop, roll.rotation)).or(detected),
+    }
+}
+
+/// Moves the `detected` crop by `offset`. The result stays inside the scan.
+fn offset_crop((rect, angle): (NormRect, f32), offset: CropOffset) -> (NormRect, f32) {
+    let left = (rect.x + offset.x).clamp(0.0, 1.0);
+    let top = (rect.y + offset.y).clamp(0.0, 1.0);
+    let right = (rect.x + offset.x + rect.width + offset.width).clamp(left, 1.0);
+    let bottom = (rect.y + offset.y + rect.height + offset.height).clamp(top, 1.0);
+    let rect = NormRect {
+        x: left,
+        y: top,
+        width: right - left,
+        height: bottom - top,
+    };
+    (rect, angle + offset.rotation)
+}
+
+#[cfg(test)]
+mod tests {
+    use inverso_detect::{ConfidenceFactors, FrameGeometry};
+    use inverso_project::{FilmFormat, FilmType};
+
+    use super::*;
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> NormRect {
+        NormRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn detected(crop: NormRect, angle_deg: f32) -> FrameGeometry {
+        FrameGeometry {
+            angle_deg,
+            quad: [[0.0; 2]; 4],
+            crop,
+            confidence: 1.0,
+            confidence_factors: ConfidenceFactors {
+                edge_strength: 1.0,
+                edge_coverage: 1.0,
+                aspect_ratio: 1.0,
+                parallel_sides: 1.0,
+                holder_limited: 1.0,
+                weak_sides: 1.0,
+            },
+            flags: Vec::new(),
+            fallback_sides: Vec::new(),
+        }
+    }
+
+    /// Frame 0 is detected, frame 1 is not.
+    fn roll() -> Roll {
+        let mut roll = Roll::new(
+            FilmType::C41,
+            FilmFormat::Mm35,
+            vec![Frame::new(1, "1.raf"), Frame::new(2, "2.raf")],
+        );
+        roll.frames[0].geometry = Some(detected(rect(0.1, 0.1, 0.8, 0.7), 0.2));
+        roll
+    }
+
+    #[test]
+    fn without_overrides_the_detection_and_the_roll_values_apply() {
+        let mut roll = roll();
+        roll.exposure = 0.5;
+
+        let params = effective_params(&roll, &roll.frames[0]);
+
+        assert_eq!(params.crop, Some((rect(0.1, 0.1, 0.8, 0.7), 0.2)));
+        assert_eq!(params.exposure, 0.5);
+        assert_eq!(params.orientation, Orientation::Upright);
+        assert_eq!(effective_params(&roll, &roll.frames[1]).crop, None);
+    }
+
+    #[test]
+    fn overrides_replace_the_roll_values() {
+        let mut roll = roll();
+        roll.exposure = 0.5;
+        roll.tint = 0.2;
+        let overrides = &mut roll.frames[0].overrides;
+        overrides.exposure = Some(-1.0);
+        overrides.orientation = Some(Orientation::Cw90);
+
+        let params = effective_params(&roll, &roll.frames[0]);
+
+        assert_eq!(params.exposure, -1.0);
+        assert_eq!(params.tint, 0.2);
+        assert_eq!(params.orientation, Orientation::Cw90);
+    }
+
+    #[test]
+    fn a_rotation_override_keeps_the_detected_crop() {
+        let mut roll = roll();
+        roll.frames[0].overrides.rotation = Some(1.0);
+        roll.frames[1].overrides.rotation = Some(1.0);
+
+        assert_eq!(
+            effective_params(&roll, &roll.frames[0]).crop,
+            Some((rect(0.1, 0.1, 0.8, 0.7), 1.0))
+        );
+        assert_eq!(
+            effective_params(&roll, &roll.frames[1]).crop,
+            Some((FULL_SCAN, 1.0))
+        );
+    }
+
+    #[test]
+    fn the_crop_offset_moves_each_detected_crop() {
+        let mut roll = roll();
+        roll.crop = Some(rect(0.2, 0.2, 0.6, 0.6));
+        roll.crop_offset = Some(CropOffset {
+            x: -0.05,
+            y: -0.2,
+            width: 0.1,
+            height: 0.1,
+            rotation: 0.3,
+        });
+
+        let (crop, angle) = effective_params(&roll, &roll.frames[0]).crop.unwrap();
+
+        // The top edge stops at the scan border.
+        let expected = rect(0.05, 0.0, 0.9, 0.7);
+        for (got, want) in [
+            (crop.x, expected.x),
+            (crop.y, expected.y),
+            (crop.width, expected.width),
+            (crop.height, expected.height),
+            (angle, 0.5),
+        ] {
+            assert!((got - want).abs() < 1e-6, "{crop:?} {angle}");
+        }
+        // A frame without detection uses the manual roll crop.
+        assert_eq!(
+            effective_params(&roll, &roll.frames[1]).crop,
+            Some((rect(0.2, 0.2, 0.6, 0.6), 0.0))
+        );
+    }
+
+    #[test]
+    fn the_offset_between_two_crops_gives_the_second_crop_back() {
+        let from = (rect(0.11, 0.13, 0.78, 0.74), 0.2);
+        let to = (rect(0.1, 0.12, 0.8, 0.76), 0.4);
+
+        let (rect, angle) = offset_crop(from, crop_offset(from, to));
+
+        assert!((rect.x - 0.1).abs() < 1e-6 && (rect.width - 0.8).abs() < 1e-6);
+        assert!((rect.y - 0.12).abs() < 1e-6 && (rect.height - 0.76).abs() < 1e-6);
+        assert!((angle - 0.4).abs() < 1e-6);
+    }
+}
