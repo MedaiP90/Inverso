@@ -1,5 +1,8 @@
 //! The steps from a scan file to the final image of one frame.
 
+use std::path::Path;
+use std::sync::Arc;
+
 use inverso_core::{
     C41Params, DEFAULT_BASE_PERCENTILE, FlatField, LinearImage, Matrix3, OutputColorSpace,
     OutputTransform, ToneLut, crop_rotate, density, downscale, frame_sample_in_rect,
@@ -46,15 +49,10 @@ impl Rendered {
 /// Output color space until the export settings exist.
 pub(crate) const OUTPUT_SPACE: OutputColorSpace = OutputColorSpace::Srgb;
 
-/// Reads the flat-field photo of the roll, if it has one.
-pub(crate) fn load_flat_field(roll: &Roll) -> Result<Option<FlatField>, EngineError> {
-    let Some(path) = &roll.flat_field else {
-        return Ok(None);
-    };
+/// Reads the flat-field photo at `path`.
+pub(crate) fn load_flat_field(path: &Path) -> Result<FlatField, EngineError> {
     let photo = inverso_io::decode(path).map_err(EngineError::FlatFieldDecode)?;
-    FlatField::from_image(&photo.camera_image.image)
-        .map(Some)
-        .map_err(EngineError::FlatField)
+    FlatField::from_image(&photo.camera_image.image).map_err(EngineError::FlatField)
 }
 
 /// Returns the frame of `roll` at `index`, or an error if there is none.
@@ -136,18 +134,18 @@ pub(crate) fn convert(
 pub(crate) struct Pipeline<'a> {
     roll: &'a Roll,
     params: C41Params,
-    flat: Option<FlatField>,
+    flat: Option<Arc<FlatField>>,
     curve: ToneLut,
 }
 
 impl<'a> Pipeline<'a> {
-    /// Prepares the conversion. It reads the flat-field photo.
-    pub fn new(roll: &'a Roll) -> Result<Self, EngineError> {
+    /// Prepares the conversion with the flat field of the roll.
+    pub fn new(roll: &'a Roll, flat: Option<Arc<FlatField>>) -> Result<Self, EngineError> {
         let params = roll.c41.ok_or(EngineError::NotAnalyzed)?;
         Ok(Self {
             roll,
             params,
-            flat: load_flat_field(roll)?,
+            flat,
             curve: roll.curve.lut(),
         })
     }

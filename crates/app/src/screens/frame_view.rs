@@ -6,8 +6,8 @@ use std::thread;
 
 use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{button, center, column, container, image, row, stack, text, toggler};
-use iced::{Element, Length, Point, Rectangle, Size, Task};
+use iced::widget::{button, center, column, container, image, row, space, stack, text, toggler};
+use iced::{Color, Element, Length, Point, Rectangle, Size, Task, Theme, border};
 use inverso_engine::{Engine, RenderSize};
 use inverso_project::Roll;
 
@@ -50,6 +50,8 @@ pub struct Shown {
 #[derive(Debug)]
 pub struct State {
     roll: Roll,
+    /// One engine for all renders, so it keeps the flat field of the roll.
+    engine: Engine,
     /// The last image that the user asked for.
     wanted: Request,
     /// A request that waits for the running render.
@@ -91,6 +93,7 @@ impl State {
         };
         let mut state = Self {
             roll,
+            engine: Engine::default(),
             wanted,
             queued: None,
             running: None,
@@ -146,7 +149,7 @@ impl State {
 impl State {
     fn image_area(&self) -> Element<'_, Message> {
         let content: Element<'_, Message> = match &self.shown {
-            None if self.running.is_some() => center(text("Rendering…")).into(),
+            None if self.running.is_some() => Element::from(space()),
             None => center(text("No image.")).into(),
             Some(shown) => {
                 let image = ImageView::new(&shown.handle, shown.size, self.viewport)
@@ -164,11 +167,35 @@ impl State {
                 }
             }
         };
+        let content = match self.loading_text() {
+            Some(loading) => stack![content, loading_badge(loading)].into(),
+            None => content,
+        };
         container(content)
             .width(Length::Fill)
             .height(Length::Fill)
             .clip(true)
             .into()
+    }
+
+    /// What the running render loads, for the user; `None` if nothing loads.
+    fn loading_text(&self) -> Option<String> {
+        self.running?;
+        let number = self.roll.frames.get(self.wanted.frame)?.number;
+        Some(match self.wanted {
+            Request {
+                full_resolution: true,
+                ..
+            } => "Loading full resolution…".to_owned(),
+            Request {
+                stage: Stage::Before,
+                ..
+            } => format!("Loading negative of frame {number}…"),
+            Request {
+                stage: Stage::After,
+                ..
+            } => format!("Loading frame {number}…"),
+        })
     }
 
     fn panel(&self) -> Element<'_, Message> {
@@ -182,11 +209,6 @@ impl State {
         let zoom = match self.viewport.chosen_scale() {
             Some(scale) => format!("Zoom {:.0}%", scale * 100.0),
             None => "Zoom: fit".to_owned(),
-        };
-        let status = if self.running.is_some() {
-            "Rendering…"
-        } else {
-            ""
         };
         column![
             button("Back to roll grid").on_press(Message::BackToGrid),
@@ -208,7 +230,6 @@ impl State {
             ]
             .spacing(8),
             text(zoom),
-            text(status),
         ]
         .spacing(12)
         .width(PANEL_WIDTH)
@@ -278,7 +299,7 @@ impl State {
             return Task::none();
         };
         self.running = Some(request);
-        render(self.roll.clone(), request)
+        render(self.engine.clone(), self.roll.clone(), request)
     }
 
     /// Shows a finished render, unless the user asked for another image
@@ -334,11 +355,11 @@ impl State {
 
 /// Renders the image of `request` on its own thread, because the CPU work
 /// must not block the async executor of the window.
-fn render(roll: Roll, request: Request) -> Task<Message> {
+fn render(engine: Engine, roll: Roll, request: Request) -> Task<Message> {
     Task::perform(
         async move {
             let (sender, receiver) = oneshot::channel();
-            thread::spawn(move || _ = sender.send(render_image(&roll, request)));
+            thread::spawn(move || _ = sender.send(render_image(&engine, &roll, request)));
             receiver
                 .await
                 .unwrap_or_else(|_| Err("the render stopped unexpectedly".to_owned()))
@@ -347,14 +368,13 @@ fn render(roll: Roll, request: Request) -> Task<Message> {
     )
 }
 
-fn render_image(roll: &Roll, request: Request) -> Result<Shown, String> {
+fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown, String> {
     let size = if request.full_resolution {
         RenderSize::Full
     } else {
         RenderSize::LongSide(PREVIEW_LONG_SIDE)
     };
     tracing::info!(?request, "rendering frame");
-    let engine = Engine::default();
     let (rendered, rgba) = match request.stage {
         Stage::Before => {
             let rendered = engine
@@ -376,6 +396,20 @@ fn render_image(roll: &Roll, request: Request) -> Result<Shown, String> {
         handle: image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels),
         size: Size::new(rendered.full_width as f32, rendered.full_height as f32),
     })
+}
+
+/// A dimmed layer with `label` in the middle, over the image that loads.
+fn loading_badge<'a>(label: String) -> Element<'a, Message> {
+    let badge = container(text(label).size(20))
+        .padding([12, 20])
+        .style(|theme: &Theme| container::Style {
+            background: Some(theme.palette().background.into()),
+            border: border::rounded(8),
+            ..container::Style::default()
+        });
+    center(badge)
+        .style(|_| container::Style::default().background(Color::BLACK.scale_alpha(0.4)))
+        .into()
 }
 
 #[cfg(test)]

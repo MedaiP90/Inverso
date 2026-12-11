@@ -50,3 +50,13 @@ all = { level = "warn", priority = -1 }
 [workspace.lints.cargo]
 # shortcut: some pinned versions have no user yet; set back to "warn" when every workspace dependency is used.
 unused_workspace_dependencies = "allow"
+
+# Debug builds of the image code are too slow to use the app (a RAW decode
+# takes about 10 s instead of 1 s). Dependencies are built once, so full
+# optimization costs little build time; workspace crates get light
+# optimization and keep fast rebuilds.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

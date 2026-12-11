@@ -211,6 +211,36 @@ fn render_negative_gives_the_uncropped_scan() {
 }
 
 #[test]
+fn the_engine_decodes_the_flat_field_photo_once() {
+    let dir = test_dir("flat-cache");
+    let mut roll = negative_roll(&dir);
+    let flat_path = dir.join("flat.tif");
+    // An even flat field (same aspect ratio as the scans) changes nothing.
+    let flat = LinearImage::try_new(SCAN.0, SCAN.1, vec![0.5; SCAN.0 * SCAN.1 * 3]).unwrap();
+    inverso_io::export_tiff16(
+        &map(&flat, srgb_encode),
+        OutputColorSpace::Srgb,
+        &flat_path,
+        &[],
+        TiffOptions::default(),
+    )
+    .unwrap();
+    roll.flat_field = Some(flat_path.clone());
+    let engine = Engine::default();
+    engine
+        .render_negative(&roll, 0, RenderSize::LongSide(60))
+        .unwrap();
+
+    fs::remove_file(&flat_path).unwrap();
+
+    // The photo is gone, so this works only with the cached flat field.
+    engine
+        .render_negative(&roll, 1, RenderSize::LongSide(60))
+        .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_crop_taller_than_wide_gives_a_landscape_output() {
     let dir = test_dir("portrait");
     let mut roll = negative_roll(&dir);

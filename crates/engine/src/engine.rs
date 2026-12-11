@@ -3,9 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use inverso_core::{
-    C41Params, DensityHistogram, FilmBase, LinearImage, Matrix3, density, downscale,
+    C41Params, DensityHistogram, FilmBase, FlatField, LinearImage, Matrix3, density, downscale,
 };
 use inverso_detect::{DetectParams, FrameFormat, FrameMasks, Polarity, RollDetection};
 use inverso_io::TiffOptions;
@@ -94,17 +95,49 @@ pub struct ExportReport {
     pub cancelled: bool,
 }
 
+/// A decoded flat field and the path of its photo.
+type CachedFlatField = (PathBuf, Arc<FlatField>);
+
 /// Runs the roll operations. The command line and the app share it, so
 /// both give the same result.
 #[derive(Clone, Debug, Default)]
 pub struct Engine {
     options: EngineOptions,
+    /// The last flat field, by the path of its photo. A viewer renders many
+    /// frames, and the decode of the photo takes as long as a frame.
+    flat_cache: Arc<Mutex<Option<CachedFlatField>>>,
 }
 
 impl Engine {
     /// Makes an engine with the given settings.
     pub fn new(options: EngineOptions) -> Self {
-        Self { options }
+        Self {
+            options,
+            flat_cache: Arc::default(),
+        }
+    }
+
+    /// The flat field of `roll`, if it has one: from the cache if the
+    /// photo path is the same, else decoded and kept.
+    fn flat_field(&self, roll: &Roll) -> Result<Option<Arc<FlatField>>, EngineError> {
+        let Some(path) = &roll.flat_field else {
+            return Ok(None);
+        };
+        // The lock stays held during the decode, so parallel renders
+        // decode the photo only once. A panic during the decode leaves
+        // the cache as it was, so a poisoned lock is safe to use.
+        let mut cache = self
+            .flat_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((cached, flat)) = cache.as_ref()
+            && cached == path
+        {
+            return Ok(Some(Arc::clone(flat)));
+        }
+        let flat = Arc::new(load_flat_field(path)?);
+        *cache = Some((path.clone(), Arc::clone(&flat)));
+        Ok(Some(flat))
     }
 
     /// Finds the roll parameters: decodes all frames, applies the flat
@@ -140,13 +173,13 @@ impl Engine {
         if roll.frames.is_empty() {
             return Err(EngineError::NoFrames);
         }
-        let flat = load_flat_field(roll)?;
+        let flat = self.flat_field(roll)?;
         let indices: Vec<usize> = (0..roll.frames.len()).collect();
         let shared: &Roll = roll;
         let results = self.run_frames(Step::Decode, &indices, &progress, cancel, |index| {
             frame_stats(
                 shared,
-                flat.as_ref(),
+                flat.as_deref(),
                 &shared.frames[index],
                 ANALYSIS_LONG_SIDE,
             )
@@ -224,8 +257,7 @@ impl Engine {
         frame_index: usize,
         size: RenderSize,
     ) -> Result<Rendered, EngineError> {
-        // shortcut: the flat field is decoded again for each call; cache it when the app renders many frames.
-        let pipeline = Pipeline::new(roll)?;
+        let pipeline = Pipeline::new(roll, self.flat_field(roll)?)?;
         Ok(pipeline.develop(pipeline.frame(frame_index)?, size)?)
     }
 
@@ -244,7 +276,7 @@ impl Engine {
         size: RenderSize,
     ) -> Result<Rendered, EngineError> {
         let frame = frame_at(roll, frame_index)?;
-        let flat = load_flat_field(roll)?;
+        let flat = self.flat_field(roll)?;
         let decoded = inverso_io::decode(&frame.source).map_err(FrameError::from)?;
         // The flat field is smooth, so it is applied after the downscale.
         let mut rendered = Rendered::new(decoded.camera_image.image, size);
@@ -275,7 +307,7 @@ impl Engine {
         progress: impl Fn(Progress) + Sync,
         cancel: &AtomicBool,
     ) -> Result<ExportReport, EngineError> {
-        let pipeline = Pipeline::new(roll)?;
+        let pipeline = Pipeline::new(roll, self.flat_field(roll)?)?;
         for &index in frames {
             pipeline.frame(index)?;
         }
