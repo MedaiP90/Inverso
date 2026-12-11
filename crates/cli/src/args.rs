@@ -1,0 +1,195 @@
+//! Command-line arguments.
+
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use inverso_project::NormRect;
+
+/// Batch conversion of scanned film negatives without the GUI.
+#[derive(Debug, Parser)]
+#[command(name = "inverso-cli", version, about)]
+pub struct Cli {
+    /// Show more log messages (-v debug, -vv trace). `RUST_LOG` overrides it.
+    #[arg(short, long, action = ArgAction::Count, global = true)]
+    pub verbose: u8,
+
+    /// Show fewer log messages (-q warnings, -qq errors only).
+    #[arg(short, long, action = ArgAction::Count, global = true, conflicts_with = "verbose")]
+    pub quiet: u8,
+
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Convert a roll of negatives to positive 16-bit TIFF files.
+    Convert(ConvertArgs),
+    /// Detect the rotation and the crop of each frame, without a conversion.
+    Detect(DetectArgs),
+}
+
+/// Arguments of `detect`.
+#[derive(Debug, Args)]
+pub struct DetectArgs {
+    /// One folder (all supported files, sorted by name) or a list of files.
+    #[arg(required = true)]
+    pub inputs: Vec<PathBuf>,
+
+    /// Film process of the roll. It sets the polarity of the detection.
+    #[arg(long, value_enum, default_value = "c41")]
+    pub film: FilmTypeArg,
+
+    /// Write PNG images of each detection step to this folder.
+    #[arg(long, value_name = "DIR")]
+    pub debug: Option<PathBuf>,
+
+    /// Write the roll detection result as JSON to this file.
+    #[arg(long, value_name = "FILE")]
+    pub json: Option<PathBuf>,
+}
+
+/// Arguments of `convert`. The roll comes from the input files or from a
+/// project file; the roll settings given here replace those of the project.
+#[derive(Debug, Args)]
+pub struct ConvertArgs {
+    /// One folder (all supported files, sorted by name) or a list of files.
+    #[arg(required_unless_present = "project", conflicts_with = "project")]
+    pub inputs: Vec<PathBuf>,
+
+    /// Project file (`roll.inverso.toml`) to convert instead of input files.
+    #[arg(long, value_name = "FILE")]
+    pub project: Option<PathBuf>,
+
+    /// Film process of the roll.
+    #[arg(long = "type", value_enum, required_unless_present = "project")]
+    pub film_type: Option<FilmTypeArg>,
+
+    /// Output folder. It is created if it does not exist.
+    #[arg(long, value_name = "DIR")]
+    pub out: PathBuf,
+
+    /// Photo of the light source without film, for the flat-field correction.
+    #[arg(long, value_name = "FILE")]
+    pub flat_field: Option<PathBuf>,
+
+    /// Area with only film base, normalized `x,y,w,h` (0.0–1.0).
+    #[arg(long, value_name = "X,Y,W,H", value_parser = parse_norm_rect)]
+    pub base_rect: Option<NormRect>,
+
+    /// Crop of all frames, normalized `x,y,w,h` (0.0–1.0) before the rotation.
+    /// It replaces the detected crop.
+    #[arg(long, value_name = "X,Y,W,H", value_parser = parse_norm_rect)]
+    pub crop: Option<NormRect>,
+
+    /// Rotation of the crop in degrees, positive = clockwise. Needs a crop.
+    #[arg(long, value_name = "DEG", allow_negative_numbers = true, value_parser = parse_degrees)]
+    pub rotate: Option<f32>,
+
+    /// Do not detect the rotation and the crop of the frames: use the
+    /// manual crop or the full scan.
+    #[arg(long)]
+    pub no_detect: bool,
+
+    /// Write the roll and its analysis to this project file.
+    #[arg(long, value_name = "FILE")]
+    pub save_project: Option<PathBuf>,
+
+    /// Number of worker threads (default: all cores).
+    #[arg(long, value_name = "N")]
+    pub jobs: Option<NonZeroUsize>,
+}
+
+/// Film processes that the command line knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum FilmTypeArg {
+    /// Color negative.
+    C41,
+    /// Black-and-white negative (not supported yet).
+    Bw,
+    /// Color slide (not supported yet).
+    E6,
+}
+
+/// Reads `x,y,w,h` as a rectangle that is fully inside the image.
+fn parse_norm_rect(text: &str) -> Result<NormRect, String> {
+    let values = text
+        .split(',')
+        .map(|part| part.trim().parse::<f32>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| format!("{error}: expected four numbers x,y,w,h"))?;
+    let [x, y, width, height] = values[..] else {
+        return Err(format!(
+            "expected four numbers x,y,w,h, got {}",
+            values.len()
+        ));
+    };
+    let inside = (0.0..1.0).contains(&x)
+        && (0.0..1.0).contains(&y)
+        && width > 0.0
+        && height > 0.0
+        && x + width <= 1.0
+        && y + height <= 1.0;
+    if !inside {
+        return Err("the rectangle must be inside 0.0–1.0 and not empty".into());
+    }
+    Ok(NormRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+fn parse_degrees(text: &str) -> Result<f32, String> {
+    match text.parse::<f32>() {
+        Ok(degrees) if degrees.is_finite() => Ok(degrees),
+        _ => Err(format!("{text} is not a finite angle in degrees")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn norm_rect_reads_four_values() {
+        let rect = parse_norm_rect("0.1, 0.2,0.5,0.6").unwrap();
+        assert_eq!(
+            rect,
+            NormRect {
+                x: 0.1,
+                y: 0.2,
+                width: 0.5,
+                height: 0.6
+            }
+        );
+    }
+
+    #[test]
+    fn norm_rect_refuses_bad_input() {
+        for text in [
+            "0.1,0.2,0.5",
+            "a,b,c,d",
+            "0.6,0,0.5,1",
+            "0,0,0,1",
+            "-0.1,0,0.5,0.5",
+        ] {
+            assert!(parse_norm_rect(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn degrees_must_be_finite() {
+        assert_eq!(parse_degrees("-1.5"), Ok(-1.5));
+        assert!(parse_degrees("NaN").is_err());
+        assert!(parse_degrees("inf").is_err());
+    }
+
+    #[test]
+    fn arguments_are_consistent() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+}

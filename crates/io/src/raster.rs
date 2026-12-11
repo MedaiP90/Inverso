@@ -1,0 +1,423 @@
+//! TIFF and JPEG decoding: pixel values plus ICC profile to linear RGB.
+
+use std::io::Cursor;
+use std::path::Path;
+
+use image::codecs::jpeg::JpegDecoder;
+use image::{DynamicImage, ImageDecoder};
+use inverso_core::{CameraImage, LinearImage};
+use tiff::decoder::{Decoder, DecodingResult, Limits};
+use tiff::tags::Tag;
+use tiff::{ColorType, TiffError};
+
+use crate::decode::source_info_from_tiff;
+use crate::icc::ColorEncoding;
+use crate::{DecodeError, DecodeWarning, DecodedFrame, SourceKind};
+
+/// Encoded sample values of a file, before linearization.
+enum Samples {
+    U8(Vec<u8>),
+    U16(Vec<u16>),
+    F32(Vec<f32>),
+}
+
+/// Decoded pixels of a gray (1 channel) or RGB (3 channels) file.
+struct Raster {
+    width: usize,
+    height: usize,
+    channels: usize,
+    samples: Samples,
+}
+
+/// Decodes an 8/16-bit integer or 32-bit float TIFF, gray or RGB.
+///
+/// The embedded ICC profile gives the curves and the matrix. Without a
+/// profile, the decoder uses sRGB and adds a warning.
+pub(crate) fn decode_tiff(path: &Path, bytes: &[u8]) -> Result<DecodedFrame, DecodeError> {
+    let tiff_error = |error| tiff_error(path, error);
+    let mut decoder = Decoder::new(Cursor::new(bytes))
+        .map_err(tiff_error)?
+        .with_limits(Limits::unlimited());
+    let (width, height) = decoder.dimensions().map_err(tiff_error)?;
+    let channels = match decoder.colortype().map_err(tiff_error)? {
+        ColorType::Gray(_) => 1,
+        ColorType::RGB(_) => 3,
+        other => {
+            return Err(DecodeError::unsupported_format(
+                path,
+                format!("TIFF color type {other:?}, only gray and RGB are supported"),
+            ));
+        }
+    };
+    let icc = decoder
+        .find_tag(Tag::IccProfile)
+        .map_err(tiff_error)?
+        .map(|value| value.into_u8_vec())
+        .transpose()
+        .map_err(tiff_error)?;
+    let samples = match decoder.read_image().map_err(tiff_error)? {
+        DecodingResult::U8(values) => Samples::U8(values),
+        DecodingResult::U16(values) => Samples::U16(values),
+        DecodingResult::F32(values) => Samples::F32(values),
+        _ => {
+            return Err(DecodeError::unsupported_format(
+                path,
+                "TIFF sample type, only 8/16-bit integer and 32-bit float are supported",
+            ));
+        }
+    };
+    let raster = Raster {
+        width: width as usize,
+        height: height as usize,
+        channels,
+        samples,
+    };
+
+    let mut warnings = Vec::new();
+    let encoding = match icc {
+        Some(icc) => ColorEncoding::from_icc(path, &icc, channels)?,
+        None => {
+            warnings.push(DecodeWarning::MissingIccProfile);
+            ColorEncoding::srgb()
+        }
+    };
+    Ok(DecodedFrame {
+        camera_image: linear_image(path, raster, encoding)?,
+        kind: SourceKind::Tiff,
+        white_balance: [1.0; 3],
+        warnings,
+        source_info: source_info_from_tiff(bytes),
+    })
+}
+
+/// Decodes a JPEG file. The ICC profile gives the curves and the matrix;
+/// without a profile the file is sRGB, as the JPEG convention says.
+pub(crate) fn decode_jpeg(path: &Path, bytes: &[u8]) -> Result<DecodedFrame, DecodeError> {
+    let image_error = |source| DecodeError::corrupt(path, source);
+    let mut decoder = JpegDecoder::new(Cursor::new(bytes)).map_err(image_error)?;
+    let icc = decoder.icc_profile().map_err(image_error)?;
+    let exif = decoder.exif_metadata().ok().flatten();
+    let decoded = DynamicImage::from_decoder(decoder).map_err(image_error)?;
+    let (width, height) = (decoded.width() as usize, decoded.height() as usize);
+    let (channels, samples) = match decoded {
+        DynamicImage::ImageLuma8(buffer) => (1, buffer.into_raw()),
+        other => (3, other.into_rgb8().into_raw()),
+    };
+    let raster = Raster {
+        width,
+        height,
+        channels,
+        samples: Samples::U8(samples),
+    };
+    let encoding = match icc {
+        Some(icc) => ColorEncoding::from_icc(path, &icc, channels)?,
+        None => ColorEncoding::srgb(),
+    };
+    Ok(DecodedFrame {
+        camera_image: linear_image(path, raster, encoding)?,
+        kind: SourceKind::Jpeg,
+        white_balance: [1.0; 3],
+        warnings: vec![DecodeWarning::CameraToneCurve],
+        source_info: exif
+            .map(|exif| source_info_from_tiff(exif.strip_prefix(b"Exif\0\0").unwrap_or(&exif)))
+            .unwrap_or_default(),
+    })
+}
+
+/// Linearizes the samples with the curves and attaches the matrix.
+fn linear_image(
+    path: &Path,
+    raster: Raster,
+    encoding: ColorEncoding,
+) -> Result<CameraImage, DecodeError> {
+    let channels = raster.channels;
+    let curves = &encoding.curves;
+    let data = match &raster.samples {
+        Samples::U8(values) => {
+            let tables = lookup_tables(&encoding, u8::MAX.into());
+            to_rgb(values, channels, |c, v| tables[c][usize::from(v)])
+        }
+        Samples::U16(values) => {
+            let tables = lookup_tables(&encoding, u16::MAX);
+            to_rgb(values, channels, |c, v| tables[c][usize::from(v)])
+        }
+        Samples::F32(values) => to_rgb(values, channels, |c, v| curves[c].linearize(v)),
+    };
+    let image = LinearImage::try_new(raster.width, raster.height, data)
+        .map_err(|source| DecodeError::corrupt(path, source))?;
+    Ok(CameraImage {
+        image,
+        camera_to_xyz: encoding.to_xyz,
+    })
+}
+
+/// One table per channel for integer samples 0..=`max`: much faster than a
+/// curve evaluation for every sample.
+fn lookup_tables(encoding: &ColorEncoding, max: u16) -> [Vec<f32>; 3] {
+    encoding.curves.each_ref().map(|curve| {
+        (0..=max)
+            .map(|value| curve.linearize(f32::from(value) / f32::from(max)))
+            .collect()
+    })
+}
+
+/// Makes interleaved RGB. Gray data gets the same value in all channels.
+fn to_rgb<T: Copy>(samples: &[T], channels: usize, linear: impl Fn(usize, T) -> f32) -> Vec<f32> {
+    let mut rgb = Vec::with_capacity(samples.len() / channels * 3);
+    for pixel in samples.chunks_exact(channels) {
+        if channels == 1 {
+            rgb.extend([linear(0, pixel[0]); 3]);
+        } else {
+            rgb.extend((0..3).map(|c| linear(c, pixel[c])));
+        }
+    }
+    rgb
+}
+
+fn tiff_error(path: &Path, error: TiffError) -> DecodeError {
+    match error {
+        TiffError::UnsupportedError(_) => DecodeError::unsupported_format(path, error.to_string()),
+        _ => DecodeError::corrupt(path, error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use image::codecs::jpeg::JpegEncoder;
+    use image::{ExtendedColorType, ImageEncoder};
+    use inverso_core::Matrix3;
+    use inverso_core::color::{SRGB_TO_XYZ, srgb_decode, srgb_encode};
+    use lcms2::{CIExyY, CIExyYTRIPLE, Profile, TagSignature, ToneCurve};
+    use tiff::encoder::TiffEncoder;
+    use tiff::encoder::colortype::{self, ColorType as EncoderColorType};
+
+    use super::*;
+
+    const D65: CIExyY = CIExyY {
+        x: 0.3127,
+        y: 0.3290,
+        Y: 1.0,
+    };
+    const PATH: &str = "test.tif";
+
+    fn srgb_primaries() -> CIExyYTRIPLE {
+        CIExyYTRIPLE {
+            Red: CIExyY {
+                x: 0.64,
+                y: 0.33,
+                Y: 1.0,
+            },
+            Green: CIExyY {
+                x: 0.30,
+                y: 0.60,
+                Y: 1.0,
+            },
+            Blue: CIExyY {
+                x: 0.15,
+                y: 0.06,
+                Y: 1.0,
+            },
+        }
+    }
+
+    fn linear_rgb_profile() -> Vec<u8> {
+        let linear = ToneCurve::new(1.0);
+        Profile::new_rgb(&D65, &srgb_primaries(), &[&linear, &linear, &linear])
+            .unwrap()
+            .icc()
+            .unwrap()
+    }
+
+    fn gray_profile(gamma: f64) -> Vec<u8> {
+        Profile::new_gray(&D65, &ToneCurve::new(gamma))
+            .unwrap()
+            .icc()
+            .unwrap()
+    }
+
+    /// Writes a TIFF in memory, with an optional ICC profile and camera make.
+    fn tiff_bytes<C: EncoderColorType>(width: u32, data: &[C::Inner], icc: Option<&[u8]>) -> Vec<u8>
+    where
+        [C::Inner]: tiff::encoder::TiffValue,
+    {
+        let height = (data.len() / C::BITS_PER_SAMPLE.len()) as u32 / width;
+        let mut out = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut out).unwrap();
+        let mut image = encoder.new_image::<C>(width, height).unwrap();
+        image.encoder().write_tag(Tag::Make, "Fujifilm").unwrap();
+        if let Some(icc) = icc {
+            image.encoder().write_tag(Tag::IccProfile, icc).unwrap();
+        }
+        image.write_data(data).unwrap();
+        out.into_inner()
+    }
+
+    fn jpeg_bytes(pixel: &[u8], color: ExtendedColorType, icc: Option<Vec<u8>>) -> Vec<u8> {
+        let data: Vec<u8> = pixel
+            .iter()
+            .copied()
+            .cycle()
+            .take(pixel.len() * 64)
+            .collect();
+        let mut out = Vec::new();
+        let mut encoder = JpegEncoder::new_with_quality(&mut out, 100);
+        if let Some(icc) = icc {
+            encoder.set_icc_profile(icc).unwrap();
+        }
+        encoder.write_image(&data, 8, 8, color).unwrap();
+        out
+    }
+
+    fn assert_pixel(frame: &DecodedFrame, x: usize, want: [f32; 3], tolerance: f32) {
+        let got = frame.camera_image.image.pixel(x, 0).unwrap();
+        for (g, w) in got.iter().zip(want) {
+            assert!(
+                (g - w).abs() < tolerance,
+                "pixel {x} is {got:?}, expected {want:?}"
+            );
+        }
+    }
+
+    fn assert_matrix_close(got: Matrix3, want: Matrix3) {
+        for (g, w) in got.0.iter().flatten().zip(want.0.iter().flatten()) {
+            assert!((g - w).abs() < 2e-3, "matrix {got:?} is not {want:?}");
+        }
+    }
+
+    #[test]
+    fn tiff_8_bit_rgb_with_srgb_profile_is_linearized() {
+        let icc = Profile::new_srgb().icc().unwrap();
+        let bytes = tiff_bytes::<colortype::RGB8>(2, &[0, 128, 255, 255, 64, 0], Some(&icc));
+
+        let frame = decode_tiff(Path::new(PATH), &bytes).unwrap();
+
+        let mid = srgb_decode(128.0 / 255.0);
+        assert_pixel(&frame, 0, [0.0, mid, 1.0], 1e-3);
+        assert_pixel(&frame, 1, [1.0, srgb_decode(64.0 / 255.0), 0.0], 1e-3);
+        assert_matrix_close(frame.camera_image.camera_to_xyz, SRGB_TO_XYZ);
+        assert!(frame.warnings.is_empty());
+        assert_eq!(frame.kind, SourceKind::Tiff);
+        assert_eq!(frame.source_info.make.as_deref(), Some("Fujifilm"));
+    }
+
+    #[test]
+    fn tiff_8_bit_rgb_without_profile_is_srgb_with_warning() {
+        let bytes = tiff_bytes::<colortype::RGB8>(1, &[128, 128, 128], None);
+
+        let frame = decode_tiff(Path::new(PATH), &bytes).unwrap();
+
+        assert_pixel(&frame, 0, [srgb_decode(128.0 / 255.0); 3], 1e-6);
+        assert_eq!(frame.camera_image.camera_to_xyz, SRGB_TO_XYZ);
+        assert_eq!(frame.warnings, [DecodeWarning::MissingIccProfile]);
+    }
+
+    #[test]
+    fn tiff_16_bit_rgb_with_linear_profile_keeps_values() {
+        let icc = linear_rgb_profile();
+        let bytes = tiff_bytes::<colortype::RGB16>(1, &[0, 32768, 65535], Some(&icc));
+
+        let frame = decode_tiff(Path::new(PATH), &bytes).unwrap();
+
+        assert_pixel(&frame, 0, [0.0, 0.5, 1.0], 1e-4);
+        assert_matrix_close(frame.camera_image.camera_to_xyz, SRGB_TO_XYZ);
+    }
+
+    #[test]
+    fn tiff_16_bit_gray_with_gamma_profile_fills_all_channels() {
+        let icc = gray_profile(2.2);
+        let bytes = tiff_bytes::<colortype::Gray16>(1, &[32768], Some(&icc));
+
+        let frame = decode_tiff(Path::new(PATH), &bytes).unwrap();
+
+        assert_pixel(&frame, 0, [0.5_f32.powf(2.2); 3], 1e-3);
+        assert!(frame.warnings.is_empty());
+    }
+
+    #[test]
+    fn tiff_32_bit_float_rgb_with_linear_profile_keeps_values() {
+        let icc = linear_rgb_profile();
+        let bytes = tiff_bytes::<colortype::RGB32Float>(1, &[0.1, 0.5, 0.9], Some(&icc));
+
+        let frame = decode_tiff(Path::new(PATH), &bytes).unwrap();
+
+        assert_pixel(&frame, 0, [0.1, 0.5, 0.9], 1e-4);
+    }
+
+    #[test]
+    fn tiff_32_bit_float_gray_without_profile_is_srgb() {
+        let bytes = tiff_bytes::<colortype::Gray32Float>(2, &[0.25, 0.75], None);
+
+        let frame = decode_tiff(Path::new(PATH), &bytes).unwrap();
+
+        assert_pixel(&frame, 0, [srgb_decode(0.25); 3], 1e-6);
+        assert_pixel(&frame, 1, [srgb_decode(0.75); 3], 1e-6);
+        assert_eq!(frame.warnings, [DecodeWarning::MissingIccProfile]);
+    }
+
+    #[test]
+    fn tiff_with_lut_profile_is_unsupported() {
+        let mut profile = Profile::new_srgb();
+        profile.remove_tag(TagSignature::RedColorantTag);
+        let icc = profile.icc().unwrap();
+        let bytes = tiff_bytes::<colortype::RGB8>(1, &[1, 2, 3], Some(&icc));
+
+        let error = decode_tiff(Path::new(PATH), &bytes).unwrap_err();
+
+        assert!(
+            matches!(error, DecodeError::UnsupportedFormat { .. }),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("LUT-based"), "{error}");
+    }
+
+    #[test]
+    fn tiff_with_gray_profile_on_rgb_data_is_unsupported() {
+        let icc = gray_profile(1.0);
+        let bytes = tiff_bytes::<colortype::RGB8>(1, &[1, 2, 3], Some(&icc));
+
+        let error = decode_tiff(Path::new(PATH), &bytes).unwrap_err();
+
+        assert!(
+            matches!(error, DecodeError::UnsupportedFormat { .. }),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn truncated_tiff_is_corrupt() {
+        let bytes = tiff_bytes::<colortype::RGB8>(1, &[1, 2, 3], None);
+
+        let error = decode_tiff(Path::new(PATH), &bytes[..12]).unwrap_err();
+
+        assert!(matches!(error, DecodeError::Corrupt { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn jpeg_without_profile_uses_inverse_srgb_curve_and_warns() {
+        let bytes = jpeg_bytes(&[200, 100, 50], ExtendedColorType::Rgb8, None);
+
+        let frame = decode_jpeg(Path::new("test.jpg"), &bytes).unwrap();
+
+        let got = frame
+            .camera_image
+            .image
+            .pixel(3, 3)
+            .unwrap()
+            .map(|v| srgb_encode(v) * 255.0);
+        for (g, w) in got.iter().zip([200.0, 100.0, 50.0]) {
+            assert!((g - w).abs() < 3.0, "pixel is {got:?} in sRGB 0..255");
+        }
+        assert_eq!(frame.camera_image.camera_to_xyz, SRGB_TO_XYZ);
+        assert_eq!(frame.warnings, [DecodeWarning::CameraToneCurve]);
+        assert_eq!(frame.kind, SourceKind::Jpeg);
+    }
+
+    #[test]
+    fn jpeg_gray_with_linear_profile_keeps_values() {
+        let bytes = jpeg_bytes(&[128], ExtendedColorType::L8, Some(gray_profile(1.0)));
+
+        let frame = decode_jpeg(Path::new("test.jpg"), &bytes).unwrap();
+
+        assert_pixel(&frame, 0, [128.0 / 255.0; 3], 2.0 / 255.0);
+    }
+}

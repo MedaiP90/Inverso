@@ -1,0 +1,426 @@
+//! The roll operations: analyze, render, export.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use inverso_core::{C41Params, DensityHistogram, FilmBase, LinearImage, density};
+use inverso_detect::{DetectParams, FrameFormat, FrameMasks, Polarity, RollDetection};
+use inverso_io::TiffOptions;
+use inverso_project::{FilmFormat, FilmType, Frame, Roll};
+use rayon::prelude::*;
+
+use crate::error::{EngineError, FrameError, FrameFailure};
+use crate::pipeline::{FrameStats, OUTPUT_SPACE, Pipeline, RenderSize, crop_frame, frame_stats};
+
+/// Long side of the frame copies that the analysis keeps for the roll
+/// statistics. Enough for stable percentiles, and small enough to keep all
+/// frames of a roll in memory.
+const ANALYSIS_LONG_SIDE: usize = 1600;
+
+/// Largest density difference per channel between the film base of the
+/// film base area and the detected rebate color that is not reported.
+const BASE_DIFFERENCE_LIMIT: f32 = 0.03;
+
+/// Settings of the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EngineOptions {
+    /// Largest number of frames that are decoded at the same time. Each
+    /// full-size frame can need about 0.7 GB while it is decoded, so this
+    /// value limits the peak memory. Values below 1 count as 1.
+    pub max_parallel_frames: usize,
+    /// Detect the rotation and the crop of each frame in the analysis.
+    /// Without it, the frames use the manual roll crop or the full scan.
+    pub detect_frames: bool,
+}
+
+impl Default for EngineOptions {
+    fn default() -> Self {
+        Self {
+            max_parallel_frames: 4,
+            detect_frames: true,
+        }
+    }
+}
+
+/// Progress of a roll operation: `done` of `total` frames are complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+}
+
+/// Result of an export that was not stopped by a roll error.
+#[derive(Debug, Default)]
+pub struct ExportReport {
+    /// Files written, in the order of the requested frames.
+    pub written: Vec<PathBuf>,
+    /// Frames that failed. The other frames are exported.
+    pub failures: Vec<FrameFailure>,
+    /// `true` if the cancel flag stopped the export before all frames.
+    pub cancelled: bool,
+}
+
+/// Runs the roll operations. The command line and the app share it, so
+/// both give the same result.
+#[derive(Clone, Debug, Default)]
+pub struct Engine {
+    options: EngineOptions,
+}
+
+impl Engine {
+    /// Makes an engine with the given settings.
+    pub fn new(options: EngineOptions) -> Self {
+        Self { options }
+    }
+
+    /// Finds the roll parameters: decodes all frames, applies the flat
+    /// field, detects the rotation and the crop of each frame, estimates the
+    /// film base and the density end points inside the crops, and stores
+    /// the results in the roll (`c41`, the frame geometry, and the roll
+    /// medians of the detection).
+    ///
+    /// The film base comes from the film base area of the roll if it has
+    /// one, else from the detected rebate color, else from a high percentile
+    /// of each frame. Frames that cannot be used do not count; they are
+    /// returned. The settings of `roll` stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the roll has no frames, if the flat field
+    /// cannot be used, if all frames fail, or if the statistics fail.
+    pub fn analyze(
+        &self,
+        roll: &mut Roll,
+        progress: impl Fn(Progress) + Sync,
+    ) -> Result<Vec<FrameFailure>, EngineError> {
+        if roll.frames.is_empty() {
+            return Err(EngineError::NoFrames);
+        }
+        let flat = crate::pipeline::load_flat_field(roll)?;
+        let indices: Vec<usize> = (0..roll.frames.len()).collect();
+        let shared: &Roll = roll;
+        let results = self.run_frames(&indices, &progress, &AtomicBool::new(false), |index| {
+            frame_stats(
+                shared,
+                flat.as_ref(),
+                &shared.frames[index],
+                ANALYSIS_LONG_SIDE,
+            )
+            .map(|stats| (index, stats))
+        });
+        let (stats, failures) = split_failures(results);
+        if stats.is_empty() {
+            return Err(EngineError::AllFramesFailed(failures));
+        }
+
+        let detection = self
+            .options
+            .detect_frames
+            .then(|| detect_proxies(roll, &stats));
+        for (index, frame) in roll.frames.iter_mut().enumerate() {
+            frame.geometry = detection
+                .as_ref()
+                .and_then(|detection| detection.frames.get(index).cloned().flatten());
+        }
+        roll.detect_medians = detection.as_ref().and_then(|detection| detection.medians);
+
+        let film_base = roll_film_base(roll, &stats, detection.and_then(|d| d.film_base))?;
+        let mut histogram = DensityHistogram::default();
+        for (index, frame) in stats {
+            let cropped = crop_frame(roll, &roll.frames[index], frame.proxy);
+            histogram.add(&density(&cropped, &film_base));
+        }
+        let end_points = histogram.end_points(roll.end_point_percentiles)?;
+        tracing::info!(
+            frames = indices.len() - failures.len(),
+            failed = failures.len(),
+            ?film_base,
+            ?end_points,
+            "roll analyzed"
+        );
+        roll.c41 = Some(C41Params {
+            film_base,
+            end_points,
+        });
+        Ok(failures)
+    }
+
+    /// Converts one frame of an analyzed roll to the final image (encoded
+    /// output values in 0.0–1.0) at the requested size.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the roll is not analyzed, if the index is out of
+    /// range, or if the frame or the flat field cannot be used.
+    pub fn render(
+        &self,
+        roll: &Roll,
+        frame_index: usize,
+        size: RenderSize,
+    ) -> Result<LinearImage, EngineError> {
+        // shortcut: the flat field is decoded again for each call; cache it when the app renders many frames.
+        let pipeline = Pipeline::new(roll)?;
+        Ok(pipeline.develop(pipeline.frame(frame_index)?, size)?)
+    }
+
+    /// Exports the frames at `frames` (indices in the roll) at full
+    /// resolution as 16-bit TIFF files to `out_dir`, in parallel.
+    ///
+    /// Each file has the name of its scan with the extension `.tif`. A
+    /// frame that fails does not stop the other frames. The export checks
+    /// `cancel` before each frame; frames that already started are
+    /// completed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the roll is not analyzed, if an index is out of
+    /// range, if the output folder cannot be created, or if the flat field
+    /// cannot be used.
+    pub fn export(
+        &self,
+        roll: &Roll,
+        frames: &[usize],
+        out_dir: &Path,
+        progress: impl Fn(Progress) + Sync,
+        cancel: &AtomicBool,
+    ) -> Result<ExportReport, EngineError> {
+        let pipeline = Pipeline::new(roll)?;
+        for &index in frames {
+            pipeline.frame(index)?;
+        }
+        fs::create_dir_all(out_dir).map_err(|source| EngineError::OutputDir {
+            path: out_dir.to_owned(),
+            source,
+        })?;
+        let results = self.run_frames(frames, &progress, cancel, |index| {
+            // The indices were checked above.
+            export_frame(&pipeline, &roll.frames[index], out_dir)
+        });
+        let cancelled = results.len() < frames.len();
+        let (written, failures) = split_failures(results);
+        Ok(ExportReport {
+            written,
+            failures,
+            cancelled,
+        })
+    }
+
+    /// Detects the rotation and the crop of each frame of a roll, with the
+    /// default detection parameters and the 35mm format. `sources` are the
+    /// frame files in roll order. A frame that cannot be decoded is logged
+    /// and gets no geometry.
+    ///
+    /// With `debug_dir`, the detection writes the images of its steps to
+    /// this folder (needs the `debug-images` feature). `progress` gets the
+    /// frames of each detection pass.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `sources` is empty or if the worker threads
+    /// cannot start.
+    pub fn detect_roll(
+        &self,
+        sources: &[PathBuf],
+        polarity: Polarity,
+        debug_dir: Option<&Path>,
+        progress: impl Fn(Progress) + Sync,
+    ) -> Result<RollDetection, EngineError> {
+        if sources.is_empty() {
+            return Err(EngineError::NoFrames);
+        }
+        let load = |index: usize| {
+            let path = &sources[index];
+            crate::load_frame(path)
+                .inspect_err(|error| {
+                    tracing::warn!(path = %path.display(), %error, "frame skipped");
+                })
+                .ok()
+                .map(|decoded| decoded.camera_image.image)
+        };
+        // Each thread decodes one full-size frame, so the thread count
+        // limits the memory.
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(self.options.max_parallel_frames.max(1))
+            .build()?;
+        Ok(pool.install(|| {
+            inverso_detect::detect_roll(
+                sources.len(),
+                load,
+                polarity,
+                FrameFormat::Mm35,
+                &DetectParams::default(),
+                debug_dir,
+                |done, total| progress(Progress { done, total }),
+            )
+        }))
+    }
+
+    /// Runs `work` for each frame index and returns the results in the
+    /// order of `indices`. At most `max_parallel_frames` frames run at the
+    /// same time, to limit the memory. The steps inside each frame still use
+    /// all threads. A frame does not start after `cancel` is set.
+    fn run_frames<T: Send>(
+        &self,
+        indices: &[usize],
+        progress: &(impl Fn(Progress) + Sync),
+        cancel: &AtomicBool,
+        work: impl Fn(usize) -> T + Sync,
+    ) -> Vec<(usize, T)> {
+        let total = indices.len();
+        let done = AtomicUsize::new(0);
+        let mut results = Vec::with_capacity(total);
+        // shortcut: each chunk waits for its slowest frame; use a work queue if mixed frame sizes make this slow.
+        for chunk in indices.chunks(self.options.max_parallel_frames.max(1)) {
+            results.par_extend(chunk.par_iter().filter_map(|&index| {
+                if cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let result = work(index);
+                let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+                progress(Progress { done, total });
+                Some((index, result))
+            }));
+        }
+        results
+    }
+}
+
+/// Runs the roll detection on the analysis copies of the frames. A frame
+/// without a copy (it failed) gets no geometry.
+fn detect_proxies(roll: &Roll, stats: &[(usize, FrameStats)]) -> RollDetection {
+    let (polarity, format) = detection_kind(roll);
+    inverso_detect::detect_roll(
+        roll.frames.len(),
+        |index| {
+            stats
+                .iter()
+                .find(|(frame, _)| *frame == index)
+                .map(|(_, frame)| frame.proxy.clone())
+        },
+        polarity,
+        format,
+        &roll.detect_params,
+        None,
+        |_, _| {},
+    )
+}
+
+/// Runs the roll detection of [`Engine::analyze`] on images that are already
+/// decoded, and also returns the final masks of each frame. The polarity,
+/// the format, and the parameters come from `roll`, as in the analysis.
+///
+/// `load` gives the flat-fielded linear image of the frame at an index in
+/// `roll.frames`, or `None` for a frame that cannot be used. The test
+/// dataset uses it, because its proxies are linear TIFF files without an
+/// ICC profile that the file decoder would read as sRGB.
+pub fn detect_images(
+    roll: &Roll,
+    load: impl Fn(usize) -> Option<LinearImage> + Sync,
+) -> (RollDetection, Vec<Option<FrameMasks>>) {
+    let (polarity, format) = detection_kind(roll);
+    inverso_detect::detect_roll_with_masks(
+        roll.frames.len(),
+        load,
+        polarity,
+        format,
+        &roll.detect_params,
+        |_, _| {},
+    )
+}
+
+/// Polarity and frame format of the detection for the film of the roll.
+fn detection_kind(roll: &Roll) -> (Polarity, FrameFormat) {
+    let polarity = match roll.film {
+        FilmType::C41 => Polarity::Negative,
+    };
+    let format = match roll.format {
+        FilmFormat::Mm35 => FrameFormat::Mm35,
+    };
+    (polarity, format)
+}
+
+/// Film base of the roll: from the film base area, else from the detected
+/// rebate color, else from a high percentile of each frame.
+fn roll_film_base(
+    roll: &Roll,
+    stats: &[(usize, FrameStats)],
+    rebate: Option<[f32; 3]>,
+) -> Result<FilmBase, EngineError> {
+    let samples: Vec<[f32; 3]> = stats.iter().map(|(_, frame)| frame.base_sample).collect();
+    let rebate = rebate.map(FilmBase::try_new).transpose()?;
+    if roll.film_base_rect.is_some() {
+        let area = FilmBase::from_frame_samples(&samples)?;
+        match rebate {
+            Some(rebate) => log_base_difference(&area, &rebate),
+            None => tracing::warn!(
+                area = ?area.rgb(),
+                "no frame gives a reliable rebate color to compare with the film base area"
+            ),
+        }
+        return Ok(area);
+    }
+    if let Some(rebate) = rebate {
+        return Ok(rebate);
+    }
+    tracing::warn!(
+        "no frame gives a reliable rebate color: the film base comes from a high percentile \
+         of each frame"
+    );
+    Ok(FilmBase::from_frame_samples(&samples)?)
+}
+
+/// Compares the film base of the film base area with the detected rebate
+/// color, so a wrong area or a wrong rebate estimate becomes visible.
+fn log_base_difference(area: &FilmBase, rebate: &FilmBase) {
+    let difference: Vec<f32> = area
+        .rgb()
+        .iter()
+        .zip(rebate.rgb())
+        .map(|(a, r)| (a / r).log10())
+        .collect();
+    if difference.iter().any(|d| d.abs() > BASE_DIFFERENCE_LIMIT) {
+        tracing::warn!(
+            area = ?area.rgb(),
+            rebate = ?rebate.rgb(),
+            ?difference,
+            "the film base area and the detected rebate color differ (density per channel)"
+        );
+    } else {
+        tracing::info!(
+            ?difference,
+            "the film base area agrees with the detected rebate color"
+        );
+    }
+}
+
+/// Writes one frame and returns the path of the file.
+fn export_frame(pipeline: &Pipeline, frame: &Frame, out_dir: &Path) -> Result<PathBuf, FrameError> {
+    let image = pipeline.develop(frame, RenderSize::Full)?;
+    let stem = frame.source.file_stem().unwrap_or(frame.source.as_os_str());
+    let path = out_dir.join(stem).with_extension("tif");
+    inverso_io::export_tiff16(
+        &image,
+        OUTPUT_SPACE,
+        &path,
+        &pipeline.sources(frame),
+        TiffOptions::default(),
+    )?;
+    Ok(path)
+}
+
+/// Separates the results of the frames from the failures, and logs them.
+fn split_failures<T>(results: Vec<(usize, Result<T, FrameError>)>) -> (Vec<T>, Vec<FrameFailure>) {
+    let mut values = Vec::with_capacity(results.len());
+    let mut failures = Vec::new();
+    for (index, result) in results {
+        match result {
+            Ok(value) => values.push(value),
+            Err(error) => {
+                tracing::warn!(index, %error, "frame failed");
+                failures.push(FrameFailure { index, error });
+            }
+        }
+    }
+    (values, failures)
+}

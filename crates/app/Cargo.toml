@@ -1,0 +1,27 @@
+[package]
+name = "inverso-app"
+description = "Desktop application of Inverso, made with iced."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "inverso"
+path = "src/main.rs"
+
+[dependencies]
+inverso-core = { path = "../core" }
+inverso-engine = { path = "../engine" }
+anyhow.workspace = true
+iced.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+wgpu.workspace = true
+
+[lints]
+workspace = true

@@ -1,4 +1,10 @@
+<p align="center">
+  <img src="icon/io.github.MedaiP90.Inverso.svg" alt="Inverso icon" width="128" height="128">
+</p>
+
 # Inverso
+
+[![CI](https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml/badge.svg)](https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml)
 
 Inverso converts film negatives to positives. You scan the film with a DSLR or mirrorless camera. Then Inverso processes the full roll automatically.
 
@@ -47,6 +53,34 @@ You enter the data of the roll one time: camera, lens, film stock, ISO, lab, and
 - **Batch export** with file name templates and export presets.
 - **Command-line interface** (`inverso-cli`) for batch processing without the GUI.
 - **Undo / redo** for all changes.
+
+## Command-line usage
+
+`inverso-cli convert` converts a full roll to 16-bit TIFF files (sRGB) without the GUI. Today it supports C-41 only.
+
+```sh
+# All supported files of a folder, sorted by name:
+inverso-cli convert ./roll --type c41 --out ./positives
+
+# With a flat-field photo, a film base area, and a manual crop for all frames.
+# Rectangles are x,y,w,h in normalized coordinates (0.0–1.0) of the scan.
+inverso-cli convert ./roll --type c41 --out ./positives \
+    --flat-field ./flat.raf --base-rect 0.01,0.02,0.03,0.2 \
+    --crop 0.05,0.08,0.9,0.84 --rotate -0.4 --save-project ./roll/roll.inverso.toml
+
+# Convert a saved project again. Roll options given here replace the
+# project values (and start a new analysis).
+inverso-cli convert --project ./roll/roll.inverso.toml --out ./positives
+```
+
+| Option | Meaning |
+|---|---|
+| `--jobs <n>` | Number of worker threads (default: all cores) |
+| `-v`, `-vv` / `-q`, `-qq` | More or fewer log messages. `RUST_LOG` overrides them. |
+
+The output folder must not be a folder with input scans. Press Ctrl-C one time to stop after the frames in work, two times to quit at once.
+
+Exit codes: `0` all frames converted, `1` some frames failed or were cancelled (the command lists them), `2` invalid arguments or a fatal error.
 
 ## Platforms
 

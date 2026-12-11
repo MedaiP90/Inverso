@@ -1,0 +1,63 @@
+//! Decoding of RAW, TIFF, and JPEG files, export, metadata, and ICC profiles.
+
+mod decode;
+mod export;
+mod icc;
+mod raster;
+mod raw;
+
+pub use decode::{
+    DecodeWarning, DecodedFrame, SourceInfo, SourceKind, decode, has_supported_extension,
+};
+pub use export::{ExportError, TiffCompression, TiffOptions, export_tiff16};
+
+use std::error::Error as StdError;
+use std::path::{Path, PathBuf};
+
+/// Error when an input file cannot be decoded.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum DecodeError {
+    #[error("cannot read {path}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("cannot open {path}: unsupported format ({reason})")]
+    UnsupportedFormat { path: PathBuf, reason: String },
+
+    #[error("cannot open {path}: unsupported camera ({reason})")]
+    UnsupportedCamera { path: PathBuf, reason: String },
+
+    #[error("cannot open {path}: the file is damaged or incomplete")]
+    Corrupt {
+        path: PathBuf,
+        #[source]
+        source: Box<dyn StdError + Send + Sync>,
+    },
+}
+
+impl DecodeError {
+    pub(crate) fn unsupported_format(path: &Path, reason: impl Into<String>) -> Self {
+        Self::UnsupportedFormat {
+            path: path.to_owned(),
+            reason: reason.into(),
+        }
+    }
+
+    pub(crate) fn unsupported_camera(path: &Path, reason: impl Into<String>) -> Self {
+        Self::UnsupportedCamera {
+            path: path.to_owned(),
+            reason: reason.into(),
+        }
+    }
+
+    pub(crate) fn corrupt(path: &Path, source: impl Into<Box<dyn StdError + Send + Sync>>) -> Self {
+        Self::Corrupt {
+            path: path.to_owned(),
+            source: source.into(),
+        }
+    }
+}

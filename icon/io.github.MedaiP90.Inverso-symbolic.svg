@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <!-- Inverso symbolic icon: film tile with sprocket holes and a half-filled disc -->
+  <path fill="#2e3436" fill-rule="evenodd" d="M4 1 H12 A3 3 0 0 1 15 4 V12 A3 3 0 0 1 12 15 H4 A3 3 0 0 1 1 12 V4 A3 3 0 0 1 4 1 Z M3.5 2 h1.5 v1.5 h-1.5 Z M7.25 2 h1.5 v1.5 h-1.5 Z M11 2 h1.5 v1.5 h-1.5 Z M3.5 12.5 h1.5 v1.5 h-1.5 Z M7.25 12.5 h1.5 v1.5 h-1.5 Z M11 12.5 h1.5 v1.5 h-1.5 Z M8 4.5 A3.5 3.5 0 1 0 8 11.5 A3.5 3.5 0 1 0 8 4.5 Z"/>
+  <path fill="#2e3436" d="M8 5.5 A2.5 2.5 0 0 0 8 10.5 Z"/>
+</svg>

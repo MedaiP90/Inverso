@@ -1,0 +1,27 @@
+//! Roll operations shared by the command line and the app: analyze, render, export.
+
+mod engine;
+mod error;
+mod pipeline;
+
+use std::path::Path;
+
+pub use engine::{Engine, EngineOptions, ExportReport, Progress, detect_images};
+pub use error::{EngineError, FrameError, FrameFailure};
+pub use inverso_detect::{
+    ConfidenceFactors, DetectionFlag, FrameGeometry, FrameMasks, Mask, Polarity, RollDetection,
+    RollMedians, Side,
+};
+pub use inverso_io::{
+    DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,
+};
+pub use pipeline::RenderSize;
+
+/// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.
+///
+/// # Errors
+///
+/// Returns the decoder error if the file cannot be decoded.
+pub fn load_frame(path: &Path) -> Result<DecodedFrame, DecodeError> {
+    inverso_io::decode(path)
+}

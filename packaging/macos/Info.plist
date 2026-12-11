@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The release workflow replaces @VERSION@ with the numeric part of the package version. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>Inverso</string>
+  <key>CFBundleDisplayName</key>
+  <string>Inverso</string>
+  <key>CFBundleIdentifier</key>
+  <string>io.github.MedaiP90.Inverso</string>
+  <key>CFBundleExecutable</key>
+  <string>inverso</string>
+  <key>CFBundleIconFile</key>
+  <string>Inverso</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@VERSION@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.photography</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>

@@ -1,0 +1,71 @@
+//! Errors of the roll operations.
+
+use std::path::PathBuf;
+
+use inverso_core::{DensityError, FilmBaseError, FlatFieldError};
+use inverso_io::{DecodeError, ExportError};
+
+/// Error of one frame. It stops only that frame, not the roll operation.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FrameError {
+    #[error(transparent)]
+    Decode(#[from] DecodeError),
+
+    #[error("flat-field correction failed")]
+    FlatField(#[from] FlatFieldError),
+
+    #[error(transparent)]
+    Export(#[from] ExportError),
+}
+
+/// A frame that failed, with its index in the roll.
+#[derive(Debug, thiserror::Error)]
+#[error("frame {index}: {error}")]
+pub struct FrameFailure {
+    pub index: usize,
+    #[source]
+    pub error: FrameError,
+}
+
+/// Error that stops a full roll operation.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum EngineError {
+    #[error("the roll has no frames")]
+    NoFrames,
+
+    #[error("the roll is not analyzed yet")]
+    NotAnalyzed,
+
+    #[error("frame index {index} is out of range: the roll has {count} frames")]
+    FrameIndex { index: usize, count: usize },
+
+    #[error("cannot open the flat-field photo")]
+    FlatFieldDecode(#[source] DecodeError),
+
+    #[error("the flat-field photo cannot be used")]
+    FlatField(#[source] FlatFieldError),
+
+    #[error("all {} frames of the roll failed", .0.len())]
+    AllFramesFailed(Vec<FrameFailure>),
+
+    #[error("cannot estimate the film base")]
+    FilmBase(#[from] FilmBaseError),
+
+    #[error("cannot find the density end points")]
+    Density(#[from] DensityError),
+
+    #[error("cannot create the output folder {path}")]
+    OutputDir {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("cannot start the worker threads")]
+    Threads(#[from] rayon::ThreadPoolBuildError),
+
+    #[error(transparent)]
+    Frame(#[from] FrameError),
+}

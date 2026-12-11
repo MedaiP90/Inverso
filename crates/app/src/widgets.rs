@@ -1,0 +1,14 @@
+//! Custom `Canvas` widgets: histogram, tone curve editor, and crop overlay.
+//!
+//! Each widget owns its data and a draw cache. It does not change its data by
+//! itself: it publishes an event, and the caller applies the change with the
+//! widget setters (Elm architecture). The setters clear the cache, so the
+//! canvas redraws only when the data changes.
+
+pub mod crop_overlay;
+pub mod curve_editor;
+pub mod histogram;
+
+pub use crop_overlay::{Crop, CropOverlay};
+pub use curve_editor::CurveEditor;
+pub use histogram::Histogram;

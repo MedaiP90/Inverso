@@ -1,0 +1,265 @@
+//! Analyze and export of a roll of synthetic scans written as TIFF files:
+//! a dark holder, the film rebate, and a negative image area.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use inverso_core::color::srgb_encode;
+use inverso_core::test_utils::{gradient_positive, synthetic_negative};
+use inverso_core::{
+    DensityRange, FilmBase, FilmicCurve, LinearImage, NormRect, OutputColorSpace, ToneCurve,
+    crop_rotate,
+};
+use inverso_engine::{Engine, EngineOptions, FrameError, Progress, RenderSize};
+use inverso_io::TiffOptions;
+use inverso_project::{FilmFormat, FilmType, Frame, Roll};
+
+const EXPOSURES: [f32; 3] = [1.0, 0.8, 0.6];
+/// Scan size, and the size of the holder opening and of the image area
+/// (ratio 1.5, as 35mm), all centered.
+const SCAN: (usize, usize) = (600, 400);
+const OPENING: (usize, usize) = (500, 360);
+const IMAGE: (usize, usize) = (420, 280);
+/// Linear value of the holder: about 2.5 density below the film base.
+const HOLDER: f32 = 0.0006;
+
+fn test_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("inverso-engine-{name}"));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn map(image: &LinearImage, f: impl Fn(f32) -> f32) -> LinearImage {
+    let data = image.rows().flatten().map(|&v| f(v)).collect();
+    LinearImage::try_new(image.width(), image.height(), data).unwrap()
+}
+
+/// The positive of each frame: a neutral gradient at a different exposure.
+fn positive(exposure: f32) -> LinearImage {
+    map(&gradient_positive(IMAGE.0, IMAGE.1), |v| v * exposure)
+}
+
+/// Puts `negative` in the center of a scan with the rebate (film base) in
+/// the holder opening and the holder outside it.
+fn scan(negative: &LinearImage, base: &FilmBase) -> LinearImage {
+    let inside = |x: usize, y: usize, (width, height): (usize, usize)| {
+        let (left, top) = ((SCAN.0 - width) / 2, (SCAN.1 - height) / 2);
+        (x >= left && x < left + width && y >= top && y < top + height).then(|| (x - left, y - top))
+    };
+    let data = (0..SCAN.1)
+        .flat_map(|y| (0..SCAN.0).map(move |x| (x, y)))
+        .flat_map(|(x, y)| match inside(x, y, IMAGE) {
+            Some((u, v)) => negative.pixel(u, v).unwrap(),
+            None if inside(x, y, OPENING).is_some() => base.rgb(),
+            None => [HOLDER; 3],
+        })
+        .collect();
+    LinearImage::try_new(SCAN.0, SCAN.1, data).unwrap()
+}
+
+/// Writes one synthetic scan per exposure as an sRGB TIFF and returns a
+/// roll of them with a curve that is the identity.
+fn negative_roll(dir: &Path) -> Roll {
+    let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
+    let ranges = [
+        DensityRange::new(0.1, 1.9),
+        DensityRange::new(0.15, 2.1),
+        DensityRange::new(0.2, 2.5),
+    ];
+    let frames = EXPOSURES
+        .iter()
+        .enumerate()
+        .map(|(i, &exposure)| {
+            let negative = synthetic_negative(&positive(exposure), &base, &ranges);
+            let path = dir.join(format!("neg-{i}.tif"));
+            inverso_io::export_tiff16(
+                &map(&scan(&negative, &base), srgb_encode),
+                OutputColorSpace::Srgb,
+                &path,
+                &[],
+                TiffOptions::default(),
+            )
+            .unwrap();
+            Frame::new(i as u32 + 1, path)
+        })
+        .collect();
+    let mut roll = Roll::new(FilmType::C41, FilmFormat::Mm35, frames);
+    roll.curve = ToneCurve {
+        filmic: FilmicCurve {
+            contrast: 1.0,
+            toe: 1.0,
+            shoulder: 1.0,
+            pivot: 0.5,
+        },
+        points: Vec::new(),
+    };
+    roll
+}
+
+/// Mean error of `exported` (sRGB-encoded) against the center part of the
+/// linear `expected` with the same pixel size: the detected crop is the
+/// image area less the inner margin.
+fn mean_error(exported: &LinearImage, expected: &LinearImage) -> f32 {
+    let width = exported.width() as f32 / expected.width() as f32;
+    let height = exported.height() as f32 / expected.height() as f32;
+    assert!(width > 0.95 && width <= 1.0, "width ratio {width}");
+    assert!(height > 0.95 && height <= 1.0, "height ratio {height}");
+    let rect = NormRect {
+        x: (1.0 - width) / 2.0,
+        y: (1.0 - height) / 2.0,
+        width,
+        height,
+    };
+    let expected = crop_rotate(expected, rect, 0.0);
+    let errors: Vec<f32> = exported
+        .rows()
+        .flatten()
+        .zip(expected.rows().flatten())
+        .map(|(a, b)| (srgb_encode(*a) - b).abs())
+        .collect();
+    errors.iter().sum::<f32>() / errors.len() as f32
+}
+
+#[test]
+fn analyze_then_export_restores_the_positives_without_a_manual_crop() {
+    let dir = test_dir("round-trip");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+
+    let failures = engine.analyze(&mut roll, |_| {}).unwrap();
+    for frame in &roll.frames {
+        let geometry = frame.geometry.as_ref().unwrap();
+        // A confidence of 0.8 or more makes the rebate color the film base.
+        assert!(
+            geometry.flags.is_empty() && geometry.confidence >= 0.8,
+            "{geometry:?}"
+        );
+    }
+    let base = roll.c41.unwrap().film_base.rgb();
+    for (found, expected) in base.iter().zip([0.8, 0.5, 0.3]) {
+        assert!(
+            (found / expected).log10().abs() < 0.01,
+            "film base {base:?}"
+        );
+    }
+    let out_dir = dir.join("out");
+    let report = engine
+        .export(&roll, &[0, 1, 2], &out_dir, |_| {}, &AtomicBool::new(false))
+        .unwrap();
+
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(
+        report.failures.is_empty() && !report.cancelled,
+        "{report:?}"
+    );
+    assert_eq!(report.written.len(), EXPOSURES.len());
+    for (path, &exposure) in report.written.iter().zip(&EXPOSURES) {
+        // The decoder gives linear values; the export holds sRGB-encoded values.
+        let exported = inverso_io::decode(path).unwrap().camera_image.image;
+        let error = mean_error(&exported, &positive(exposure));
+        assert!(error < 0.02, "{}: mean error {error}", path.display());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn render_gives_the_requested_size() {
+    let dir = test_dir("render");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine.analyze(&mut roll, |_| {}).unwrap();
+
+    let image = engine.render(&roll, 1, RenderSize::LongSide(60)).unwrap();
+
+    assert_eq!(image.width(), 60);
+    assert!((39..=41).contains(&image.height()), "{}", image.height());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_crop_taller_than_wide_gives_a_landscape_output() {
+    let dir = test_dir("portrait");
+    let mut roll = negative_roll(&dir);
+    // 120 × 240 px on the 600 × 400 scan.
+    roll.crop = Some(NormRect {
+        x: 0.4,
+        y: 0.2,
+        width: 0.2,
+        height: 0.6,
+    });
+    let engine = Engine::default();
+    engine.analyze(&mut roll, |_| {}).unwrap();
+
+    let image = engine.render(&roll, 0, RenderSize::Full).unwrap();
+
+    assert_eq!((image.width(), image.height()), (240, 120));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn without_detection_the_full_scan_is_used() {
+    let dir = test_dir("no-detect");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::new(EngineOptions {
+        detect_frames: false,
+        ..EngineOptions::default()
+    });
+    engine.analyze(&mut roll, |_| {}).unwrap();
+
+    let image = engine.render(&roll, 0, RenderSize::Full).unwrap();
+
+    assert!(roll.frames.iter().all(|frame| frame.geometry.is_none()));
+    assert_eq!((image.width(), image.height()), SCAN);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_missing_frame_does_not_stop_the_analysis() {
+    let dir = test_dir("missing");
+    let mut roll = negative_roll(&dir);
+    roll.frames.push(Frame::new(4, dir.join("missing.tif")));
+    let progress = std::sync::Mutex::new(Vec::new());
+
+    let failures = Engine::default()
+        .analyze(&mut roll, |p| progress.lock().unwrap().push(p))
+        .unwrap();
+
+    assert_eq!(failures.len(), 1);
+    assert_eq!(failures[0].index, 3);
+    assert!(matches!(failures[0].error, FrameError::Decode(_)));
+    assert!(roll.c41.is_some());
+    let mut done: Vec<Progress> = progress.into_inner().unwrap();
+    done.sort_by_key(|p| p.done);
+    assert_eq!(done.last(), Some(&Progress { done: 4, total: 4 }));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cancel_stops_the_export_before_all_frames() {
+    let dir = test_dir("cancel");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::new(EngineOptions {
+        max_parallel_frames: 1,
+        ..EngineOptions::default()
+    });
+    engine.analyze(&mut roll, |_| {}).unwrap();
+    let cancel = AtomicBool::new(false);
+    let out_dir = dir.join("out");
+
+    let report = engine
+        .export(
+            &roll,
+            &[0, 1, 2],
+            &out_dir,
+            |_| cancel.store(true, Ordering::Relaxed),
+            &cancel,
+        )
+        .unwrap();
+
+    assert!(report.cancelled);
+    assert_eq!(report.written.len(), 1);
+    assert_eq!(fs::read_dir(&out_dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}

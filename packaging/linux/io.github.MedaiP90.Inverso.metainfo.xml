@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.MedaiP90.Inverso</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Inverso</name>
+  <summary>Convert scanned film negatives to positive images</summary>
+  <description>
+    <p>Inverso converts scanned film negatives and slides to positive images.</p>
+  </description>
+  <developer id="io.github.MedaiP90">
+    <name>MedaiP90</name>
+  </developer>
+  <url type="homepage">https://github.com/MedaiP90/Inverso</url>
+  <launchable type="desktop-id">io.github.MedaiP90.Inverso.desktop</launchable>
+  <content_rating type="oars-1.1"/>
+</component>

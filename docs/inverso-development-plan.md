@@ -12,7 +12,7 @@ The app converts film negatives that the user scans with a DSLR or mirrorless ca
 2. It crops the film borders.
 3. It converts the negative to a positive.
 
-The app also removes dust spots and sets the correct orientation of each photo. The user can enable GPU processing in the settings.
+The app also removes dust spots and turns each frame so that its long side is horizontal. The user sets the orientation of the picture content by hand. The user can enable GPU processing in the settings.
 
 The user sees a preview of each step. The user can make small corrections only where necessary. Then the app exports the positives as TIFF, PNG, or JPEG files. The exported files contain metadata about the analog camera, lens, and film.
 
@@ -42,7 +42,7 @@ The processing engine **must not depend on the UI**. Put all processing logic in
 inverso/
 ├── crates/
 │   ├── core/       # color pipeline: linearization, film base, inversion, curves
-│   ├── detect/     # frame detection: rotation, crop, roll consensus, orientation
+│   ├── detect/     # frame detection: rotation, crop, roll consensus
 │   ├── retouch/    # dust and scratch detection and removal
 │   ├── gpu/        # optional wgpu compute version of the pipeline
 │   ├── io/         # RAW/TIFF/JPEG decoding, export, EXIF/XMP metadata, ICC
@@ -62,7 +62,6 @@ inverso/
 | Image processing | `imageproc` (Canny, Hough, contours), `ndarray` if necessary |
 | Parallel processing | `rayon` |
 | GPU processing (optional) | `wgpu` compute shaders (Vulkan / Metal / DirectX 12) |
-| Orientation model | `tract-onnx` (pure Rust ONNX runtime) |
 | Color management / ICC | `lcms2` |
 | Metadata | `little_exif` for EXIF. For XMP: write the XMP packet in code, or use `rexiv2` (gexiv2; GPL-compatible, but difficult to build on Windows). |
 | UI | `iced` (features: `wgpu`, `tiny-skia`, `canvas`, `image`), optional `iced_audio` |
@@ -127,7 +126,7 @@ The app uses a small proxy image for this step (for example, 1000 px on the long
    - 35mm: 3:2
    - 120: 4:3 (6x4.5), 1:1 (6x6), 7:6 (6x7), 3:2 (6x9)
 4. **120 format.** 120 film has no sprocket holes. The format comes from the roll settings. The app can also select the nearest aspect ratio automatically.
-5. **Inner margin.** Move the crop inward by a small percentage (default: 1%). This removes remaining border pixels. The user can change this value.
+5. **Inner margin.** Move the crop inward by a small percentage (default: 1.5%, D-83). This removes remaining border pixels. The user can change this value.
 6. **Confidence.** Each detection gets a confidence score. The score uses edge sharpness, aspect ratio match, and symmetry.
 
 ### 3.4 Roll consensus (the key method)
@@ -187,15 +186,13 @@ The app does this step on the linear data, before the inversion. Without an infr
 
 For E-6 slides, dust is dark in the scan and stays dark on the positive. The detection uses the opposite polarity.
 
-### 3.9 Automatic orientation
+### 3.9 Orientation
 
-The app does this step on the positive proxy, after the conversion.
+The app does not guess the orientation of the picture content. Only the user knows it.
 
-1. **Rotation by 90° steps.** A small image classifier finds the correct orientation (0°, 90°, 180°, 270°). The app runs the classifier with `tract-onnx`. The model license must be compatible with GPLv3.
-2. **Fallback heuristics.** If the confidence of the classifier is low, the app uses simple rules: a bright area at the top (sky) and the position of the horizon line.
-3. **Roll rules.** Most frames of a roll have the same orientation. If one frame is different and has low confidence, the app marks it with the "Check" badge.
-4. **Mirror.** If the user scanned the film with the emulsion side to the camera, all photos are mirrored. The user sets "Flip horizontally" one time at roll level.
-5. **User control.** The user can rotate a frame with one click or one keyboard shortcut.
+1. **Long side horizontal.** After the detection, if the crop is taller than it is wide, the app turns the frame 90° clockwise. Then the long side of the frame is horizontal.
+2. **User control.** The user turns a frame by 90° with one click or one keyboard shortcut, frame by frame. A frame that is correct stays as it is.
+3. **Mirror.** If the user scanned the film with the emulsion side to the camera, all photos are mirrored. The user sets "Flip horizontally" one time at roll level.
 
 ### 3.10 GPU processing (optional)
 
@@ -256,7 +253,6 @@ The app does this step on the positive proxy, after the conversion.
 
 - **GPU processing**: Off / Auto / On. The panel shows the name of the GPU that the app uses.
 - **Dust removal default strength** for new rolls.
-- **Automatic orientation**: on / off.
 
 ---
 
@@ -320,7 +316,7 @@ The workflow runs these jobs. A pull request can merge only if all jobs pass.
 1. **Format**: `cargo fmt --all --check`.
 2. **Lint**: `cargo clippy --workspace --all-targets -- -D warnings`.
 3. **Test**: `cargo test --workspace` on a matrix of `ubuntu-22.04`, `windows-latest`, and `macos-latest`.
-4. **Dataset metrics** (only on `main`): run the frame detection, dust, and orientation tests on the test dataset. Fail if a metric is below its target (see M2 and M6).
+4. **Dataset metrics** (only on `main`): run the frame detection and dust tests on the test dataset. Fail if a metric is below its target (see M2 and M6).
 5. **Licenses**: `cargo deny check licenses` makes sure that all dependencies are compatible with GPLv3.
 
 Use `Swatinem/rust-cache` to keep the Cargo cache between runs. Use `dtolnay/rust-toolchain` with a fixed Rust version, the same version as in `rust-toolchain.toml`.
@@ -417,11 +413,11 @@ Each milestone gives a result that you can use.
 - Border polarity.
 - 120 formats and automatic aspect ratio detection.
 
-### M6 — Dust removal and automatic orientation
+### M6 — Dust removal and manual orientation
 - Dust and scratch detection, shape filter, inpainting.
 - Dust mask overlay, brush, and per-frame on/off switch in the UI.
-- Orientation classifier, fallback heuristics, roll rules, mirror option.
-- Metrics on the test dataset: dust detection with few false positives on fine detail, and correct orientation on more than 95% of the frames.
+- Orientation buttons and shortcuts (frame by frame), roll-level mirror option.
+- Metrics on the test dataset: dust detection with few false positives on fine detail.
 
 ### M7 — Optional GPU processing
 - `gpu` crate with `wgpu` compute shaders for all pipeline steps.
@@ -464,8 +460,6 @@ Each milestone gives a result that you can use.
 | `rawler` does not support some cameras. | Fall back to LibRaw, or to DNG (Adobe DNG Converter). |
 | Colors are not consistent between frames. | Lock the camera settings. Use roll statistics. Never use automatic white balance. |
 | Dust removal without an infrared channel removes real image detail. | Conservative default strength. Shape filter. Mask overlay and brush for manual correction. Per-frame switch to turn dust removal off. |
-| The orientation classifier is not accurate on some photos (abstract images, close-ups). | Fallback heuristics. Roll rules. "Check" badge. One-click rotation. |
-| A suitable orientation model with a GPLv3-compatible license is not available. | Train a small model on a free dataset. Until then, use only the heuristics. |
 | GPU output is different from CPU output, or drivers fail on some systems. | CPU pipeline is the reference. Automatic tests compare the two outputs. Automatic CPU fallback. |
 | Code signing and notarization on macOS. | Plan them in M9. The Apple Developer account has an annual cost. |
 

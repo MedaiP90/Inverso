@@ -1,0 +1,209 @@
+//! Entry point that selects the decoder from the file content.
+
+use std::fmt;
+use std::fs;
+use std::path::Path;
+
+use inverso_core::CameraImage;
+use rawler::exif::Exif;
+use rawler::formats::tiff::GenericTiffReader;
+use rawler::formats::tiff::reader::TiffReader;
+use rawler::tags::{DngTag, TiffCommonTag};
+
+use crate::{DecodeError, raster, raw};
+
+/// Kind of the input file, found from its content.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum SourceKind {
+    Raw,
+    Dng,
+    Tiff,
+    Jpeg,
+}
+
+/// Problem in the input that does not stop the decode. Show it to the user.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum DecodeWarning {
+    /// The file has no ICC profile, so the decoder used sRGB.
+    MissingIccProfile,
+    /// A JPEG file: the camera applied its tone curve before the decoder.
+    CameraToneCurve,
+}
+
+impl fmt::Display for DecodeWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::MissingIccProfile => "no ICC profile: sRGB is assumed",
+            Self::CameraToneCurve => "lower quality: the camera already applied its tone curve",
+        };
+        f.write_str(text)
+    }
+}
+
+/// EXIF data of the scanning device. Later steps keep it as "scanning
+/// device" metadata, never as the camera of the photo.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SourceInfo {
+    pub make: Option<String>,
+    pub model: Option<String>,
+    /// EXIF date text, for example "2026:12:09 10:30:00".
+    pub capture_date: Option<String>,
+}
+
+/// One decoded input file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecodedFrame {
+    pub camera_image: CameraImage,
+    pub kind: SourceKind,
+    /// Fixed multipliers that the decoder applied to camera RGB. The camera
+    /// matrix already includes their inverse. All 1.0 for TIFF and JPEG.
+    pub white_balance: [f32; 3],
+    pub warnings: Vec<DecodeWarning>,
+    pub source_info: SourceInfo,
+}
+
+/// Decodes a RAW, DNG, TIFF, or JPEG file into linear RGB with its
+/// matrix to XYZ (D65 white).
+///
+/// The file content selects the decoder. The extension is used only to
+/// tell a plain TIFF from a TIFF-based camera RAW file (NEF, CR2, ARW, …).
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, has an unsupported format
+/// or camera, or is damaged.
+pub fn decode(path: &Path) -> Result<DecodedFrame, DecodeError> {
+    let bytes = fs::read(path).map_err(|source| DecodeError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    let kind = detect_kind(path, &bytes);
+    let frame = match kind {
+        SourceKind::Jpeg => raster::decode_jpeg(path, &bytes),
+        SourceKind::Tiff => raster::decode_tiff(path, &bytes),
+        SourceKind::Raw | SourceKind::Dng => raw::decode_raw(path, &bytes, kind),
+    }?;
+    for warning in &frame.warnings {
+        tracing::warn!(path = %path.display(), "{warning}");
+    }
+    Ok(frame)
+}
+
+fn detect_kind(path: &Path, bytes: &[u8]) -> SourceKind {
+    const TIFF_MAGIC: [&[u8]; 4] = [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"];
+
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return SourceKind::Jpeg;
+    }
+    if !TIFF_MAGIC.iter().any(|magic| bytes.starts_with(magic)) {
+        return SourceKind::Raw;
+    }
+    let is_dng = GenericTiffReader::new_with_buffer(bytes, 0, 0, None)
+        .is_ok_and(|reader| reader.root_ifd().get_entry(DngTag::DNGVersion).is_some());
+    if is_dng {
+        SourceKind::Dng
+    } else if has_tiff_extension(path) {
+        SourceKind::Tiff
+    } else {
+        SourceKind::Raw
+    }
+}
+
+/// Returns `true` if the file extension is one of a format that
+/// [`decode`] can read: TIFF, JPEG, DNG, or a camera RAW format.
+pub fn has_supported_extension(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    ["tif", "tiff", "jpg", "jpeg"]
+        .iter()
+        .chain(rawler::decoders::supported_extensions())
+        .any(|known| ext.eq_ignore_ascii_case(known))
+}
+
+fn has_tiff_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tif") || ext.eq_ignore_ascii_case("tiff"))
+}
+
+/// Reads make, model, and date from TIFF-structured data: a TIFF file or
+/// the EXIF block of a JPEG file. Missing or broken data gives empty fields.
+pub(crate) fn source_info_from_tiff(bytes: &[u8]) -> SourceInfo {
+    let Ok(reader) = GenericTiffReader::new_with_buffer(bytes, 0, 0, None) else {
+        return SourceInfo::default();
+    };
+    let root = reader.root_ifd();
+    let text = |tag: TiffCommonTag| {
+        root.get_entry(tag)
+            .and_then(|entry| entry.value.as_string())
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let exif = Exif::new(root).unwrap_or_default();
+    SourceInfo {
+        make: text(TiffCommonTag::Make),
+        model: text(TiffCommonTag::Model),
+        capture_date: exif
+            .date_time_original
+            .or(exif.create_date)
+            .or(exif.modify_date),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detect_kind_uses_content_before_extension() {
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0];
+        assert_eq!(detect_kind(Path::new("scan.tif"), &jpeg), SourceKind::Jpeg);
+        assert_eq!(
+            detect_kind(Path::new("scan.RAF"), b"FUJIFILMCCD-RAW "),
+            SourceKind::Raw
+        );
+    }
+
+    #[test]
+    fn supported_extension_ignores_case_and_rejects_others() {
+        for name in ["a.tif", "a.TIFF", "a.jpeg", "a.RAF", "a.dng", "a.nef"] {
+            assert!(has_supported_extension(Path::new(name)), "{name}");
+        }
+        for name in ["a.txt", "roll.inverso.toml", "noext"] {
+            assert!(!has_supported_extension(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn detect_kind_uses_extension_only_for_tiff_containers() {
+        let tiff = b"II*\0\x08\0\0\0\0\0\0\0\0\0";
+        assert_eq!(detect_kind(Path::new("scan.TIF"), tiff), SourceKind::Tiff);
+        assert_eq!(detect_kind(Path::new("scan.nef"), tiff), SourceKind::Raw);
+    }
+
+    #[test]
+    fn decode_reports_missing_file_as_io_error() {
+        let result = decode(Path::new("does-not-exist.raf"));
+        assert!(matches!(result, Err(DecodeError::Io { .. })));
+    }
+
+    #[test]
+    fn decode_reports_unknown_content_as_unsupported_format() {
+        let path = std::env::temp_dir().join("inverso-decode-unknown.bin");
+        fs::write(&path, b"not an image at all").unwrap();
+        let result = decode(&path);
+        fs::remove_file(&path).unwrap();
+
+        let error = result.unwrap_err();
+        assert!(
+            matches!(error, DecodeError::UnsupportedFormat { .. }),
+            "{error:?}"
+        );
+        assert!(
+            error.to_string().contains("inverso-decode-unknown.bin"),
+            "{error}"
+        );
+    }
+}

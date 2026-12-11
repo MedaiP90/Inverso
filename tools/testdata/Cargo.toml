@@ -1,0 +1,23 @@
+[package]
+name = "inverso-testdata"
+description = "Types for the test dataset files (roll metadata, frame sidecars, reference annotations). Developer tool, not shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+inverso-core = { path = "../../crates/core" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tiff.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+image.workspace = true
+inverso-detect = { path = "../../crates/detect" }

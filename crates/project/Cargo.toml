@@ -1,0 +1,19 @@
+[package]
+name = "inverso-project"
+description = "Roll data model: parameters, per-frame overrides, save and load."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+inverso-core = { path = "../core" }
+inverso-detect = { path = "../detect" }
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

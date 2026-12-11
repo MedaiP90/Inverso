@@ -1,0 +1,38 @@
+name: Set up Rust
+description: >
+  Install the Rust toolchain from rust-toolchain.toml, enable the Cargo cache,
+  and on Linux install the system packages that iced needs.
+
+inputs:
+  linux-packages:
+    description: Install the Linux system packages (not necessary for jobs that do not compile).
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # rust-toolchain.toml is the only place that holds the version number.
+    - id: toolchain
+      shell: bash
+      run: |
+        channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)
+        if [ -z "$channel" ]; then
+          echo "::error file=rust-toolchain.toml::Cannot read the toolchain channel"
+          exit 1
+        fi
+        echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ steps.toolchain.outputs.channel }}
+        components: rustfmt, clippy
+
+    # Build and test dependencies of iced (winit windowing, wgpu Vulkan backend).
+    - if: runner.os == 'Linux' && inputs.linux-packages == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          pkg-config libxkbcommon-dev libwayland-dev libvulkan-dev
+
+    - uses: Swatinem/rust-cache@v2

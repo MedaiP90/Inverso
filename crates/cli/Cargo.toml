@@ -1,0 +1,33 @@
+[package]
+name = "inverso-cli"
+description = "Command-line interface for batch conversion of film rolls without a GUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "inverso-cli"
+path = "src/main.rs"
+
+[dependencies]
+inverso-engine = { path = "../engine", features = ["debug-images"] }
+inverso-project = { path = "../project" }
+anyhow.workspace = true
+clap.workspace = true
+ctrlc.workspace = true
+indicatif.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+
+[dev-dependencies]
+inverso-core = { path = "../core", features = ["test-utils"] }
+inverso-io = { path = "../io" }
+assert_cmd.workspace = true
+
+[lints]
+workspace = true

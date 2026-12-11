@@ -1,0 +1,271 @@
+//! Resampling of a [`LinearImage`]: area-average downscale and rotated crop.
+
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::image::{CHANNELS, LinearImage};
+
+/// Rectangle in normalized coordinates (0.0–1.0) of the source image.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NormRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Downscales so that the long side becomes `long_side`. The aspect ratio stays.
+///
+/// Each output pixel is the mean of the source area that it covers, so the
+/// mean value of the image stays the same. An image that is already small
+/// enough is returned as a copy, because this function never upscales.
+pub fn downscale(image: &LinearImage, long_side: usize) -> LinearImage {
+    let (width, height) = target_size(image.width(), image.height(), long_side);
+    if (width, height) == (image.width(), image.height()) {
+        return image.clone();
+    }
+    resize_area(image, width, height)
+}
+
+/// Crops a rotated rectangle and returns it as an upright image.
+///
+/// `rect` is in normalized coordinates of the source image before rotation.
+/// The rectangle turns by `angle_deg` around its center, positive = clockwise
+/// in image coordinates (y points down). The output has the pixel size of
+/// `rect`. Bilinear interpolation gives the values; positions outside the
+/// source take the value of the nearest edge.
+pub fn crop_rotate(image: &LinearImage, rect: NormRect, angle_deg: f32) -> LinearImage {
+    let (source_width, source_height) = (image.width() as f32, image.height() as f32);
+    let width = ((rect.width * source_width).round() as usize).max(1);
+    let height = ((rect.height * source_height).round() as usize).max(1);
+    let center_x = (rect.x + rect.width / 2.0) * source_width;
+    let center_y = (rect.y + rect.height / 2.0) * source_height;
+    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    let row_len = width * CHANNELS;
+
+    let mut data = vec![0.0; row_len * height];
+    data.par_chunks_exact_mut(row_len)
+        .enumerate()
+        .for_each(|(row, out)| {
+            let local_y = row as f32 + 0.5 - height as f32 / 2.0;
+            for (column, pixel) in out.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
+                let local_x = column as f32 + 0.5 - width as f32 / 2.0;
+                *pixel = image.sample_bilinear(
+                    center_x + local_x * cos - local_y * sin,
+                    center_y + local_x * sin + local_y * cos,
+                );
+            }
+        });
+
+    // The sizes are at least 1 and the data length is width * height * 3.
+    LinearImage::try_new(width, height, data).expect("crop keeps a valid image size")
+}
+
+/// Turns the image 90° clockwise: the output width is the input height.
+pub fn rotate_cw90(image: &LinearImage) -> LinearImage {
+    let (width, height) = (image.height(), image.width());
+    let data = (0..height)
+        .flat_map(|y| {
+            // Output pixel (x, y) is input pixel (y, last_row - x).
+            (0..width).flat_map(move |x| image.pixel(y, width - 1 - x).unwrap_or_default())
+        })
+        .collect();
+    // The data has exactly width * height * 3 values.
+    LinearImage::try_new(width, height, data).expect("rotation keeps a valid image size")
+}
+
+/// Size with the long side at most `long_side` and the same aspect ratio.
+fn target_size(width: usize, height: usize, long_side: usize) -> (usize, usize) {
+    let long = width.max(height);
+    if long <= long_side {
+        return (width, height);
+    }
+    let scale = long_side as f64 / long as f64;
+    let shrink = |side: usize| ((side as f64 * scale).round() as usize).clamp(1, long_side);
+    (shrink(width), shrink(height))
+}
+
+/// Area-average resize to a smaller size, with partial weights for cut
+/// pixels. The filter is separable: first the rows, then the columns.
+fn resize_area(image: &LinearImage, width: usize, height: usize) -> LinearImage {
+    let column_weights = area_weights(image.width(), width);
+    let row_weights = area_weights(image.height(), height);
+    let out_row_len = width * CHANNELS;
+
+    let narrow_rows: Vec<Vec<f32>> = image
+        .par_rows()
+        .map(|row| {
+            let source_pixels = row.as_chunks::<CHANNELS>().0;
+            let mut out = vec![0.0; out_row_len];
+            for (pixel, weights) in out
+                .as_chunks_mut::<CHANNELS>()
+                .0
+                .iter_mut()
+                .zip(&column_weights)
+            {
+                for &(x, weight) in weights {
+                    for (value, &sample) in pixel.iter_mut().zip(&source_pixels[x]) {
+                        *value += weight * sample;
+                    }
+                }
+            }
+            out
+        })
+        .collect();
+
+    let mut data = vec![0.0; out_row_len * height];
+    data.par_chunks_exact_mut(out_row_len)
+        .zip(&row_weights)
+        .for_each(|(out, weights)| {
+            for &(y, weight) in weights {
+                for (value, &sample) in out.iter_mut().zip(&narrow_rows[y]) {
+                    *value += weight * sample;
+                }
+            }
+        });
+
+    // The sizes come from a valid image and are not zero, so the data length always agrees.
+    LinearImage::try_new(width, height, data).expect("resize keeps a valid image size")
+}
+
+/// For each output index, the source indices it covers and their weights.
+/// The weights of one output index add up to 1.
+fn area_weights(source_len: usize, target_len: usize) -> Vec<Vec<(usize, f32)>> {
+    let scale = source_len as f64 / target_len as f64;
+    (0..target_len)
+        .map(|index| {
+            let start = index as f64 * scale;
+            let end = start + scale;
+            let first = start.floor() as usize;
+            let last = (end.ceil() as usize).min(source_len);
+            (first..last)
+                .map(|source| {
+                    let overlap = end.min(source as f64 + 1.0) - start.max(source as f64);
+                    (source, (overlap / scale) as f32)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: NormRect = NormRect {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+    };
+
+    #[test]
+    fn rotate_cw90_moves_the_left_column_to_the_top_row() {
+        let image = numbered(3, 2);
+
+        let turned = rotate_cw90(&image);
+
+        assert_eq!((turned.width(), turned.height()), (2, 3));
+        // Input rows: [0 1 2], [3 4 5]. Clockwise: [3 0], [4 1], [5 2].
+        let values: Vec<f32> = turned.rows().flatten().step_by(CHANNELS).copied().collect();
+        assert_eq!(values, [3.0, 0.0, 4.0, 1.0, 5.0, 2.0]);
+    }
+
+    /// Image where each pixel has the value `y * width + x` in all channels.
+    fn numbered(width: usize, height: usize) -> LinearImage {
+        let data = (0..width * height)
+            .flat_map(|index| [index as f32; CHANNELS])
+            .collect();
+        LinearImage::try_new(width, height, data).unwrap()
+    }
+
+    fn mean(image: &LinearImage) -> f64 {
+        let values: Vec<f32> = image.rows().flatten().copied().collect();
+        values.iter().map(|&v| f64::from(v)).sum::<f64>() / values.len() as f64
+    }
+
+    fn assert_pixels(image: &LinearImage, expected: &[f32]) {
+        let actual: Vec<f32> = image.rows().flatten().step_by(CHANNELS).copied().collect();
+        assert_eq!(actual.len(), expected.len());
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() < 1e-4, "{actual:?} != {expected:?}");
+        }
+    }
+
+    #[test]
+    fn target_size_keeps_aspect_ratio() {
+        assert_eq!(target_size(6000, 4000, 1000), (1000, 667));
+        assert_eq!(target_size(4000, 6000, 1000), (667, 1000));
+    }
+
+    #[test]
+    fn downscale_returns_small_image_unchanged() {
+        let image = numbered(8, 6);
+        assert_eq!(downscale(&image, 10), image);
+    }
+
+    #[test]
+    fn area_weights_split_cut_pixels() {
+        let weights = area_weights(3, 2);
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        assert_eq!(weights[0].len(), 2);
+        assert!(close(weights[0][0].1, 2.0 / 3.0) && close(weights[0][1].1, 1.0 / 3.0));
+        assert_eq!((weights[1][0].0, weights[1][1].0), (1, 2));
+        for pixel in &weights {
+            assert!(close(pixel.iter().map(|(_, w)| w).sum(), 1.0));
+        }
+    }
+
+    #[test]
+    fn downscale_averages_blocks() {
+        // 4x2 image: left 2x2 block is 1.0, right 2x2 block is 3.0.
+        let row = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0];
+        let image = LinearImage::try_new(4, 2, [row, row].concat()).unwrap();
+
+        let small = downscale(&image, 2);
+
+        assert_eq!((small.width(), small.height()), (2, 1));
+        assert_pixels(&small, &[1.0, 3.0]);
+    }
+
+    #[test]
+    fn downscale_keeps_mean_value() {
+        let image = numbered(101, 67);
+        let small = downscale(&image, 20);
+        assert_eq!((small.width(), small.height()), (20, 13));
+        let relative = (mean(&small) - mean(&image)).abs() / mean(&image);
+        assert!(relative < 1e-5, "relative mean error {relative}");
+    }
+
+    #[test]
+    fn crop_rotate_without_angle_copies_pixels() {
+        let image = numbered(4, 4);
+        let rect = NormRect {
+            x: 0.25,
+            y: 0.25,
+            width: 0.5,
+            height: 0.5,
+        };
+        let crop = crop_rotate(&image, rect, 0.0);
+        assert_eq!((crop.width(), crop.height()), (2, 2));
+        assert_pixels(&crop, &[5.0, 6.0, 9.0, 10.0]);
+    }
+
+    #[test]
+    fn crop_rotate_turns_rectangle_clockwise() {
+        // 0 1 2
+        // 3 4 5
+        // 6 7 8
+        // Turned clockwise, the top-left corner of the rectangle is at the
+        // top-right of the source, so the output is the source turned
+        // counterclockwise.
+        let crop = crop_rotate(&numbered(3, 3), FULL, 90.0);
+        assert_pixels(&crop, &[2.0, 5.0, 8.0, 1.0, 4.0, 7.0, 0.0, 3.0, 6.0]);
+    }
+
+    #[test]
+    fn crop_rotate_keeps_rectangle_pixel_size() {
+        let crop = crop_rotate(&numbered(10, 8), FULL, 3.0);
+        assert_eq!((crop.width(), crop.height()), (10, 8));
+    }
+}
