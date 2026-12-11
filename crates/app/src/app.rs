@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use iced::theme::Mode;
 use iced::widget::{button, column, container, image, row, text};
-use iced::{Element, Event, Length, Subscription, Task, Theme, event, system, window};
+use iced::{Element, Event, Length, Subscription, Task, Theme, event, keyboard, system, window};
 
 use crate::screens::{
     Action, Destination, Project, analysis, frame_view, roll_grid, roll_settings, settings, welcome,
@@ -40,6 +40,8 @@ pub struct State {
     project: Option<Project>,
     /// The roll settings form of the running analysis, shown again on cancel.
     before_analysis: Option<roll_settings::State>,
+    /// The roll grid while the frame view shows, so the selection stays.
+    before_frame_view: Option<roll_grid::State>,
     /// Version of the roll parameters. Each change of the parameters
     /// increases it, so old thumbnails are not used.
     params_version: u64,
@@ -49,6 +51,8 @@ pub struct State {
     frame_errors: Vec<(usize, String)>,
     /// Follows the light or dark mode of the system.
     theme: Theme,
+    /// Width of the window in logical pixels; the roll grid fits its columns to it.
+    window_width: f32,
 }
 
 /// Events of the app.
@@ -61,6 +65,7 @@ pub enum Message {
     FrameView(frame_view::Message),
     Settings(settings::Message),
     FileDropped(PathBuf),
+    WindowResized(f32),
     ErrorDismissed,
     SystemThemeChanged(Mode),
 }
@@ -93,10 +98,12 @@ impl State {
             error: None,
             project: None,
             before_analysis: None,
+            before_frame_view: None,
             params_version: 0,
             thumbnails: HashMap::new(),
             frame_errors: Vec::new(),
             theme: amber(Mode::None),
+            window_width: DEFAULT_WINDOW_WIDTH,
         }
     }
 
@@ -160,6 +167,13 @@ impl State {
                 screen.update(message).map(Message::Settings)
             }
             (_, Message::FileDropped(path)) => return self.import_dropped(path),
+            (screen, Message::WindowResized(width)) => {
+                self.window_width = width;
+                if let Screen::RollGrid(grid) = screen {
+                    let _ = grid.update(roll_grid::Message::Resized(width));
+                }
+                Action::None
+            }
             (_, Message::SystemThemeChanged(mode)) => {
                 self.theme = amber(mode);
                 Action::None
@@ -193,12 +207,21 @@ impl State {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
+        let grid_keys = match self.screen {
+            Screen::RollGrid(_) => keyboard::listen()
+                .map(|event| Message::RollGrid(roll_grid::Message::Keyboard(event))),
+            _ => Subscription::none(),
+        };
         Subscription::batch([
             event::listen_with(|event, _status, _window| match event {
                 Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
+                Event::Window(
+                    window::Event::Opened { size, .. } | window::Event::Resized(size),
+                ) => Some(Message::WindowResized(size.width)),
                 _ => None,
             }),
             system::theme_changes().map(Message::SystemThemeChanged),
+            grid_keys,
         ])
     }
 
@@ -240,6 +263,7 @@ impl State {
     /// Keeps the analyzed roll, its new thumbnails, and its frame errors.
     fn finish_analysis(&mut self, analyzed: analysis::Analyzed) {
         self.before_analysis = None;
+        self.before_frame_view = None;
         self.params_version += 1;
         let version = self.params_version;
         self.thumbnails = analyzed
@@ -260,7 +284,13 @@ impl State {
                 Screen::RollSettings(self.before_analysis.take().unwrap_or_default())
             }
             Destination::Analysis => Screen::Analysis(analysis::State::default()),
-            Destination::RollGrid => Screen::RollGrid(roll_grid::State),
+            Destination::RollGrid => Screen::RollGrid(match self.before_frame_view.take() {
+                Some(mut grid) => {
+                    let _ = grid.update(roll_grid::Message::Resized(self.window_width));
+                    grid
+                }
+                None => self.roll_grid(),
+            }),
             Destination::FrameView => Screen::FrameView(frame_view::State::default()),
             Destination::Settings => Screen::Settings(settings::State::new(
                 self.settings.clone(),
@@ -268,7 +298,33 @@ impl State {
             )),
         };
         let previous = std::mem::replace(&mut self.screen, next);
-        self.before_settings = (destination == Destination::Settings).then_some(previous);
+        self.before_settings = None;
+        match (destination, previous) {
+            (Destination::Settings, previous) => self.before_settings = Some(previous),
+            (Destination::FrameView, Screen::RollGrid(grid)) => {
+                self.before_frame_view = Some(grid);
+            }
+            (Destination::Welcome, _) => self.before_frame_view = None,
+            _ => {}
+        }
+    }
+
+    /// Makes the roll grid of the open roll. The tiles share the cached
+    /// thumbnail handles, so the images are not uploaded again.
+    fn roll_grid(&self) -> roll_grid::State {
+        let frames = self.project.iter().flat_map(|project| &project.roll.frames);
+        let tiles = frames
+            .enumerate()
+            .map(|(index, frame)| {
+                let error = self
+                    .frame_errors
+                    .iter()
+                    .find(|(failed, _)| *failed == index)
+                    .map(|(_, error)| error.clone());
+                roll_grid::Tile::new(index, frame, self.thumbnail(index).cloned(), error)
+            })
+            .collect();
+        roll_grid::State::new(tiles, self.window_width)
     }
 
     /// Adds a dropped file or folder to the import of a new roll. The window
@@ -305,6 +361,9 @@ impl State {
         }
     }
 }
+
+/// Window width until the window reports its size.
+const DEFAULT_WINDOW_WIDTH: f32 = 1024.0;
 
 fn error_banner(error: &str) -> Element<'_, Message> {
     container(
@@ -367,7 +426,7 @@ mod tests {
                 Destination::RollGrid,
             ),
             (
-                Message::RollGrid(roll_grid::Message::OpenFrame),
+                Message::RollGrid(roll_grid::Message::Opened(0)),
                 Destination::FrameView,
             ),
             (
@@ -386,6 +445,20 @@ mod tests {
         assert!(state.project().is_some());
         assert!(state.thumbnail(0).is_some());
         assert_eq!(state.frame_errors().len(), 1);
+    }
+
+    #[test]
+    fn grid_selection_stays_after_the_frame_view() {
+        let mut state = state();
+        let _ = state.update(Message::Welcome(welcome::Message::OpenProject));
+        assert_eq!(state.destination(), Destination::RollGrid);
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(3)));
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(3)));
+        let _ = state.update(Message::FrameView(frame_view::Message::BackToGrid));
+        let Screen::RollGrid(grid) = &state.screen else {
+            panic!("expected the roll grid");
+        };
+        assert!(grid.selection().contains(&3));
     }
 
     #[test]
@@ -429,7 +502,7 @@ mod tests {
     #[test]
     fn message_for_hidden_screen_is_ignored() {
         let mut state = state();
-        let _ = state.update(Message::RollGrid(roll_grid::Message::OpenFrame));
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(0)));
         assert_eq!(state.destination(), Destination::Welcome);
     }
 

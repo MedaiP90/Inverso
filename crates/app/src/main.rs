@@ -4,6 +4,7 @@
 //! fails. To force the software renderer, set `ICED_BACKEND=tiny-skia`.
 
 use inverso_app::app::State;
+use inverso_app::theme::ICON_FONT_BYTES;
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt::init();
@@ -14,6 +15,7 @@ fn main() -> iced::Result {
         State::view,
     )
     .title("Inverso")
+    .font(ICON_FONT_BYTES)
     .subscription(State::subscription)
     .theme(State::theme)
     .run()

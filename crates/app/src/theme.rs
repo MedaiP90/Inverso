@@ -1,10 +1,21 @@
-//! Colors of the app: amber, like the orange base of color negative film.
+//! Colors and icons of the app. The colors are amber, like the orange base
+//! of color negative film.
 //!
 //! The backgrounds have only a small warm tint, because a strongly colored
 //! surround changes how the user sees the colors of a photo.
 
 use iced::theme::{Mode, Palette};
-use iced::{Theme, color};
+use iced::widget::{Text, text};
+use iced::{Font, Theme, color};
+pub use lucide_icons::{Icon, LUCIDE_FONT_BYTES as ICON_FONT_BYTES};
+
+/// The bundled Lucide icon font. The app must load [`ICON_FONT_BYTES`].
+const ICON_FONT: Font = Font::with_name("lucide");
+
+/// A text widget that shows `icon` from the icon font.
+pub fn icon<'a>(icon: Icon) -> Text<'a> {
+    text(icon.unicode().to_string()).font(ICON_FONT)
+}
 
 /// The amber theme for the light or dark system mode.
 pub fn amber(mode: Mode) -> Theme {

@@ -31,6 +31,8 @@ rawler = "0.8.0"
 lcms2 = "6.3.0"
 # Native file dialogs of the app (xdg-desktop-portal on Linux, so it works on Wayland).
 rfd = "0.18.0"
+# Only the icon enum and the font bytes: its `iced` feature asks for any iced 0.x.
+lucide-icons = "1.89.0"
 # Config folder of the app settings.
 directories = "6.0.0"
 image = { version = "0.25.10", default-features = false, features = ["tiff", "png", "jpeg"] }
