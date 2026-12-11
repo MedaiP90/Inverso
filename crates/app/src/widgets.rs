@@ -11,7 +11,7 @@ pub mod curve_editor;
 pub mod histogram;
 pub mod image_view;
 
-pub use crop_overlay::{Crop, CropOverlay};
+pub use crop_overlay::{Crop, CropEvent, CropOverlay, rotate_inside};
 pub use curve_editor::CurveEditor;
 pub use histogram::Histogram;
 pub use image_view::{ImageView, Viewport};

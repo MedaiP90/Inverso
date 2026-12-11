@@ -115,6 +115,10 @@ pub struct Frame {
     /// Detected rotation and crop; `None` if the detection did not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry: Option<FrameGeometry>,
+    /// The user accepted the detected crop of a frame with a "Check" badge.
+    /// A new detection clears it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reviewed: bool,
 }
 
 impl Frame {
@@ -125,6 +129,7 @@ impl Frame {
             source: source.into(),
             overrides: FrameOverrides::default(),
             geometry: None,
+            reviewed: false,
         }
     }
 }
@@ -205,6 +210,10 @@ impl Roll {
 }
 
 /// Lets the project file omit a value of zero.
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }

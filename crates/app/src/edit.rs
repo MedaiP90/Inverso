@@ -61,13 +61,18 @@ enum Change {
         index: usize,
         overrides: FrameOverrides,
     },
+    /// The reviewed state of the detected crop of a frame.
+    Reviewed {
+        index: usize,
+        reviewed: bool,
+    },
 }
 
 impl Change {
     fn target(&self) -> Target {
         match self {
             Self::Roll(_) => Target::Roll,
-            Self::Frame { index, .. } => Target::Frame(*index),
+            Self::Frame { index, .. } | Self::Reviewed { index, .. } => Target::Frame(*index),
         }
     }
 
@@ -77,6 +82,11 @@ impl Change {
             Self::Frame { index, overrides } => {
                 if let Some(frame) = roll.frames.get_mut(*index) {
                     mem::swap(overrides, &mut frame.overrides);
+                }
+            }
+            Self::Reviewed { index, reviewed } => {
+                if let Some(frame) = roll.frames.get_mut(*index) {
+                    mem::swap(reviewed, &mut frame.reviewed);
                 }
             }
         }
@@ -107,6 +117,17 @@ impl Command {
             })
             .collect();
         Self { changes }
+    }
+
+    /// Marks the detected crop of the frame at `index` as accepted, so the
+    /// frame has no "Check" badge. The crop does not change.
+    pub fn accept_detection(index: usize) -> Self {
+        Self {
+            changes: vec![Change::Reviewed {
+                index,
+                reviewed: true,
+            }],
+        }
     }
 
     /// Clears the overrides of `frames`, so they use the roll values and the
@@ -347,6 +368,24 @@ mod tests {
             flags: Vec::new(),
             fallback_sides: Vec::new(),
         }
+    }
+
+    #[test]
+    fn accept_detection_is_undoable_and_keeps_the_overrides() {
+        let mut roll = roll(2);
+        let mut history = History::default();
+        history.apply(&mut roll, exposure(1, 0.5));
+        let overrides = roll.frames[1].overrides.clone();
+
+        let affected = history.apply(&mut roll, Command::accept_detection(1));
+        assert_eq!(affected, vec![1]);
+        assert!(roll.frames[1].reviewed);
+        assert!(!roll.frames[0].reviewed);
+        assert_eq!(roll.frames[1].overrides, overrides);
+
+        history.undo(&mut roll);
+        assert!(!roll.frames[1].reviewed);
+        assert_eq!(roll.frames[1].overrides, overrides);
     }
 
     #[test]

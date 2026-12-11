@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{button, center, column, image, responsive, row, stack, text};
 use iced::{ContentFit, Element, Length, Point, Rectangle, Size, Subscription, Task, window};
-use inverso_app::widgets::{Crop, CropOverlay};
+use inverso_app::widgets::{Crop, CropEvent, CropOverlay};
 use inverso_testdata::FrameAnnotation;
 
 use crate::roll::{AnnotationMap, Roll, save_annotations};
@@ -30,7 +30,7 @@ pub struct State {
 /// Events of the annotation window.
 #[derive(Debug, Clone)]
 pub enum Message {
-    Crop(Crop),
+    Crop(CropEvent),
     /// Accepts the frame on screen without a change and shows the next one.
     Reviewed,
     Next,
@@ -78,7 +78,8 @@ impl State {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Crop(crop) => {
+            Message::Crop(CropEvent::Released) => {}
+            Message::Crop(CropEvent::Changed(crop)) => {
                 self.overlay.set_crop(crop);
                 self.edit(|annotation| {
                     annotation.crop = to_dataset_crop(crop);
@@ -290,7 +291,7 @@ mod tests {
     fn a_change_marks_the_frame_as_reviewed() {
         let mut state = state("inverso-annotate-changed.json");
 
-        let _ = state.update(Message::Crop(Crop::default()));
+        let _ = state.update(Message::Crop(CropEvent::Changed(Crop::default())));
 
         assert!(state.title().ends_with("not reviewed: 02"));
     }

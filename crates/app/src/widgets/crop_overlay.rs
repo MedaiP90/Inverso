@@ -5,7 +5,12 @@
 //! [`Viewport`] when the image is zoomed. The crop rectangle is normalized
 //! (0.0–1.0) and not rotated. The angle is in degrees, positive is clockwise
 //! (y points down), around the center of the rectangle.
+//!
+//! A drag keeps the rotated crop inside the image area and the rotation in
+//! ±[`MAX_ROTATION_DEGREES`]. A resize keeps the aspect ratio of the format
+//! when the lock is on; Shift inverts the lock, Alt resizes from the center.
 
+use iced::keyboard::{self, Modifiers};
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{
     self, Action, Cache, Event, Fill, Frame, Geometry, Path, Stroke, Style, fill,
@@ -21,6 +26,21 @@ const HANDLE_RADIUS: f32 = 8.0;
 const ROTATION_HANDLE_DISTANCE: f32 = 28.0;
 /// Smallest crop side in pixels, so the handles stay apart.
 const MIN_SIDE: f32 = 2.0 * HANDLE_RADIUS;
+/// Rotation in degrees for each pixel of horizontal drag of the rotation
+/// handle. The handle is near the center, so its angle is too coarse.
+const DEGREES_PER_PIXEL: f32 = 0.05;
+/// Largest rotation of the crop in degrees, both ways. The detection finds
+/// at most ±7°, so the user can go a little past it.
+pub const MAX_ROTATION_DEGREES: f32 = 10.0;
+
+/// What the overlay publishes.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum CropEvent {
+    /// One drag step: the new crop.
+    Changed(Crop),
+    /// The user released the mouse button: the drag ended.
+    Released,
+}
 
 /// Crop rectangle and rotation of one frame.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -51,10 +71,15 @@ enum Handle {
     Rotation,
 }
 
-/// Crop overlay widget. It publishes the new [`Crop`] on each drag step.
+/// Crop overlay widget. It publishes a [`CropEvent`] on each drag step.
 #[derive(Debug, Default)]
 pub struct CropOverlay {
     crop: Crop,
+    /// Ratio of the long side to the short side of the format; `None` if no
+    /// ratio is known, so the resize is always free.
+    aspect_ratio: Option<f32>,
+    /// A resize keeps `aspect_ratio`.
+    lock_aspect: bool,
     /// Zoom and pan, and the full image size; `None` if the image fills the canvas.
     placement: Option<(Viewport, Size)>,
     /// Shows the crop without handles and ignores the mouse.
@@ -91,6 +116,30 @@ impl CropOverlay {
         self.cache.clear();
     }
 
+    /// Sets the format ratio (long side / short side) and if a resize keeps it.
+    pub fn set_aspect(&mut self, ratio: f32, locked: bool) {
+        self.aspect_ratio = Some(ratio);
+        self.lock_aspect = locked;
+    }
+
+    /// The rules of a resize of `start` with the pressed `modifiers`. The
+    /// ratio follows the orientation of `start`.
+    fn resize_rules(&self, start: Crop, modifiers: Modifiers, size: Size) -> Resize {
+        let locked = self.lock_aspect != modifiers.shift();
+        let rect = to_pixels(start.rect, size);
+        let ratio = self.aspect_ratio.filter(|_| locked).map(|ratio| {
+            if rect.width >= rect.height {
+                ratio
+            } else {
+                1.0 / ratio
+            }
+        });
+        Resize {
+            ratio,
+            from_center: modifiers.alt(),
+        }
+    }
+
     /// The image area in a canvas of size `bounds`.
     fn area(&self, bounds: Size) -> Rectangle {
         match self.placement {
@@ -99,7 +148,7 @@ impl CropOverlay {
         }
     }
 
-    pub fn view(&self) -> Element<'_, Crop> {
+    pub fn view(&self) -> Element<'_, CropEvent> {
         canvas::Canvas::new(self)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -170,34 +219,35 @@ impl CropOverlay {
     }
 }
 
-/// Interaction state: what the user drags.
+/// Interaction state: what the user drags, and the pressed modifier keys.
 #[derive(Debug, Default)]
 pub struct DragState {
     drag: Option<Drag>,
+    modifiers: Modifiers,
 }
 
+/// A drag of a handle. Each one keeps the crop from the drag start, so each
+/// step starts from the same crop and does not add up errors.
 #[derive(Copy, Clone, Debug)]
 enum Drag {
-    /// A corner drag keeps the opposite corner (in pixels) in place.
-    Corner {
-        fixed: Point,
-    },
-    /// An edge drag is a corner drag of the first corner of the edge that
-    /// keeps the extent along the edge: `span` is that corner relative to
-    /// `fixed`, in the unrotated frame of the crop.
-    Edge {
-        fixed: Point,
-        span: Vector,
-        horizontal: bool,
-    },
+    /// A corner or edge drag.
+    Resize { start: Crop, handle: Handle },
     /// A move drag keeps the size; `grab` is the crop center relative to the cursor.
-    Move {
-        grab: Vector,
-    },
-    Rotation,
+    Move { start: Crop, grab: Vector },
+    /// A rotation drag; `press` is where the drag started.
+    Rotation { start: Crop, press: Point },
 }
 
-impl canvas::Program<Crop> for CropOverlay {
+/// Rules of a resize drag.
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct Resize {
+    /// Width / height in pixels that the crop keeps; `None` = free.
+    ratio: Option<f32>,
+    /// The crop center stays in place, not the opposite corner or edge.
+    from_center: bool,
+}
+
+impl canvas::Program<CropEvent> for CropOverlay {
     type State = DragState;
 
     fn update(
@@ -206,8 +256,12 @@ impl canvas::Program<Crop> for CropOverlay {
         event: &Event,
         bounds: Rectangle,
         cursor: Cursor,
-    ) -> Option<Action<Crop>> {
+    ) -> Option<Action<CropEvent>> {
         if self.read_only {
+            return None;
+        }
+        if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
+            state.modifiers = *modifiers;
             return None;
         }
         let area = self.area(bounds.size());
@@ -216,23 +270,19 @@ impl canvas::Program<Crop> for CropOverlay {
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let pixel = cursor.position_in(bounds)? - offset;
-                let corners = corners(self.crop, size);
-                state.drag = Some(match hit_handle(self.crop, pixel, size)? {
-                    Handle::Corner(index) => Drag::Corner {
-                        fixed: corners[(index + 2) % 4],
-                    },
-                    Handle::Edge(index) => {
-                        let fixed = corners[(index + 2) % 4];
-                        Drag::Edge {
-                            fixed,
-                            span: rotate(corners[index] - fixed, -self.crop.angle_degrees),
-                            horizontal: index.is_multiple_of(2),
-                        }
-                    }
+                let handle = hit_handle(self.crop, pixel, size)?;
+                // A crop from an older project can be outside the image.
+                let start = rotate_inside(self.crop, self.crop.angle_degrees, size);
+                state.drag = Some(match handle {
                     Handle::Move => Drag::Move {
-                        grab: center(self.crop, size) - pixel,
+                        start,
+                        grab: center(start, size) - pixel,
                     },
-                    Handle::Rotation => Drag::Rotation,
+                    Handle::Rotation => Drag::Rotation {
+                        start,
+                        press: pixel,
+                    },
+                    handle => Drag::Resize { start, handle },
                 });
                 Some(Action::capture())
             }
@@ -240,39 +290,28 @@ impl canvas::Program<Crop> for CropOverlay {
                 let drag = state.drag?;
                 let pixel = cursor.position_from(bounds.position())? - offset;
                 let crop = match drag {
-                    Drag::Corner { fixed } => Crop {
-                        rect: resize_from_corner(fixed, pixel, self.crop.angle_degrees, size),
-                        ..self.crop
+                    Drag::Resize { start, handle } => {
+                        let rules = self.resize_rules(start, state.modifiers, size);
+                        let Some(rect) = resize(start, handle, pixel, rules, size) else {
+                            return Some(Action::capture());
+                        };
+                        Crop { rect, ..start }
+                    }
+                    Drag::Move { start, grab } => Crop {
+                        rect: move_to(start, pixel + grab, size),
+                        ..start
                     },
-                    Drag::Edge {
-                        fixed,
-                        span,
-                        horizontal,
-                    } => Crop {
-                        rect: resize_from_edge(
-                            fixed,
-                            span,
-                            horizontal,
-                            pixel,
-                            self.crop.angle_degrees,
-                            size,
-                        ),
-                        ..self.crop
-                    },
-                    Drag::Move { grab } => Crop {
-                        rect: move_to(self.crop.rect, pixel + grab, size),
-                        ..self.crop
-                    },
-                    Drag::Rotation => Crop {
-                        angle_degrees: angle_towards(center(self.crop, size), pixel),
-                        ..self.crop
-                    },
+                    Drag::Rotation { start, press } => {
+                        let turn = (pixel.x - press.x) * DEGREES_PER_PIXEL;
+                        rotate_inside(start, start.angle_degrees + turn, size)
+                    }
                 };
-                Some(Action::publish(crop).and_capture())
+                Some(Action::publish(CropEvent::Changed(crop)).and_capture())
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.drag.take().map(|_| Action::capture())
-            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => state
+                .drag
+                .take()
+                .map(|_| Action::publish(CropEvent::Released).and_capture()),
             _ => None,
         }
     }
@@ -341,16 +380,106 @@ fn center(crop: Crop, size: Size) -> Point {
 
 /// Returns the rotated corners in pixels: top left, top right, bottom right, bottom left.
 fn corners(crop: Crop, size: Size) -> [Point; 4] {
-    let rect = to_pixels(crop.rect, size);
-    let (half_width, half_height) = (rect.width / 2.0, rect.height / 2.0);
-    let center = rect.center();
-    [
-        Vector::new(-half_width, -half_height),
-        Vector::new(half_width, -half_height),
-        Vector::new(half_width, half_height),
-        Vector::new(-half_width, half_height),
-    ]
-    .map(|offset| center + rotate(offset, crop.angle_degrees))
+    PixelCrop::of(crop, size).corners(crop.angle_degrees)
+}
+
+/// A crop in pixels of the image area: its center, and its size before the
+/// rotation. The corners are linear in the center and the size, so a linear
+/// step between two crops with the same angle moves each corner on a line.
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct PixelCrop {
+    center: Point,
+    extent: Size,
+}
+
+impl PixelCrop {
+    fn of(crop: Crop, size: Size) -> Self {
+        let rect = to_pixels(crop.rect, size);
+        Self {
+            center: rect.center(),
+            extent: rect.size(),
+        }
+    }
+
+    /// The crop of `extent` that keeps `anchor` in place. `signs` gives the
+    /// side of the crop on which the anchor is, from the crop center: -1, 0
+    /// (the anchor is on the center line), or 1 on each axis of the crop.
+    fn anchored(anchor: Point, signs: Vector, extent: Size, degrees: f32) -> Self {
+        let half = Vector::new(signs.x * extent.width, signs.y * extent.height) * 0.5;
+        Self {
+            center: anchor + rotate(half, degrees),
+            extent,
+        }
+    }
+
+    fn corners(self, degrees: f32) -> [Point; 4] {
+        let (half_width, half_height) = (self.extent.width / 2.0, self.extent.height / 2.0);
+        [
+            Vector::new(-half_width, -half_height),
+            Vector::new(half_width, -half_height),
+            Vector::new(half_width, half_height),
+            Vector::new(-half_width, half_height),
+        ]
+        .map(|offset| self.center + rotate(offset, degrees))
+    }
+
+    /// The crop at `share` (0–1) of the way from `self` to `other`.
+    fn lerp(self, other: Self, share: f32) -> Self {
+        let along = |from: f32, to: f32| from + (to - from) * share;
+        Self {
+            center: Point::new(
+                along(self.center.x, other.center.x),
+                along(self.center.y, other.center.y),
+            ),
+            extent: Size::new(
+                along(self.extent.width, other.extent.width),
+                along(self.extent.height, other.extent.height),
+            ),
+        }
+    }
+
+    /// The normalized rectangle in an image area of `size`.
+    fn normalized(self, size: Size) -> Rectangle {
+        Rectangle::new(
+            Point::new(
+                (self.center.x - self.extent.width / 2.0) / size.width,
+                (self.center.y - self.extent.height / 2.0) / size.height,
+            ),
+            Size::new(
+                self.extent.width / size.width,
+                self.extent.height / size.height,
+            ),
+        )
+    }
+}
+
+/// Moves `from` toward `to` (both turned by `degrees`) as far as the corners
+/// stay in an image area of `size`. `from` must be inside the image area.
+fn toward(from: PixelCrop, to: PixelCrop, degrees: f32, size: Size) -> PixelCrop {
+    let share = from
+        .corners(degrees)
+        .into_iter()
+        .zip(to.corners(degrees))
+        .fold(1.0_f32, |share, (start, end)| {
+            let step = end - start;
+            share
+                .min(axis_share(start.x, step.x, size.width))
+                .min(axis_share(start.y, step.y, size.height))
+        });
+    from.lerp(to, share.max(0.0))
+}
+
+/// Largest share of `step` that keeps `start + share × step` in 0–`length`.
+fn axis_share(start: f32, step: f32, length: f32) -> f32 {
+    // A start a rounding error outside counts as on the border.
+    let start = start.clamp(0.0, length);
+    if step > 0.0 {
+        (length - start) / step
+    } else if step < 0.0 {
+        start / -step
+    } else {
+        f32::INFINITY
+    }
 }
 
 /// Rule-of-thirds lines between the opposite edges of the rotated crop.
@@ -417,61 +546,125 @@ fn distance_to_segment(point: Point, a: Point, b: Point) -> f32 {
     point.distance(a + segment * t)
 }
 
-/// Makes the normalized rectangle with the corner `fixed` and the dragged
-/// corner at `cursor` (both in pixels), for a crop rotated by `degrees`.
-/// The result stays inside the image area.
-fn resize_from_corner(fixed: Point, cursor: Point, degrees: f32, size: Size) -> Rectangle {
-    let local = rotate(cursor - fixed, -degrees);
-    let width = local.x.abs().max(MIN_SIDE);
-    let height = local.y.abs().max(MIN_SIDE);
-    let half_diagonal = Vector::new(
-        width / 2.0 * local.x.signum(),
-        height / 2.0 * local.y.signum(),
-    );
-    let center = fixed + rotate(half_diagonal, degrees);
-
-    // shortcut: clamps the unrotated rectangle only, so rotated corners can leave the image; fix when the crop model in the project crate defines the valid area.
-    let left = ((center.x - width / 2.0) / size.width).clamp(0.0, 1.0);
-    let top = ((center.y - height / 2.0) / size.height).clamp(0.0, 1.0);
-    let right = ((center.x + width / 2.0) / size.width).clamp(0.0, 1.0);
-    let bottom = ((center.y + height / 2.0) / size.height).clamp(0.0, 1.0);
-    Rectangle::new(Point::new(left, top), Size::new(right - left, bottom - top))
-}
-
-/// Makes the normalized rectangle for an edge drag: the cursor sets only
-/// the distance of the edge from the opposite edge. `fixed` and `span` are
-/// as in [`Drag::Edge`]; `horizontal` is true for the top and bottom edges.
-fn resize_from_edge(
-    fixed: Point,
-    span: Vector,
-    horizontal: bool,
+/// Makes the normalized rectangle when the user drags `handle` (a corner or
+/// an edge) of `start` to `cursor`. The opposite corner or edge stays in
+/// place, or the center with [`Resize::from_center`]. The crop stays inside
+/// the image area of `size`. `None` if the crop would be smaller than the
+/// smallest size: then the crop does not change.
+fn resize(
+    start: Crop,
+    handle: Handle,
     cursor: Point,
-    degrees: f32,
+    rules: Resize,
     size: Size,
-) -> Rectangle {
-    let mut local = rotate(cursor - fixed, -degrees);
-    if horizontal {
-        local.x = span.x;
+) -> Option<Rectangle> {
+    let degrees = start.angle_degrees;
+    let current = PixelCrop::of(start, size);
+    let corners = current.corners(degrees);
+    let anchor = match handle {
+        _ if rules.from_center => current.center,
+        Handle::Corner(index) => corners[(index + 2) % 4],
+        Handle::Edge(index) => {
+            let (a, b) = (corners[(index + 2) % 4], corners[(index + 3) % 4]);
+            Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+        }
+        Handle::Move | Handle::Rotation => return None,
+    };
+    let local = rotate(cursor - anchor, -degrees);
+    let scale = if rules.from_center { 2.0 } else { 1.0 };
+    let depth = Vector::new(local.x.abs() * scale, local.y.abs() * scale);
+    // With a locked ratio, an edge drag sets the other side from the ratio.
+    let along = |length: f32| if rules.ratio.is_some() { 0.0 } else { length };
+    let (extent, signs) = match handle {
+        Handle::Edge(index) if index.is_multiple_of(2) => (
+            Size::new(along(current.extent.width), depth.y),
+            Vector::new(0.0, local.y.signum()),
+        ),
+        Handle::Edge(_) => (
+            Size::new(depth.x, along(current.extent.height)),
+            Vector::new(local.x.signum(), 0.0),
+        ),
+        _ => (
+            Size::new(depth.x, depth.y),
+            Vector::new(local.x.signum(), local.y.signum()),
+        ),
+    };
+    let signs = if rules.from_center {
+        Vector::new(0.0, 0.0)
     } else {
-        local.y = span.y;
+        signs
+    };
+    let target = shaped(extent, rules.ratio);
+    let crop_of = |extent: Size| PixelCrop::anchored(anchor, signs, extent, degrees);
+
+    // Grow from the anchor point: this keeps the ratio. A free crop then
+    // grows each side alone, so a side at the border does not stop the other.
+    let mut fitted = toward(crop_of(Size::ZERO), crop_of(target), degrees, size);
+    if rules.ratio.is_none() {
+        let wider = crop_of(Size::new(target.width, fitted.extent.height));
+        fitted = toward(fitted, wider, degrees, size);
+        let higher = crop_of(Size::new(fitted.extent.width, target.height));
+        fitted = toward(fitted, higher, degrees, size);
     }
-    resize_from_corner(fixed, fixed + rotate(local, degrees), degrees, size)
+    let big_enough = fitted.extent.width.min(fitted.extent.height) >= MIN_SIDE * 0.999;
+    big_enough.then(|| fitted.normalized(size))
 }
 
-/// Moves the normalized `rect` so that its center is at `center` (in pixels).
-/// The size does not change, and the rectangle stays inside the image area.
-fn move_to(rect: Rectangle, center: Point, size: Size) -> Rectangle {
-    // shortcut: clamps the unrotated rectangle only, as the resize does; fix together with the resize clamp.
-    let x = (center.x / size.width - rect.width / 2.0).clamp(0.0, 1.0 - rect.width);
-    let y = (center.y / size.height - rect.height / 2.0).clamp(0.0, 1.0 - rect.height);
-    Rectangle::new(Point::new(x, y), rect.size())
+/// Gives `extent` the width / height `ratio` (if any) and the smallest
+/// size. With a ratio, the side that needs the larger crop sets the size.
+fn shaped(extent: Size, ratio: Option<f32>) -> Size {
+    match ratio {
+        None => Size::new(extent.width.max(MIN_SIDE), extent.height.max(MIN_SIDE)),
+        Some(ratio) => {
+            let width = extent
+                .width
+                .max(extent.height * ratio)
+                .max(MIN_SIDE)
+                .max(MIN_SIDE * ratio);
+            Size::new(width, width / ratio)
+        }
+    }
 }
 
-/// Returns the clockwise angle in degrees from "up" to the direction from
-/// `center` to `cursor`, in -180–180.
-fn angle_towards(center: Point, cursor: Point) -> f32 {
-    let direction = cursor - center;
-    direction.x.atan2(-direction.y).to_degrees()
+/// Turns `crop` to `degrees` (limited to ±[`MAX_ROTATION_DEGREES`]) around
+/// its center. If a corner leaves the image area of `size`, the crop gets
+/// smaller and keeps its aspect ratio. It never gets larger than `crop`.
+pub fn rotate_inside(crop: Crop, degrees: f32, size: Size) -> Crop {
+    let degrees = degrees.clamp(-MAX_ROTATION_DEGREES, MAX_ROTATION_DEGREES);
+    let current = PixelCrop::of(crop, size);
+    let point = PixelCrop {
+        extent: Size::ZERO,
+        ..current
+    };
+    Crop {
+        rect: toward(point, current, degrees, size).normalized(size),
+        angle_degrees: degrees,
+    }
+}
+
+/// Moves `crop` so that its center is at `center` (in pixels). The size does
+/// not change, and the rotated crop stays inside the image area of `size`.
+fn move_to(crop: Crop, center: Point, size: Size) -> Rectangle {
+    let current = PixelCrop::of(crop, size);
+    let (sin, cos) = crop.angle_degrees.to_radians().sin_cos();
+    let (width, height) = (current.extent.width, current.extent.height);
+    // Half size of the box around the rotated crop.
+    let half_x = (width * cos.abs() + height * sin.abs()) / 2.0;
+    let half_y = (width * sin.abs() + height * cos.abs()) / 2.0;
+    let center = Point::new(
+        clamp_center(center.x, half_x, size.width),
+        clamp_center(center.y, half_y, size.height),
+    );
+    PixelCrop { center, ..current }.normalized(size)
+}
+
+/// Keeps a center `value` so that `half` on each side stays in 0–`length`.
+fn clamp_center(value: f32, half: f32, length: f32) -> f32 {
+    if 2.0 * half >= length {
+        length / 2.0
+    } else {
+        value.clamp(half, length - half)
+    }
 }
 
 #[cfg(test)]
@@ -536,9 +729,32 @@ mod tests {
         assert_eq!(hit_handle(crop, Point::new(70.0, 60.0), SIZE), None);
     }
 
+    const FREE: Resize = Resize {
+        ratio: None,
+        from_center: false,
+    };
+
+    /// Asserts that all corners of `crop` are inside the image area.
+    fn assert_inside(crop: Crop) {
+        for corner in corners(crop, SIZE) {
+            assert!(
+                (-EPSILON..=SIZE.width + 1e-3).contains(&corner.x)
+                    && (-EPSILON..=SIZE.height + 1e-3).contains(&corner.y),
+                "corner {corner:?} is outside"
+            );
+        }
+    }
+
+    /// Drags corner `index` of `start` to `cursor` with `rules`.
+    fn drag_corner(start: Crop, index: usize, cursor: Point, rules: Resize) -> Crop {
+        let rect = resize(start, Handle::Corner(index), cursor, rules, SIZE)
+            .expect("the crop is large enough");
+        Crop { rect, ..start }
+    }
+
     #[test]
-    fn resize_from_corner_keeps_fixed_corner_without_rotation() {
-        let rect = resize_from_corner(Point::new(150.0, 75.0), Point::new(20.0, 10.0), 0.0, SIZE);
+    fn corner_drag_keeps_fixed_corner_without_rotation() {
+        let rect = drag_corner(crop(0.0), 0, Point::new(20.0, 10.0), FREE).rect;
         assert_near(rect.x, 0.1);
         assert_near(rect.y, 0.1);
         assert_near(rect.width, 0.65);
@@ -546,26 +762,99 @@ mod tests {
     }
 
     #[test]
-    fn resize_from_corner_keeps_fixed_corner_with_rotation() {
-        let start = crop(30.0);
+    fn corner_drag_keeps_fixed_corner_with_rotation() {
+        let start = crop(8.0);
         let fixed = corners(start, SIZE)[2];
         let dragged = corners(start, SIZE)[0] + Vector::new(-5.0, -3.0);
-        let rect = resize_from_corner(fixed, dragged, 30.0, SIZE);
-        let moved = corners(Crop { rect, ..start }, SIZE)[2];
-        assert_near(moved.x, fixed.x);
-        assert_near(moved.y, fixed.y);
+        let moved = drag_corner(start, 0, dragged, FREE);
+        let after = corners(moved, SIZE)[2];
+        assert_near(after.x, fixed.x);
+        assert_near(after.y, fixed.y);
     }
 
     #[test]
-    fn resize_from_corner_clamps_to_image_and_keeps_min_size() {
-        let outside =
-            resize_from_corner(Point::new(150.0, 75.0), Point::new(-90.0, -90.0), 0.0, SIZE);
-        assert_eq!(outside.position(), Point::ORIGIN);
+    fn corner_drag_stays_inside_the_image() {
+        // The left and top sides stop at the border; each side alone.
+        let rect = drag_corner(crop(0.0), 0, Point::new(-90.0, -90.0), FREE).rect;
+        assert_eq!(rect.position(), Point::ORIGIN);
+        assert_near(rect.width, 0.75);
+        assert_near(rect.height, 0.75);
 
-        let collapsed =
-            resize_from_corner(Point::new(100.0, 50.0), Point::new(100.0, 50.0), 0.0, SIZE);
-        assert_near(collapsed.width * SIZE.width, MIN_SIDE);
-        assert_near(collapsed.height * SIZE.height, MIN_SIDE);
+        // A rotated crop: no corner goes past the border.
+        let start = crop(-9.0);
+        for cursor in [Point::new(-90.0, -90.0), Point::new(300.0, 10.0)] {
+            assert_inside(drag_corner(start, 0, cursor, FREE));
+            assert_inside(drag_corner(start, 1, cursor, FREE));
+        }
+    }
+
+    #[test]
+    fn corner_drag_keeps_the_minimum_size() {
+        let collapsed = drag_corner(crop(0.0), 0, Point::new(150.0, 75.0), FREE);
+        assert_near(collapsed.rect.width * SIZE.width, MIN_SIDE);
+        assert_near(collapsed.rect.height * SIZE.height, MIN_SIDE);
+    }
+
+    #[test]
+    fn locked_ratio_keeps_the_aspect_and_stays_inside() {
+        let locked = Resize {
+            ratio: Some(1.5),
+            from_center: false,
+        };
+        let start = crop(5.0);
+        for cursor in [
+            Point::new(40.0, 20.0),
+            Point::new(90.0, 10.0),
+            Point::new(-200.0, -200.0),
+        ] {
+            let moved = drag_corner(start, 0, cursor, locked);
+            let rect = to_pixels(moved.rect, SIZE);
+            assert_near(rect.width / rect.height, 1.5);
+            assert_inside(moved);
+        }
+        // An edge drag changes the other side to keep the ratio.
+        let rect = resize(
+            start,
+            Handle::Edge(1),
+            Point::new(170.0, 50.0),
+            locked,
+            SIZE,
+        )
+        .expect("the crop is large enough");
+        let rect = to_pixels(rect, SIZE);
+        assert_near(rect.width / rect.height, 1.5);
+    }
+
+    #[test]
+    fn resize_from_center_keeps_the_center() {
+        let from_center = Resize {
+            ratio: None,
+            from_center: true,
+        };
+        let start = crop(3.0);
+        let moved = drag_corner(start, 2, Point::new(160.0, 70.0), from_center);
+        assert_near(center(moved, SIZE).x, center(start, SIZE).x);
+        assert_near(center(moved, SIZE).y, center(start, SIZE).y);
+        assert!(moved.rect.width > start.rect.width);
+        assert_inside(moved);
+    }
+
+    #[test]
+    fn rotation_is_limited_and_shrinks_the_crop_into_the_image() {
+        let full = Crop {
+            rect: Rectangle::new(Point::ORIGIN, Size::new(1.0, 1.0)),
+            angle_degrees: 0.0,
+        };
+        let turned = rotate_inside(full, 25.0, SIZE);
+        assert_near(turned.angle_degrees, MAX_ROTATION_DEGREES);
+        assert_inside(turned);
+        // The crop keeps its aspect ratio and its center.
+        assert_near(turned.rect.width / turned.rect.height, 1.0);
+        assert_near(center(turned, SIZE).x, 100.0);
+
+        let back = rotate_inside(turned, -3.0, SIZE);
+        assert_near(back.angle_degrees, -3.0);
+        assert_inside(back);
     }
 
     #[test]
@@ -580,26 +869,26 @@ mod tests {
 
     #[test]
     fn move_keeps_size_and_stays_inside_image() {
-        let rect = crop(0.0).rect;
-        let moved = move_to(rect, Point::new(110.0, 60.0), SIZE);
+        let start = crop(0.0);
+        let moved = move_to(start, Point::new(110.0, 60.0), SIZE);
         assert_near(moved.x, 0.3);
         assert_near(moved.y, 0.35);
-        assert_eq!(moved.size(), rect.size());
+        assert_near(moved.width, start.rect.width);
+        assert_near(moved.height, start.rect.height);
 
-        let outside = move_to(rect, Point::new(-50.0, 500.0), SIZE);
+        let outside = move_to(start, Point::new(-50.0, 500.0), SIZE);
         assert_near(outside.x, 0.0);
         assert_near(outside.y, 0.5);
-        assert_eq!(outside.size(), rect.size());
+
+        let rotated = crop(7.0);
+        let rect = move_to(rotated, Point::new(-50.0, 500.0), SIZE);
+        assert_inside(Crop { rect, ..rotated });
     }
 
     /// Drags edge `index` of `start` to `cursor`, as the widget does.
     fn drag_edge(start: Crop, index: usize, cursor: Point) -> Crop {
-        let corners = corners(start, SIZE);
-        let fixed = corners[(index + 2) % 4];
-        let degrees = start.angle_degrees;
-        let span = rotate(corners[index] - fixed, -degrees);
-        let horizontal = index.is_multiple_of(2);
-        let rect = resize_from_edge(fixed, span, horizontal, cursor, degrees, SIZE);
+        let rect = resize(start, Handle::Edge(index), cursor, FREE, SIZE)
+            .expect("the crop is large enough");
         Crop { rect, ..start }
     }
 
@@ -630,13 +919,5 @@ mod tests {
             assert_near(after[index].x, before[index].x);
             assert_near(after[index].y, before[index].y);
         }
-    }
-
-    #[test]
-    fn angle_towards_is_clockwise_from_up() {
-        let center = Point::new(50.0, 50.0);
-        assert_near(angle_towards(center, Point::new(50.0, 0.0)), 0.0);
-        assert_near(angle_towards(center, Point::new(100.0, 50.0)), 90.0);
-        assert_near(angle_towards(center, Point::new(0.0, 50.0)), -90.0);
     }
 }

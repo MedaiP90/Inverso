@@ -54,16 +54,11 @@ impl Tile {
         thumbnail: Option<image::Handle>,
         error: Option<String>,
     ) -> Self {
-        let check = frame
-            .geometry
-            .as_ref()
-            .filter(|geometry| geometry.needs_check())
-            .map(check_reason);
         Self {
             index,
             number: frame.number,
             thumbnail,
-            check,
+            check: check_reason(frame),
             error,
         }
     }
@@ -118,7 +113,7 @@ pub enum Message {
 impl State {
     /// Makes the grid of `tiles` for a window of `window_width` pixels.
     pub fn new(mut tiles: Vec<Tile>, window_width: f32) -> Self {
-        tiles.sort_by_key(|tile| (!tile.needs_attention(), tile.number));
+        sort_tiles(&mut tiles);
         Self {
             tiles,
             only_to_check: false,
@@ -145,6 +140,15 @@ impl State {
     /// Turns the "Paste settings" button on or off.
     pub fn set_can_paste(&mut self, can_paste: bool) {
         self.can_paste = can_paste;
+    }
+
+    /// Shows the "Check" badge of the frame at `index` again after a change
+    /// of `frame`. A frame that changes its badge moves to its new place.
+    pub fn update_check(&mut self, index: usize, frame: &Frame) {
+        if let Some(tile) = self.tiles.iter_mut().find(|tile| tile.index == index) {
+            tile.check = check_reason(frame);
+        }
+        sort_tiles(&mut self.tiles);
     }
 
     /// Shows a new thumbnail of the frame at `index`.
@@ -399,8 +403,23 @@ fn badge<'a>(
     .into()
 }
 
+/// The frames that need attention come first, then by frame number.
+fn sort_tiles(tiles: &mut [Tile]) {
+    tiles.sort_by_key(|tile| (!tile.needs_attention(), tile.number));
+}
+
+/// Why the user must check the crop of `frame` ("Check" badge); `None` if
+/// no check is necessary or the user accepted the crop.
+pub fn check_reason(frame: &Frame) -> Option<String> {
+    frame
+        .geometry
+        .as_ref()
+        .filter(|geometry| geometry.needs_check() && !frame.reviewed)
+        .map(geometry_reason)
+}
+
 /// The detection flags and the confidence factors, one item on each line.
-fn check_reason(geometry: &FrameGeometry) -> String {
+fn geometry_reason(geometry: &FrameGeometry) -> String {
     let factors = &geometry.confidence_factors;
     let mut lines: Vec<String> = geometry.flags.iter().map(flag_text).collect();
     lines.push(format!(
@@ -444,6 +463,17 @@ mod tests {
             check: check.then(|| "check".to_owned()),
             error: None,
         }
+    }
+
+    #[test]
+    fn a_frame_without_its_badge_leaves_the_top_of_the_grid() {
+        let mut state = State::new(vec![tile(0, false), tile(1, true)], 1000.0);
+        assert_eq!(state.tiles[0].index, 1);
+
+        // The frame has no detection now, so it has no badge.
+        state.update_check(1, &Frame::new(2, "2.raf"));
+        let order: Vec<usize> = state.tiles.iter().map(|tile| tile.index).collect();
+        assert_eq!(order, vec![0, 1]);
     }
 
     /// Window width that fits exactly `columns` tiles.

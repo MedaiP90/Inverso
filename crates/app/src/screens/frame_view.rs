@@ -1,26 +1,37 @@
 //! Single-frame view: one frame of the analyzed roll, large, with zoom and
 //! pan. "After" shows the positive. "Before" shows the negative after the
-//! flat field, not cropped, with the crop as a read-only overlay.
+//! flat field, not cropped, with the crop overlay: there the user edits the
+//! crop and the rotation. The full scan shows what the crop can include.
 
 use std::thread;
 
 use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{button, center, column, container, image, row, space, stack, text, toggler};
+use iced::widget::{
+    button, center, column, container, image, row, scrollable, space, stack, text, text_input,
+    toggler,
+};
 use iced::{Color, Element, Length, Point, Rectangle, Size, Task, Theme, border};
-use inverso_engine::{Engine, RenderSize, effective_params};
-use inverso_project::Roll;
+use inverso_engine::{Engine, RenderSize, effective_params, format_aspect_ratio};
+use inverso_project::{Frame, NormRect, Roll};
 
+use super::roll_grid::check_reason;
 use super::{Action, Destination, error_text};
 use crate::edit::Command;
 use crate::preview::{encoded_to_rgba, to_rgba_preview};
-use crate::widgets::{Crop, CropOverlay, ImageView, Viewport};
+use crate::widgets::{Crop, CropEvent, CropOverlay, ImageView, Viewport, rotate_inside};
 
 /// Long side of the preview render in pixels: sharp on a large screen and
 /// fast enough to render while the user waits.
 const PREVIEW_LONG_SIDE: usize = 1600;
 /// Width of the side panel in logical pixels.
 const PANEL_WIDTH: f32 = 220.0;
+/// Step of the "−" and "+" buttons of the rotation, in degrees.
+const ROTATION_STEP: f32 = 0.05;
+/// Step of the "−" and "+" buttons of the margin, as a share of the size.
+const MARGIN_STEP: f32 = 0.001;
+/// Largest margin on each side, as in the roll settings.
+const MAX_MARGIN: f32 = 0.2;
 
 /// The processing stage that the view shows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -65,6 +76,12 @@ pub struct State {
     viewport: Viewport,
     overlay: CropOverlay,
     grid: bool,
+    /// A crop resize keeps the aspect ratio of the format.
+    lock_aspect: bool,
+    /// Text of the rotation field, in degrees.
+    rotation: String,
+    /// Text of the margin field, in percent.
+    margin: String,
     /// Copied settings exist, so "Paste" can work.
     can_paste: bool,
 }
@@ -85,6 +102,18 @@ pub enum Message {
     PasteSettings,
     ResetToAutomatic,
     ApplyToRoll,
+    Crop(CropEvent),
+    AspectLockToggled(bool),
+    RotationInput(String),
+    RotationSubmitted,
+    /// Adds this number of degrees to the rotation.
+    RotationStep(f32),
+    MarginInput(String),
+    MarginSubmitted,
+    /// Adds this share to the margin.
+    MarginStep(f32),
+    /// Accepts the detected crop of a frame with a "Check" badge.
+    AcceptDetection,
 }
 
 impl State {
@@ -92,7 +121,7 @@ impl State {
     /// starts the render of its preview.
     pub fn open(roll: Roll, frame: usize) -> (Self, Task<Message>) {
         let mut overlay = CropOverlay::default();
-        overlay.set_read_only(true);
+        overlay.set_aspect(format_aspect_ratio(roll.format), true);
         let wanted = Request {
             frame,
             stage: Stage::After,
@@ -108,6 +137,9 @@ impl State {
             viewport: Viewport::fit(),
             overlay,
             grid: false,
+            lock_aspect: true,
+            rotation: String::new(),
+            margin: String::new(),
             can_paste: false,
         };
         let task = state.ask(wanted);
@@ -143,6 +175,47 @@ impl State {
                 return Action::Edit(Command::reset([self.wanted.frame]));
             }
             Message::ApplyToRoll => return Action::ApplyToRoll(self.wanted.frame),
+            Message::Crop(CropEvent::Changed(crop)) => {
+                return Action::Drag(self.crop_command(crop));
+            }
+            Message::Crop(CropEvent::Released) => return Action::DragEnd,
+            Message::AspectLockToggled(locked) => {
+                self.lock_aspect = locked;
+                self.overlay
+                    .set_aspect(format_aspect_ratio(self.roll.format), locked);
+                Task::none()
+            }
+            Message::RotationInput(value) => {
+                self.rotation = value;
+                Task::none()
+            }
+            Message::RotationSubmitted => {
+                return self.set_rotation(self.rotation.trim().parse().ok());
+            }
+            Message::RotationStep(step) => {
+                let angle = self.current_crop().map(|crop| {
+                    // Snap to the step, so the field shows round values.
+                    ((crop.angle_degrees + step) / ROTATION_STEP).round() * ROTATION_STEP
+                });
+                return self.set_rotation(angle);
+            }
+            Message::MarginInput(value) => {
+                self.margin = value;
+                Task::none()
+            }
+            Message::MarginSubmitted => {
+                let percent: Option<f32> = self.margin.trim().parse().ok();
+                return self.set_margin(percent.map(|percent| percent / 100.0));
+            }
+            Message::MarginStep(step) => {
+                let margin = self
+                    .margin()
+                    .map(|margin| ((margin + step) / MARGIN_STEP).round() * MARGIN_STEP);
+                return self.set_margin(margin);
+            }
+            Message::AcceptDetection => {
+                return Action::Edit(Command::accept_detection(self.wanted.frame));
+            }
         };
         Action::Run(task)
     }
@@ -171,8 +244,14 @@ impl State {
         if !affected.contains(&self.wanted.frame) {
             return Task::none();
         }
-        if let Some(crop) = self.frame_crop(self.wanted.frame) {
+        if let Some(crop) = self.current_crop() {
             self.overlay.set_crop(crop);
+        }
+        self.sync_fields();
+        // The negative does not change with the edits, so a crop drag does
+        // not wait for renders.
+        if self.wanted.stage == Stage::Before {
+            return Task::none();
         }
         self.queued = Some(self.wanted);
         self.start_queued()
@@ -189,12 +268,7 @@ impl State {
                     .view()
                     .map(Message::ViewportChanged);
                 if self.shows_crop(shown) {
-                    // The overlay is read-only, so it never publishes a crop.
-                    let overlay = self
-                        .overlay
-                        .view()
-                        .map(|_: Crop| unreachable!("a read-only crop overlay publishes nothing"));
-                    stack![image, overlay].into()
+                    stack![image, self.overlay.view().map(Message::Crop)].into()
                 } else {
                     image
                 }
@@ -243,7 +317,7 @@ impl State {
             Some(scale) => format!("Zoom {:.0}%", scale * 100.0),
             None => "Zoom: fit".to_owned(),
         };
-        column![
+        let panel = column![
             button("Back to roll grid").on_press(Message::BackToGrid),
             text(title),
             row![
@@ -264,9 +338,64 @@ impl State {
             .spacing(8),
             text(zoom),
             self.edit_buttons(),
+            self.crop_controls(),
+            self.detection_check(),
         ]
         .spacing(12)
-        .width(PANEL_WIDTH)
+        .width(PANEL_WIDTH);
+        scrollable(panel).into()
+    }
+
+    /// The crop controls work on the negative of the frame on screen, where
+    /// the crop shows.
+    fn crop_controls(&self) -> Element<'_, Message> {
+        let editable = self.scan_size().is_some();
+        let has_margin = editable && self.margin().is_some();
+        column![
+            toggler(self.lock_aspect)
+                .label("Lock aspect ratio")
+                .on_toggle_maybe(editable.then_some(Message::AspectLockToggled)),
+            number_field(
+                "Rotation (°)",
+                &self.rotation,
+                editable.then_some(Message::RotationInput),
+                Message::RotationSubmitted,
+                Message::RotationStep(-ROTATION_STEP),
+                Message::RotationStep(ROTATION_STEP),
+            ),
+            number_field(
+                "Margin (%)",
+                &self.margin,
+                has_margin.then_some(Message::MarginInput),
+                Message::MarginSubmitted,
+                Message::MarginStep(-MARGIN_STEP),
+                Message::MarginStep(MARGIN_STEP),
+            ),
+            text(if editable {
+                "Drag the crop. Shift: change the aspect lock. Alt: from the center."
+            } else {
+                "Turn on \"Before\" to edit the crop."
+            })
+            .size(12),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    /// The reason of the "Check" badge and the "Accept" button; empty if
+    /// the frame has no badge.
+    fn detection_check(&self) -> Element<'_, Message> {
+        let Some(reason) = self.current_frame().and_then(check_reason) else {
+            return space().into();
+        };
+        column![
+            container(text("Check the crop"))
+                .padding([2, 6])
+                .style(container::warning),
+            text(reason).size(12),
+            button("Accept").on_press(Message::AcceptDetection),
+        ]
+        .spacing(8)
         .into()
     }
 
@@ -290,14 +419,28 @@ impl State {
         .into()
     }
 
-    /// The crop shows only on the uncropped negative of a frame with a crop.
+    /// The crop shows only on the uncropped negative.
     fn shows_crop(&self, shown: &Shown) -> bool {
-        shown.request.stage == Stage::Before && self.frame_crop(shown.request.frame).is_some()
+        shown.request.stage == Stage::Before
     }
 
-    fn frame_crop(&self, frame: usize) -> Option<Crop> {
-        let (rect, angle_degrees) =
-            effective_params(&self.roll, self.roll.frames.get(frame)?).crop?;
+    fn current_frame(&self) -> Option<&Frame> {
+        self.roll.frames.get(self.wanted.frame)
+    }
+
+    /// The crop of the frame on screen. A frame without a crop shows the
+    /// full scan as its crop, so the user can make one.
+    fn current_crop(&self) -> Option<Crop> {
+        let crop = effective_params(&self.roll, self.current_frame()?).crop;
+        let (rect, angle_degrees) = crop.unwrap_or((
+            NormRect {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            0.0,
+        ));
         Some(Crop {
             rect: Rectangle::new(
                 Point::new(rect.x, rect.y),
@@ -305,6 +448,96 @@ impl State {
             ),
             angle_degrees,
         })
+    }
+
+    /// Size in pixels of the full scan on screen; `None` if the negative of
+    /// the frame does not show. The crop edits need it.
+    fn scan_size(&self) -> Option<Size> {
+        self.shown
+            .as_ref()
+            .filter(|shown| shown.request.stage == Stage::Before)
+            .filter(|shown| shown.request.frame == self.wanted.frame)
+            .map(|shown| shown.size)
+    }
+
+    /// Size of the detected image area: the detected crop without the inner
+    /// margin of the roll. `None` without a detection.
+    fn detected_area(&self) -> Option<Size> {
+        let detected = self.current_frame()?.geometry.as_ref()?.crop;
+        let kept = 1.0 - 2.0 * self.roll.detect_params.inner_margin;
+        Some(Size::new(detected.width / kept, detected.height / kept))
+    }
+
+    /// The margin of the crop: the share of the detected image area width
+    /// that the crop cuts on each side.
+    fn margin(&self) -> Option<f32> {
+        let area = self.detected_area()?;
+        let crop = self.current_crop()?;
+        Some((1.0 - crop.rect.width / area.width) / 2.0)
+    }
+
+    /// The edit that sets the crop and the rotation of the frame on screen.
+    fn crop_command(&self, crop: Crop) -> Command {
+        let mut overrides = self
+            .current_frame()
+            .map(|frame| frame.overrides.clone())
+            .unwrap_or_default();
+        overrides.crop = Some(NormRect {
+            x: crop.rect.x,
+            y: crop.rect.y,
+            width: crop.rect.width,
+            height: crop.rect.height,
+        });
+        overrides.rotation = Some(crop.angle_degrees);
+        Command::set_overrides([self.wanted.frame], &overrides)
+    }
+
+    /// Turns the crop to `degrees`. Without a value, the field shows the
+    /// current rotation again.
+    fn set_rotation(&mut self, degrees: Option<f32>) -> Action<Message> {
+        let (Some(degrees), Some(crop), Some(size)) =
+            (degrees, self.current_crop(), self.scan_size())
+        else {
+            self.sync_fields();
+            return Action::None;
+        };
+        Action::Edit(self.crop_command(rotate_inside(crop, degrees, size)))
+    }
+
+    /// Sets the crop to the detected image area less `margin` on each side.
+    /// The center and the rotation of the crop stay. Without a value, the
+    /// field shows the current margin again.
+    fn set_margin(&mut self, margin: Option<f32>) -> Action<Message> {
+        let (Some(margin), Some(area), Some(crop), Some(size)) = (
+            margin.filter(|margin| margin.is_finite()),
+            self.detected_area(),
+            self.current_crop(),
+            self.scan_size(),
+        ) else {
+            self.sync_fields();
+            return Action::None;
+        };
+        let kept = 1.0 - 2.0 * margin.clamp(0.0, MAX_MARGIN);
+        let extent = Size::new(area.width * kept, area.height * kept);
+        let center = crop.rect.center();
+        let rect = Rectangle::new(
+            Point::new(
+                center.x - extent.width / 2.0,
+                center.y - extent.height / 2.0,
+            ),
+            extent,
+        );
+        let crop = rotate_inside(Crop { rect, ..crop }, crop.angle_degrees, size);
+        Action::Edit(self.crop_command(crop))
+    }
+
+    /// Shows the rotation and the margin of the frame on screen in the fields.
+    fn sync_fields(&mut self) {
+        let crop = self.current_crop();
+        self.rotation = crop.map_or_else(String::new, |crop| format!("{:.2}", crop.angle_degrees));
+        self.margin = self
+            .margin()
+            .map_or_else(String::new, |margin| format!("{:.1}", margin * 100.0));
     }
 
     /// Shows the preview of another frame in the same stage. `None` or an
@@ -384,11 +617,12 @@ impl State {
         if !same_image {
             self.viewport = Viewport::fit();
         }
-        if let Some(crop) = self.frame_crop(shown.request.frame) {
-            self.overlay.set_crop(crop);
-        }
         self.overlay.set_viewport(self.viewport, shown.size);
         self.shown = Some(shown);
+        if let Some(crop) = self.current_crop() {
+            self.overlay.set_crop(crop);
+        }
+        self.sync_fields();
     }
 
     fn key(&mut self, event: keyboard::Event) -> Action<Message> {
@@ -451,6 +685,34 @@ fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown,
         handle: image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels),
         size: Size::new(rendered.full_width as f32, rendered.full_height as f32),
     })
+}
+
+/// A number field with a "−" and a "+" button. Without `on_input`, all its
+/// parts are off.
+fn number_field<'a>(
+    label: &'a str,
+    value: &'a str,
+    on_input: Option<fn(String) -> Message>,
+    on_submit: Message,
+    minus: Message,
+    plus: Message,
+) -> Element<'a, Message> {
+    let enabled = on_input.is_some();
+    let on = |message: Message| enabled.then_some(message);
+    column![
+        text(label),
+        row![
+            button("−").on_press_maybe(on(minus)),
+            text_input("", value)
+                .on_input_maybe(on_input)
+                .on_submit_maybe(on(on_submit))
+                .width(Length::Fill),
+            button("+").on_press_maybe(on(plus)),
+        ]
+        .spacing(4),
+    ]
+    .spacing(4)
+    .into()
 }
 
 /// A dimmed layer with `label` in the middle, over the image that loads.

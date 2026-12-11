@@ -483,6 +483,17 @@ impl State {
             Some(affected) if !affected.is_empty() => affected,
             _ => return Task::none(),
         };
+        for &index in &affected {
+            let Some(frame) = project.roll.frames.get(index) else {
+                continue;
+            };
+            if let Screen::RollGrid(grid) = &mut self.screen {
+                grid.update_check(index, frame);
+            }
+            if let Some(grid) = &mut self.before_frame_view {
+                grid.update_check(index, frame);
+            }
+        }
         self.edit_generation += 1;
         let generation = self.edit_generation;
         self.stale
@@ -794,7 +805,11 @@ async fn ask_apply_to_roll() -> bool {
 
 /// The edit shortcuts: Ctrl/Cmd+C and Ctrl/Cmd+V copy and paste the
 /// settings; Ctrl/Cmd+Z undoes; Ctrl/Cmd+Shift+Z and Ctrl/Cmd+Y redo.
-fn edit_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+/// A key that a text field took is not a shortcut.
+fn edit_key(event: Event, status: event::Status, _window: window::Id) -> Option<Message> {
+    if status == event::Status::Captured {
+        return None;
+    }
     let Event::Keyboard(keyboard::Event::KeyPressed {
         key: Key::Character(key),
         modifiers,

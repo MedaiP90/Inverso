@@ -204,6 +204,7 @@ impl Engine {
             frame.geometry = detection
                 .as_ref()
                 .and_then(|detection| detection.frames.get(index).cloned().flatten());
+            frame.reviewed = false;
         }
         roll.detect_medians = detection.as_ref().and_then(|detection| detection.medians);
 
@@ -515,10 +516,18 @@ fn detection_kind(roll: &Roll) -> (Polarity, FrameFormat) {
     let polarity = match roll.film {
         FilmType::C41 => Polarity::Negative,
     };
-    let format = match roll.format {
+    (polarity, frame_format(roll.format))
+}
+
+fn frame_format(format: FilmFormat) -> FrameFormat {
+    match format {
         FilmFormat::Mm35 => FrameFormat::Mm35,
-    };
-    (polarity, format)
+    }
+}
+
+/// Ratio of the long side to the short side of the image area of `format`.
+pub fn format_aspect_ratio(format: FilmFormat) -> f32 {
+    frame_format(format).aspect_ratio()
 }
 
 /// Film base of the roll: from the film base area, else from the detected

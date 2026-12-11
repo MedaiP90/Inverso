@@ -7,7 +7,10 @@ mod pipeline;
 
 use std::path::Path;
 
-pub use engine::{Analysis, Engine, EngineOptions, ExportReport, Progress, Step, detect_images};
+pub use engine::{
+    Analysis, Engine, EngineOptions, ExportReport, Progress, Step, detect_images,
+    format_aspect_ratio,
+};
 pub use error::{EngineError, FrameError, FrameFailure};
 pub use inverso_detect::{
     ConfidenceFactors, DetectParams, DetectionFlag, FrameGeometry, FrameMasks, Mask, Polarity,
