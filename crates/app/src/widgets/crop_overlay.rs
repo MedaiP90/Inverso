@@ -1,4 +1,5 @@
-//! Crop overlay: a rotated rectangle with 4 corner handles and 1 rotation handle.
+//! Crop overlay: a rotated rectangle with 4 corner handles, 4 draggable
+//! edges, and 1 rotation handle inside the rectangle.
 //!
 //! The canvas area is the image area. The crop rectangle is normalized
 //! (0.0–1.0) and not rotated. The angle is in degrees, positive is clockwise
@@ -12,7 +13,8 @@ use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, Vect
 
 /// Distance in pixels in which a press catches a handle.
 const HANDLE_RADIUS: f32 = 8.0;
-/// Distance in pixels from the top edge to the rotation handle.
+/// Distance in pixels from the top edge into the crop to the rotation
+/// handle. Inside the crop, the handle always stays on the image.
 const ROTATION_HANDLE_OFFSET: f32 = 28.0;
 /// Smallest crop side in pixels, so the handles stay apart.
 const MIN_SIDE: f32 = 2.0 * HANDLE_RADIUS;
@@ -39,6 +41,9 @@ impl Default for Crop {
 enum Handle {
     /// Corner index: top left, top right, bottom right, bottom left.
     Corner(usize),
+    /// Edge index: top, right, bottom, left. Edge `i` goes from corner `i`
+    /// to corner `i + 1`.
+    Edge(usize),
     Rotation,
 }
 
@@ -126,6 +131,14 @@ enum Drag {
     Corner {
         fixed: Point,
     },
+    /// An edge drag is a corner drag of the first corner of the edge that
+    /// keeps the extent along the edge: `span` is that corner relative to
+    /// `fixed`, in the unrotated frame of the crop.
+    Edge {
+        fixed: Point,
+        span: Vector,
+        horizontal: bool,
+    },
     Rotation,
 }
 
@@ -143,10 +156,19 @@ impl canvas::Program<Crop> for CropOverlay {
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let pixel = cursor.position_in(bounds)?;
+                let corners = corners(self.crop, size);
                 state.drag = Some(match hit_handle(self.crop, pixel, size)? {
                     Handle::Corner(index) => Drag::Corner {
-                        fixed: corners(self.crop, size)[(index + 2) % 4],
+                        fixed: corners[(index + 2) % 4],
                     },
+                    Handle::Edge(index) => {
+                        let fixed = corners[(index + 2) % 4];
+                        Drag::Edge {
+                            fixed,
+                            span: rotate(corners[index] - fixed, -self.crop.angle_degrees),
+                            horizontal: index.is_multiple_of(2),
+                        }
+                    }
                     Handle::Rotation => Drag::Rotation,
                 });
                 Some(Action::capture())
@@ -157,6 +179,21 @@ impl canvas::Program<Crop> for CropOverlay {
                 let crop = match drag {
                     Drag::Corner { fixed } => Crop {
                         rect: resize_from_corner(fixed, pixel, self.crop.angle_degrees, size),
+                        ..self.crop
+                    },
+                    Drag::Edge {
+                        fixed,
+                        span,
+                        horizontal,
+                    } => Crop {
+                        rect: resize_from_edge(
+                            fixed,
+                            span,
+                            horizontal,
+                            pixel,
+                            self.crop.angle_degrees,
+                            size,
+                        ),
                         ..self.crop
                     },
                     Drag::Rotation => Crop {
@@ -246,24 +283,55 @@ fn corners(crop: Crop, size: Size) -> [Point; 4] {
     .map(|offset| center + rotate(offset, crop.angle_degrees))
 }
 
-/// Returns the rotation handle position in pixels, above the top edge.
+/// Returns the rotation handle position in pixels, inside the crop below the
+/// middle of the top edge. In a low crop it moves to the center at most.
 fn rotation_handle(crop: Crop, size: Size) -> Point {
     let rect = to_pixels(crop.rect, size);
-    let offset = Vector::new(0.0, -(rect.height / 2.0 + ROTATION_HANDLE_OFFSET));
+    let half_height = rect.height / 2.0;
+    let offset = Vector::new(
+        0.0,
+        -(half_height - ROTATION_HANDLE_OFFSET.min(half_height)),
+    );
     rect.center() + rotate(offset, crop.angle_degrees)
 }
 
 /// Returns the handle nearest to `pixel`, if it is in the handle radius.
+/// The corner and rotation handles come before the edges, so a press on a
+/// corner never catches its edges.
 fn hit_handle(crop: Crop, pixel: Point, size: Size) -> Option<Handle> {
-    let corners = corners(crop, size).into_iter().enumerate();
-    let handles = corners
-        .map(|(index, point)| (Handle::Corner(index), point))
-        .chain([(Handle::Rotation, rotation_handle(crop, size))]);
+    let corners = corners(crop, size);
+    let points = corners
+        .into_iter()
+        .enumerate()
+        .map(|(index, point)| (Handle::Corner(index), pixel.distance(point)))
+        .chain([(
+            Handle::Rotation,
+            pixel.distance(rotation_handle(crop, size)),
+        )]);
+    let edges = (0..4).map(|index| {
+        let distance = distance_to_segment(pixel, corners[index], corners[(index + 1) % 4]);
+        (Handle::Edge(index), distance)
+    });
+    nearest_in_radius(points).or_else(|| nearest_in_radius(edges))
+}
+
+fn nearest_in_radius(handles: impl Iterator<Item = (Handle, f32)>) -> Option<Handle> {
     handles
-        .map(|(handle, point)| (handle, pixel.distance(point)))
         .filter(|&(_, distance)| distance <= HANDLE_RADIUS)
         .min_by(|(_, a), (_, b)| a.total_cmp(b))
         .map(|(handle, _)| handle)
+}
+
+/// Distance in pixels from `point` to the segment from `a` to `b`.
+fn distance_to_segment(point: Point, a: Point, b: Point) -> f32 {
+    let segment = b - a;
+    let length_squared = segment.x * segment.x + segment.y * segment.y;
+    if length_squared == 0.0 {
+        return point.distance(a);
+    }
+    let along = point - a;
+    let t = ((along.x * segment.x + along.y * segment.y) / length_squared).clamp(0.0, 1.0);
+    point.distance(a + segment * t)
 }
 
 /// Makes the normalized rectangle with the corner `fixed` and the dragged
@@ -285,6 +353,26 @@ fn resize_from_corner(fixed: Point, cursor: Point, degrees: f32, size: Size) -> 
     let right = ((center.x + width / 2.0) / size.width).clamp(0.0, 1.0);
     let bottom = ((center.y + height / 2.0) / size.height).clamp(0.0, 1.0);
     Rectangle::new(Point::new(left, top), Size::new(right - left, bottom - top))
+}
+
+/// Makes the normalized rectangle for an edge drag: the cursor sets only
+/// the distance of the edge from the opposite edge. `fixed` and `span` are
+/// as in [`Drag::Edge`]; `horizontal` is true for the top and bottom edges.
+fn resize_from_edge(
+    fixed: Point,
+    span: Vector,
+    horizontal: bool,
+    cursor: Point,
+    degrees: f32,
+    size: Size,
+) -> Rectangle {
+    let mut local = rotate(cursor - fixed, -degrees);
+    if horizontal {
+        local.x = span.x;
+    } else {
+        local.y = span.y;
+    }
+    resize_from_corner(fixed, fixed + rotate(local, degrees), degrees, size)
 }
 
 /// Returns the clockwise angle in degrees from "up" to the direction from
@@ -335,9 +423,18 @@ mod tests {
             Some(Handle::Corner(0))
         );
         let rotation = rotation_handle(crop, SIZE);
-        assert_eq!(rotation, Point::new(100.0, 25.0 - ROTATION_HANDLE_OFFSET));
+        // The crop is 50 px high, so the handle is at its center.
+        assert_eq!(rotation, Point::new(100.0, 50.0));
         assert_eq!(hit_handle(crop, rotation, SIZE), Some(Handle::Rotation));
-        assert_eq!(hit_handle(crop, Point::new(100.0, 50.0), SIZE), None);
+        assert_eq!(
+            hit_handle(crop, Point::new(80.0, 27.0), SIZE),
+            Some(Handle::Edge(0))
+        );
+        assert_eq!(
+            hit_handle(crop, Point::new(148.0, 40.0), SIZE),
+            Some(Handle::Edge(1))
+        );
+        assert_eq!(hit_handle(crop, Point::new(70.0, 60.0), SIZE), None);
     }
 
     #[test]
@@ -370,6 +467,55 @@ mod tests {
             resize_from_corner(Point::new(100.0, 50.0), Point::new(100.0, 50.0), 0.0, SIZE);
         assert_near(collapsed.width * SIZE.width, MIN_SIDE);
         assert_near(collapsed.height * SIZE.height, MIN_SIDE);
+    }
+
+    #[test]
+    fn rotation_handle_stays_inside_a_low_crop() {
+        let low = Crop {
+            rect: Rectangle::new(Point::new(0.25, 0.4), Size::new(0.5, 0.2)),
+            angle_degrees: 0.0,
+        };
+        assert_eq!(rotation_handle(low, SIZE), center(low, SIZE));
+    }
+
+    /// Drags edge `index` of `start` to `cursor`, as the widget does.
+    fn drag_edge(start: Crop, index: usize, cursor: Point) -> Crop {
+        let corners = corners(start, SIZE);
+        let fixed = corners[(index + 2) % 4];
+        let degrees = start.angle_degrees;
+        let span = rotate(corners[index] - fixed, -degrees);
+        let horizontal = index.is_multiple_of(2);
+        let rect = resize_from_edge(fixed, span, horizontal, cursor, degrees, SIZE);
+        Crop { rect, ..start }
+    }
+
+    #[test]
+    fn edge_drag_moves_only_that_edge() {
+        let start = crop(0.0);
+        // The top edge moves up 10 px; the cursor x does not change the width.
+        let moved = drag_edge(start, 0, Point::new(10.0, 15.0));
+        assert_near(moved.rect.x, start.rect.x);
+        assert_near(moved.rect.width, start.rect.width);
+        assert_near(moved.rect.y, 0.15);
+        assert_near(moved.rect.y + moved.rect.height, 0.75);
+
+        // The right edge moves right 20 px.
+        let moved = drag_edge(start, 1, Point::new(170.0, 0.0));
+        assert_near(moved.rect.x, start.rect.x);
+        assert_near(moved.rect.width, 0.6);
+        assert_near(moved.rect.height, start.rect.height);
+    }
+
+    #[test]
+    fn edge_drag_keeps_the_opposite_edge_with_rotation() {
+        let start = crop(20.0);
+        let before = corners(start, SIZE);
+        let moved = drag_edge(start, 0, before[0] + rotate(Vector::new(0.0, -6.0), 20.0));
+        let after = corners(moved, SIZE);
+        for index in [2, 3] {
+            assert_near(after[index].x, before[index].x);
+            assert_near(after[index].y, before[index].y);
+        }
     }
 
     #[test]

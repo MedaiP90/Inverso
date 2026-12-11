@@ -1,5 +1,7 @@
 //! Annotation window: shows one proxy with the crop overlay.
 
+use std::collections::BTreeSet;
+
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{button, center, column, image, responsive, row, stack, text};
 use iced::{ContentFit, Element, Length, Point, Rectangle, Size, Subscription, Task, window};
@@ -15,6 +17,9 @@ pub struct State {
     annotations: AnnotationMap,
     /// Index of the frame on screen.
     index: usize,
+    /// Frames that the user accepted or changed in this session. The state
+    /// is not saved: a review is one session, so the file format stays as it is.
+    reviewed: BTreeSet<String>,
     overlay: CropOverlay,
     /// Result of the last save, shown to the user.
     status: String,
@@ -26,6 +31,8 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub enum Message {
     Crop(Crop),
+    /// Accepts the frame on screen without a change and shows the next one.
+    Reviewed,
     Next,
     Previous,
     Save,
@@ -39,6 +46,7 @@ impl State {
             roll,
             annotations,
             index: 0,
+            reviewed: BTreeSet::new(),
             overlay: CropOverlay::default(),
             status: String::new(),
             close_failed: false,
@@ -53,12 +61,12 @@ impl State {
             .frames
             .iter()
             .map(|frame| frame.name.as_str())
-            .filter(|name| !self.annotations.contains_key(*name))
+            .filter(|name| !self.reviewed.contains(*name))
             .collect();
         let progress = if missing.is_empty() {
-            "all frames annotated".to_owned()
+            "all frames reviewed".to_owned()
         } else {
-            format!("not annotated: {}", missing.join(", "))
+            format!("not reviewed: {}", missing.join(", "))
         };
         format!(
             "annotate — frame {} ({}/{}) — {progress}",
@@ -76,6 +84,14 @@ impl State {
                     annotation.crop = to_dataset_crop(crop);
                     annotation.rotation_deg = crop.angle_degrees;
                 });
+            }
+            Message::Reviewed => {
+                self.edit(|_| {});
+                if self.index + 1 < self.roll.frames.len() {
+                    self.go_to(self.index + 1);
+                } else {
+                    self.save();
+                }
             }
             Message::Next => self.go_to(self.index + 1),
             Message::Previous => self.go_to(self.index.saturating_sub(1)),
@@ -97,6 +113,7 @@ impl State {
         let controls = row![
             button("Previous (←)").on_press(Message::Previous),
             button("Next (→)").on_press(Message::Next),
+            button("Reviewed (Enter)").on_press(Message::Reviewed),
             button("Save (S)").on_press(Message::Save),
             text(&self.status),
         ]
@@ -147,9 +164,10 @@ impl State {
     }
 
     /// Changes the annotation of the frame on screen. The frame counts as
-    /// annotated from its first change.
+    /// annotated and reviewed from its first change.
     fn edit(&mut self, change: impl FnOnce(&mut FrameAnnotation)) {
         let name = self.frame_name().to_owned();
+        self.reviewed.insert(name.clone());
         let annotation = self
             .annotations
             .entry(name)
@@ -213,7 +231,7 @@ fn to_dataset_crop(crop: Crop) -> inverso_testdata::Crop {
     }
 }
 
-/// Maps the keyboard shortcuts: arrows for next/previous, S save.
+/// Maps the keyboard shortcuts: arrows for next/previous, Enter reviewed, S save.
 fn shortcut(event: keyboard::Event) -> Option<Message> {
     let keyboard::Event::KeyPressed { key, .. } = event else {
         return None;
@@ -221,7 +239,59 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
     match key.as_ref() {
         Key::Named(Named::ArrowRight | Named::ArrowDown) => Some(Message::Next),
         Key::Named(Named::ArrowLeft | Named::ArrowUp) => Some(Message::Previous),
+        Key::Named(Named::Enter) => Some(Message::Reviewed),
         Key::Character(c) if c.eq_ignore_ascii_case("s") => Some(Message::Save),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iced::widget::image;
+
+    use super::*;
+    use crate::roll::Frame;
+
+    fn state(path: &str) -> State {
+        let frame = |name: &str| Frame {
+            name: name.to_owned(),
+            image: image::Handle::from_rgba(1, 1, vec![0; 4]),
+            width: 1,
+            height: 1,
+        };
+        let roll = Roll {
+            annotations_path: std::env::temp_dir().join(path),
+            frames: vec![frame("01"), frame("02")],
+        };
+        let mut annotations = AnnotationMap::new();
+        annotations.insert("01".into(), start_annotation("01"));
+        State::new(roll, annotations)
+    }
+
+    #[test]
+    fn reviewed_accepts_the_frame_without_a_change_and_shows_the_next() {
+        let mut state = state("inverso-annotate-reviewed.json");
+        let before = state.annotations.clone();
+        assert!(state.title().ends_with("not reviewed: 01, 02"));
+
+        let _ = state.update(Message::Reviewed);
+
+        assert_eq!(state.index, 1);
+        assert!(state.title().ends_with("not reviewed: 02"));
+        assert_eq!(state.annotations["01"], before["01"]);
+        // A frame without an annotation gets the start values when accepted.
+        let _ = state.update(Message::Reviewed);
+        std::fs::remove_file(&state.roll.annotations_path).unwrap();
+        assert!(state.title().ends_with("all frames reviewed"));
+        assert_eq!(state.annotations["02"], start_annotation("02"));
+    }
+
+    #[test]
+    fn a_change_marks_the_frame_as_reviewed() {
+        let mut state = state("inverso-annotate-changed.json");
+
+        let _ = state.update(Message::Crop(Crop::default()));
+
+        assert!(state.title().ends_with("not reviewed: 02"));
     }
 }

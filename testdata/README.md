@@ -130,5 +130,8 @@ Written by the annotation tool (`tools/annotate`).
    It decodes the files in parallel, and each full-resolution RAW needs
    about 700 MB of memory.
 3. Write `testdata/rolls/<roll-id>/roll.json` by hand.
-4. Make `annotations.json` with the annotation tool.
+4. Make `annotations.json`: run
+   `cargo run --release -p inverso-metrics -- propose` (it writes the
+   detection output for each roll without the file), then review and correct
+   each frame in `cargo run --release -p inverso-annotate -- testdata/rolls/<roll-id>`.
 5. Check the size budget, then commit the roll.

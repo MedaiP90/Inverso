@@ -1888,6 +1888,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "inverso-metrics"
+version = "0.0.1-alpha.2"
+dependencies = [
+ "anyhow",
+ "clap",
+ "inverso-core",
+ "inverso-engine",
+ "inverso-project",
+ "inverso-testdata",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "inverso-project"
 version = "0.0.1-alpha.2"
 dependencies = [

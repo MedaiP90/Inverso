@@ -1,0 +1,26 @@
+[package]
+name = "inverso-metrics"
+description = "Measures the frame detection on the test dataset and makes reference proposals. Developer tool, not shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "metrics"
+path = "src/main.rs"
+
+[dependencies]
+inverso-core = { path = "../../crates/core" }
+inverso-engine = { path = "../../crates/engine" }
+inverso-project = { path = "../../crates/project" }
+inverso-testdata = { path = "../testdata" }
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

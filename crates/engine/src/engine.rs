@@ -289,12 +289,25 @@ impl Engine {
 /// Runs the roll detection on the analysis copies of the frames. A frame
 /// without a copy (it failed) gets no geometry.
 fn detect_proxies(roll: &Roll, stats: &[(usize, FrameStats)]) -> RollDetection {
-    let load = |index: usize| {
+    detect_images(roll, |index| {
         stats
             .iter()
             .find(|(frame, _)| *frame == index)
             .map(|(_, frame)| frame.proxy.clone())
-    };
+    })
+}
+
+/// Runs the roll detection of [`Engine::analyze`] on images that are already
+/// decoded: the polarity, the format, and the parameters come from `roll`.
+///
+/// `load` gives the flat-fielded linear image of the frame at an index in
+/// `roll.frames`, or `None` for a frame that cannot be used. The test
+/// dataset uses it, because its proxies are linear TIFF files without an
+/// ICC profile that the file decoder would read as sRGB.
+pub fn detect_images(
+    roll: &Roll,
+    load: impl Fn(usize) -> Option<LinearImage> + Sync,
+) -> RollDetection {
     let (polarity, format) = detection_kind(roll);
     inverso_detect::detect_roll(
         roll.frames.len(),
