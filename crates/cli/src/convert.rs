@@ -185,7 +185,7 @@ fn print_frames_to_check(roll: &Roll) {
     }
     for (index, frame) in roll.frames.iter().enumerate() {
         if let Some(geometry) = &frame.geometry
-            && geometry.needs_check(&roll.detect_params)
+            && geometry.needs_check()
         {
             eprintln!(
                 "check: {}",

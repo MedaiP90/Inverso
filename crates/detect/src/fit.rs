@@ -167,12 +167,13 @@ pub struct FrameFit {
 /// holder edges never change the angle.
 pub fn fit_frame(edges: &[SideEdges], params: &DetectParams) -> FrameFit {
     let mut sides: Vec<SideFit> = edges.iter().map(|side| fit_side(side, params)).collect();
-    let angle = frame_angle(&sides).or_else(|| {
+    let tolerance = params.rectangle_tolerance_deg.to_radians();
+    let angle = frame_angle(&sides, tolerance).or_else(|| {
         let holder_fits: Vec<SideFit> = edges
             .iter()
             .map(|side| fit_free(side, &side.holder_edges, params))
             .collect();
-        frame_angle(&holder_fits)
+        frame_angle(&holder_fits, tolerance)
     });
     let Some(angle) = angle else {
         return FrameFit {
@@ -180,7 +181,6 @@ pub fn fit_frame(edges: &[SideEdges], params: &DetectParams) -> FrameFit {
             angle_deg: None,
         };
     };
-    let tolerance = params.rectangle_tolerance_deg.to_radians();
     for (fit, side_edges) in sides.iter_mut().zip(edges) {
         let agrees = fit
             .good_angle()
@@ -195,13 +195,24 @@ pub fn fit_frame(edges: &[SideEdges], params: &DetectParams) -> FrameFit {
     }
 }
 
-/// Weighted median of the angles of the good sides, in radians.
-fn frame_angle(sides: &[SideFit]) -> Option<f32> {
-    weighted_median(
-        sides
-            .iter()
-            .filter_map(|fit| Some((fit.good_angle()?, fit.weight()))),
-    )
+/// Frame angle from the good sides, in radians: the weighted mean of the
+/// side angles within `tolerance` of their weighted median. The median
+/// rejects a side that disagrees. The mean then averages the sides that
+/// agree: the edges of a real frame are not exactly parallel, so one side
+/// alone can be off by a few tenths of a degree.
+fn frame_angle(sides: &[SideFit], tolerance: f32) -> Option<f32> {
+    let angles: Vec<(f32, f32)> = sides
+        .iter()
+        .filter_map(|fit| Some((fit.good_angle()?, fit.weight())))
+        .collect();
+    let median = weighted_median(angles.iter().copied())?;
+    let (sum, total) = angles
+        .iter()
+        .filter(|&&(angle, _)| (angle - median).abs() <= tolerance)
+        .fold((0.0, 0.0), |(sum, total), &(angle, weight)| {
+            (sum + angle * weight, total + weight)
+        });
+    Some(if total > 0.0 { sum / total } else { median })
 }
 
 /// Fits one line to the candidates of a side. RANSAC rejects the sample

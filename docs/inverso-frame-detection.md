@@ -194,7 +194,7 @@ The pipeline uses 1D scan lines. This method is simple, fast, and gives the corr
 1. For each side, define **N = 200** scan lines. The scan lines are parallel to the inward direction and are equally spaced between 10% and 90% of the side length. This excludes the corners, where the film holder and the rebate are less regular.
 2. Walk along each scan line from the scan border to the scan center.
 3. Skip all pixels in `holder_mask` or `backlight_mask`. Use only the **outer rebate ring** (D-50, D-51): the rebate components that come within 10 px of `holder_mask`, `backlight_mask`, or the scan border. The rebate is always at the outer side of the frame, so a thin picture area with the film base color in the middle of the scan (for example trees) is not rebate and gives no transition. The 10 px gap is for the soft holder edge, which is neither holder nor rebate (up to 7 px on the real proxies). The rebate width itself has no limit, because it differs between the sides. When the holder mask is empty (slide not separated), the dark area touches the scan border, so the rule still works.
-4. Search only the outer part of the scan line: from the first pixel that is not in `holder_mask`, over the **search depth** `rebate_max + tan(max_rotation) × 0.4 × side_length + 10 px`, but not past the scan center. `rebate_max` is the edge search depth parameter (25%) of the proxy size along the scan line; `0.4 × side_length` is the distance from the side center to the outermost scan line (D-46). In the second pass (section 7), search only ±2% of the proxy size along the scan line around the roll median position of this side.
+4. Search only the outer part of the scan line: from the first pixel that is not in `holder_mask`, over the **search depth** `rebate_max + tan(max_rotation) × 0.4 × side_length + 10 px`, but not past the scan center. `rebate_max` is the edge search depth parameter (25%) of the proxy size along the scan line; `0.4 × side_length` is the distance from the side center to the outermost scan line (D-46). In the second pass (section 7), search only ±2% of the proxy size along the scan line around the roll median position of this side. A side that the first pass found (not weak) uses its own first-pass position instead, because a frame can sit a little higher or lower in the holder (D-86).
 5. Find all **transitions**: a rebate pixel followed by a run of more than 8 px of non-rebate pixels. Masked pixels end a run. Call the position of the last rebate pixel `r`.
 6. For each transition, search a window of ±6 px around `r` for the pixel with the largest valid inward gradient (see 5.5). If it is below `G_min`, the transition gives no candidate.
 7. Refine each candidate to sub-pixel accuracy: the position where the **linear** luminance crosses the middle of the levels 3 px before and 3 px after the gradient peak. Pixel averaging is linear, so in density a high-contrast edge moves toward its dark side (0.15 px on negatives, 0.25 px on slides in the synthetic tests); a parabola fit on the density gradient keeps this bias (D-47).
@@ -222,7 +222,7 @@ The **angle gate** (D-50) rejects RANSAC sample lines at a wrong angle. The refe
 2. Refine each line with a least-squares fit on the inliers only.
 3. Record for each side: the line, the inlier ratio, and the mean gradient at the inliers.
 4. If a side has an inlier ratio below 40%, mark it as **weak** (`DetectionFlag::WeakEdge`).
-5. **Frame angle:** the weighted median of the angles of the sides that are not weak (angle relative to the side axis, as in 5.8; weight `inlier_ratio × mean_gradient`).
+5. **Frame angle:** the weighted mean of the angles of the sides that are not weak and are within the rectangle tolerance of their weighted median (angle relative to the side axis, as in 5.8; weight `inlier_ratio × mean_gradient`). The median rejects a side that disagrees; the mean averages the others, because the edges of a real frame are not exactly parallel (D-90).
 6. **Rectangle rule:** a side that is weak, or whose angle is more than the **rectangle tolerance** (0.5°) from the frame angle, is fitted again with its direction fixed to the frame angle. With a fixed direction the fit is 1D: each candidate gives an offset, and the offset with the most inlier scan lines wins (same inlier distance and tie rule as step 1). The offset is then refined to the mean offset of its inliers (least squares with a fixed direction). The side is weak if the inlier ratio stays below 40%.
 7. **No good side:** if all sides are weak, keep the lines of step 2 and do not set a frame angle. Section 5.8 handles the holder-limited exception.
 
@@ -230,7 +230,7 @@ Result: four side lines, and the frame angle. No side that is not weak is more t
 
 ### 5.8 Calculate the rotation
 
-1. The rotation is the frame angle of 5.7 step 5: the **weighted median** of the angles of the lines that are not weak, relative to the nearest axis (horizontal for top and bottom, vertical for left and right). The weight is `inlier_ratio × mean_gradient`. The angle gate of 5.7 already rejects lines at more than **±7°**.
+1. The rotation is the frame angle of 5.7 step 5: the **weighted mean around the weighted median** (D-90) of the angles of the lines that are not weak, relative to the nearest axis (horizontal for top and bottom, vertical for left and right). The weight is `inlier_ratio × mean_gradient`. The angle gate of 5.7 already rejects lines at more than **±7°**.
 2. If the angles of opposite sides differ by more than 0.5°, add `DetectionFlag::SidesNotParallel`. Possible causes: film curl, lens distortion, or a wrong edge. After the rectangle rule (5.7 step 6) no accepted side is more than 0.5° from the frame angle, so two opposite sides differ by at most 1°.
 
 **Important:** The holder edges are in `holder_mask`. Thus they never give edge points, and they never change the rotation.
@@ -297,7 +297,7 @@ Holder-edge candidates have no edge strength (D-58): the edge strength of a side
 
 The aspect factor is 1.0 when the aspect check does not apply (a side set by the weak-side fallback).
 
-A frame with **confidence < 0.6** gets the "Check" badge in the UI.
+A frame gets the "Check" badge in the UI if it has `FarFromRollMedian` or `AspectRatioMismatch`, or if all four sides are weak (D-89). The confidence score is not used for the badge: on the test rolls it does not separate good and bad frames.
 
 ---
 
@@ -311,8 +311,8 @@ All scans of one roll use the same setup. The pipeline uses this to correct bad 
    - the crop width and height;
    - the crop center position.
 3. Calculate the median absolute deviation (MAD) of each value.
-4. A frame is an **outlier** if one or more values are more than **3 × MAD** from the median (with a minimum tolerance of 0.3° for rotation and 2% for size and position).
-5. For each outlier and each frame with confidence < 0.6:
+4. A frame is an **outlier** if one or more values are more than **3 × MAD** from the median (with a minimum tolerance of 1.5° for rotation (D-82), 2% for size, and 4% for position (D-87)).
+5. For each outlier (a frame with all four sides weak has no measured angle, so its rotation is always an outlier, D-88):
    - replace the bad values with the roll median values;
    - keep the values that agree with the median (for example, keep a good rotation and replace only a bad crop size);
    - add `DetectionFlag::FarFromRollMedian`.
@@ -377,7 +377,7 @@ All parameters are in the roll settings file. The UI does not show them by defau
 | Minimum inlier ratio | 40% | — |
 | Maximum rotation (also the angle gate of the line fit) | ±7 | degrees |
 | Rectangle tolerance | 0.5 | degrees (D-49) |
-| Inner margin | 1% | of crop size |
+| Inner margin | 1.5% (D-83) | of crop size |
 | Aspect ratio tolerance | 4% | — |
 | "Check" confidence limit | 0.6 | — |
 | Roll outlier limit | 3 × MAD | — |
@@ -447,9 +447,9 @@ Each frame has a **reference geometry**: rotation and crop. It starts from the d
 |---|---|
 | Rotation error (median) | < 0.1° |
 | Rotation error (95th percentile) | < 0.3° |
-| Crop IoU with the reference (median) | > 0.98 |
+| Crop IoU with the reference (median, crop without the inner margin) | > 0.97 (D-81) |
 | Frames with holder pixels in the crop | 0% |
-| Frames with rebate pixels in the crop (after margin) | < 2% |
+| Frames with rebate pixels in the crop, more than 5 proxy pixels outside the reference (D-77, D-92) | < 2% |
 | False "Check" badges (good frame marked) | < 10% |
 | Missed bad frames (bad frame without badge) | < 2% |
 

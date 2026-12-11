@@ -700,6 +700,11 @@ mod tests {
             .fold(1.0, f32::min)
     }
 
+    /// Share of each crop side that the default inner margin keeps.
+    fn kept() -> f32 {
+        1.0 - 2.0 * DetectParams::default().inner_margin
+    }
+
     /// Angle of the quad edge from `from` to `to`, relative to its scan axis, in degrees.
     fn edge_angle(scene: &Scene, from: [f32; 2], to: [f32; 2]) -> f32 {
         let dx = (to[0] - from[0]) * scene.image.width() as f32;
@@ -730,7 +735,7 @@ mod tests {
                 let crop = geometry.crop;
                 let size = [crop.width * 600.0, crop.height * 400.0];
                 for (found, half) in size.into_iter().zip([IMAGE_HALF.0, IMAGE_HALF.1]) {
-                    let expected = 2.0 * half * 0.98;
+                    let expected = 2.0 * half * kept();
                     assert!((found - expected).abs() < 1.0, "{frame}°: size {size:?}");
                 }
                 // Sign convention: `crop_rotate` with the detected angle cuts
@@ -920,9 +925,12 @@ mod tests {
     fn clean_fit_gives_the_frame_crop() {
         let geometry = geometry_of(&frame_fit(2.0, &[]), None);
         let crop = geometry.crop;
-        assert!((crop.width * 600.0 - 420.0 * 0.98).abs() < 0.01, "{crop:?}");
         assert!(
-            (crop.height * 400.0 - 280.0 * 0.98).abs() < 0.01,
+            (crop.width * 600.0 - 420.0 * kept()).abs() < 0.01,
+            "{crop:?}"
+        );
+        assert!(
+            (crop.height * 400.0 - 280.0 * kept()).abs() < 0.01,
             "{crop:?}"
         );
         assert!((crop.x + crop.width / 2.0 - 0.5).abs() < 1e-5, "{crop:?}");
@@ -964,9 +972,12 @@ mod tests {
         let geometry = frame_geometry(&fit, &edges, &holder, FrameFormat::Mm35, &params, None);
         // Top at the scan border, bottom at 340 px: 340 px high before the margin.
         let crop = geometry.crop;
-        assert!((crop.y * 400.0 - 3.4).abs() < 0.01, "{crop:?}");
         assert!(
-            (crop.height * 400.0 - 340.0 * 0.98).abs() < 0.01,
+            (crop.y * 400.0 - 340.0 * DetectParams::default().inner_margin).abs() < 0.01,
+            "{crop:?}"
+        );
+        assert!(
+            (crop.height * 400.0 - 340.0 * kept()).abs() < 0.01,
             "{crop:?}"
         );
         assert_eq!(geometry.flags, vec![DetectionFlag::WeakEdge(Side::Top)]);
@@ -988,7 +999,7 @@ mod tests {
             let scene = SceneBuilder::new(polarity).frame_angle(1.0).build();
             let geometry = detect(&scene, polarity);
             assert!(geometry.confidence > 0.9, "{polarity:?}: {geometry:?}");
-            assert!(!geometry.needs_check(&DetectParams::default()));
+            assert!(!geometry.needs_check());
         }
     }
 
@@ -1034,7 +1045,7 @@ mod tests {
     }
 
     #[test]
-    fn weak_side_needs_a_check() {
+    fn one_weak_side_needs_no_check() {
         // A dark image edge: one side without a fitted line.
         let mut fit = frame_fit(2.0, &[Side::Right]);
         let weak = &mut fit.sides[Side::Right.index()];
@@ -1042,10 +1053,7 @@ mod tests {
         let geometry = geometry_of(&fit, None);
         assert_eq!(geometry.fallback_sides, vec![Side::Right]);
         assert_eq!(geometry.confidence_factors.aspect_ratio, 1.0);
-        assert!(
-            geometry.needs_check(&DetectParams::default()),
-            "{geometry:?}"
-        );
+        assert!(!geometry.needs_check(), "{geometry:?}");
     }
 
     #[test]
@@ -1083,7 +1091,7 @@ mod tests {
         });
         let crop = geometry_of(&fit, None).crop;
         let width = crop.width * 600.0;
-        assert!((width - 412.0 * 0.98).abs() < 0.01, "width {width}");
+        assert!((width - 412.0 * kept()).abs() < 0.01, "width {width}");
     }
 
     #[test]
@@ -1107,8 +1115,8 @@ mod tests {
         let geometry = frame_geometry(&fit, &edges, &holder, FrameFormat::Mm35, &params, None);
         let crop = geometry.crop;
         let (width, height) = (crop.width * 600.0, crop.height * 400.0);
-        assert!((height - 280.0 * 0.98).abs() < 1.0, "height {height}");
-        assert!((width - 420.0 * 0.98).abs() < 1.5, "width {width}");
+        assert!((height - 280.0 * kept()).abs() < 1.0, "height {height}");
+        assert!((width - 420.0 * kept()).abs() < 1.5, "width {width}");
         assert_eq!(geometry.fallback_sides, vec![Side::Bottom, Side::Right]);
     }
 }

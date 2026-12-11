@@ -63,8 +63,6 @@ pub struct DetectParams {
     pub inner_margin: f32,
     /// Largest relative difference to the expected aspect ratio.
     pub aspect_tolerance: f32,
-    /// Frames with a lower confidence get the "Check" badge.
-    pub check_confidence: f32,
     /// Roll outlier limit, as a multiple of the median absolute deviation.
     pub outlier_mad_factor: f32,
 }
@@ -92,9 +90,8 @@ impl Default for DetectParams {
             min_inlier_ratio: 0.4,
             max_rotation_deg: 7.0,
             rectangle_tolerance_deg: 0.5,
-            inner_margin: 0.01,
+            inner_margin: 0.015,
             aspect_tolerance: 0.04,
-            check_confidence: 0.6,
             outlier_mad_factor: 3.0,
         }
     }

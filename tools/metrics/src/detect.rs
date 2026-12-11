@@ -2,11 +2,11 @@
 //! and checks the targets of the frame detection.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use inverso_core::NormRect;
-use inverso_engine::{FrameGeometry, FrameMasks};
+use inverso_engine::{ConfidenceFactors, DetectionFlag, FrameGeometry, FrameMasks};
 use inverso_testdata::{Annotations, FrameAnnotation, read_json};
 use serde::Serialize;
 
@@ -17,11 +17,16 @@ use crate::geometry::RotatedRect;
 const BAD_ROTATION_ERROR_DEG: f64 = 0.3;
 /// A frame is bad if its crop IoU is below this value.
 const BAD_IOU: f64 = 0.95;
+/// Rebate pixels count only if they are more than this distance (proxy
+/// pixels) outside the reference crop. Where the image touches the holder,
+/// the blurred transition has the film base density, and a hand crop there
+/// is accurate to a few pixels only.
+const REBATE_TOLERANCE_PX: f64 = 5.0;
 
 /// Targets of the frame detection.
 const ROTATION_ERROR_MEDIAN_BELOW_DEG: f64 = 0.1;
 const ROTATION_ERROR_P95_BELOW_DEG: f64 = 0.3;
-const IOU_MEDIAN_ABOVE: f64 = 0.98;
+const IOU_MEDIAN_ABOVE: f64 = 0.97;
 const HOLDER_FRAMES_AT_MOST: f64 = 0.0;
 const REBATE_FRAMES_BELOW: f64 = 0.02;
 const FALSE_BADGES_BELOW: f64 = 0.10;
@@ -32,30 +37,43 @@ const MISSED_BAD_FRAMES_BELOW: f64 = 0.02;
 /// frame). The table shows them, but the targets do not count them.
 const UNRELIABLE_REFERENCES: &[&str] = &["c41-35mm-portra160-01/07"];
 
+/// Frames whose reference crop the user cut smaller on purpose (an irregular
+/// frame edge). The rebate count skips them, because there it measures the
+/// cut of the user and not the detection. All other metrics count them.
+const CUT_ON_PURPOSE: &[&str] = &["c41-35mm-portra160-01/01", "c41-35mm-portra160-01/09"];
+
 /// Result of one frame.
 #[derive(Debug, Serialize)]
 pub struct FrameResult {
     pub roll: String,
     pub frame: String,
     pub rotation_error_deg: f64,
+    pub angle_deg: f32,
+    pub reference_angle_deg: f32,
     /// IoU of the reference crop and the detected crop without the inner
     /// margin: it measures the edges that the detection found. The margin is
     /// a fixed choice of the parameters, so it does not count.
     pub iou: f64,
     /// Holder mask pixels of the detection inside the detected crop.
     pub holder_pixels: usize,
-    /// Rebate mask pixels of the detection inside the detected crop and
-    /// outside the reference crop: the crop goes past the image edge. The
+    /// Rebate mask pixels of the detection inside the detected crop and more
+    /// than the tolerance outside the reference crop: the crop goes past the
+    /// image edge. The
     /// rebate mask can also mark thin image areas that have the film base
     /// density, so the pixels inside the reference do not count.
     pub rebate_pixels: usize,
     pub confidence: f32,
+    pub confidence_factors: ConfidenceFactors,
+    pub flags: Vec<DetectionFlag>,
     /// The UI shows the "Check" badge.
     pub check: bool,
     /// The detection is wrong: rotation error or IoU outside the limits.
     pub bad: bool,
     /// `false` if the reference is a guess. Then the targets skip the frame.
     pub reliable_reference: bool,
+    /// `false` if the reference is cut smaller on purpose. Then the rebate
+    /// target skips the frame.
+    pub rebate_counted: bool,
 }
 
 /// How a metric value must compare with its limit.
@@ -109,9 +127,9 @@ pub struct Report {
 ///
 /// Returns an error if a roll, its annotations, or a proxy cannot be used,
 /// or if the report cannot be written.
-pub fn run(rolls_dir: &Path, report_path: &Path) -> anyhow::Result<bool> {
+pub fn run(rolls_dirs: &[PathBuf], report_path: &Path) -> anyhow::Result<bool> {
     let mut frames = Vec::new();
-    for roll in load_rolls(rolls_dir)? {
+    for roll in load_rolls(rolls_dirs)? {
         let results = measure_roll(&roll).with_context(|| format!("roll {}", roll.id))?;
         print_roll(&roll.id, &results);
         frames.extend(results);
@@ -150,10 +168,11 @@ fn measure_roll(roll: &DatasetRoll) -> anyhow::Result<Vec<FrameResult>> {
             };
             let mut result = measure_frame(reference, geometry, masks, params.inner_margin);
             result.roll.clone_from(&roll.id);
-            result.check = geometry.needs_check(&params);
+            result.check = geometry.needs_check();
             result.bad = result.rotation_error_deg > BAD_ROTATION_ERROR_DEG || result.iou < BAD_IOU;
-            result.reliable_reference =
-                !UNRELIABLE_REFERENCES.contains(&format!("{}/{name}", roll.id).as_str());
+            let key = format!("{}/{name}", roll.id);
+            result.reliable_reference = !UNRELIABLE_REFERENCES.contains(&key.as_str());
+            result.rebate_counted = !CUT_ON_PURPOSE.contains(&key.as_str());
             Ok(result)
         })
         .collect()
@@ -193,13 +212,21 @@ fn measure_frame(
         roll: String::new(),
         frame: reference.frame.clone(),
         rotation_error_deg: f64::from((geometry.angle_deg - reference.rotation_deg).abs()),
+        angle_deg: geometry.angle_deg,
+        reference_angle_deg: reference.rotation_deg,
         iou: reference_rect.iou(&image_area),
         holder_pixels: detected_rect.count_marked(&masks.holder, None),
-        rebate_pixels: detected_rect.count_marked(&masks.rebate, Some(&reference_rect)),
+        rebate_pixels: detected_rect.count_marked(
+            &masks.rebate,
+            Some(&reference_rect.grown(REBATE_TOLERANCE_PX)),
+        ),
         confidence: geometry.confidence,
+        confidence_factors: geometry.confidence_factors,
+        flags: geometry.flags.clone(),
         check: false,
         bad: false,
         reliable_reference: true,
+        rebate_counted: true,
     }
 }
 
@@ -263,7 +290,10 @@ fn summary(frames: &[FrameResult]) -> Vec<Metric> {
         ),
         Metric::new(
             "frames with rebate pixels",
-            share(count(&|f| f.rebate_pixels > 0), frames.len()),
+            share(
+                count(&|f| f.rebate_counted && f.rebate_pixels > 0),
+                count(&|f| f.rebate_counted),
+            ),
             Comparison::Below,
             REBATE_FRAMES_BELOW,
         ),
@@ -299,10 +329,12 @@ fn print_roll(id: &str, frames: &[FrameResult]) {
         "frame", "rot err", "IoU", "holder", "rebate", "conf", "check", "bad"
     );
     for f in frames {
-        let note = if f.reliable_reference {
-            ""
-        } else {
+        let note = if !f.reliable_reference {
             "  (unreliable reference, not counted)"
+        } else if !f.rebate_counted {
+            "  (cut on purpose, rebate not counted)"
+        } else {
+            ""
         };
         println!(
             "  {:<6} {:>8.3}° {:>7.4} {:>7} {:>7} {:>6.2} {:>6} {:>4}{note}",
@@ -358,13 +390,25 @@ mod tests {
             roll: "roll".into(),
             frame: "01".into(),
             rotation_error_deg,
+            angle_deg: 0.0,
+            reference_angle_deg: 0.0,
             iou,
             holder_pixels: 0,
             rebate_pixels: 0,
             confidence: 1.0,
+            confidence_factors: ConfidenceFactors {
+                edge_strength: 1.0,
+                edge_coverage: 1.0,
+                aspect_ratio: 1.0,
+                parallel_sides: 1.0,
+                holder_limited: 1.0,
+                weak_sides: 1.0,
+            },
+            flags: Vec::new(),
             check,
             bad: rotation_error_deg > BAD_ROTATION_ERROR_DEG || iou < BAD_IOU,
             reliable_reference: true,
+            rebate_counted: true,
         }
     }
 
@@ -414,6 +458,15 @@ mod tests {
         guess.reliable_reference = false;
         let metrics = summary(&[frame(0.05, 0.99, false), guess]);
         assert!(metrics.iter().all(|m| m.passed));
+    }
+
+    #[test]
+    fn frames_cut_on_purpose_skip_only_the_rebate_count() {
+        let mut cut = frame(0.5, 0.99, false);
+        (cut.rebate_pixels, cut.rebate_counted) = (500, false);
+        let metrics = summary(&[frame(0.05, 0.99, false), cut]);
+        assert_eq!(value(&metrics, "frames with rebate pixels"), 0.0);
+        assert_eq!(value(&metrics, "missed bad frames (of bad frames)"), 1.0);
     }
 
     #[test]

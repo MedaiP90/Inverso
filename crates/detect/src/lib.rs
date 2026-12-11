@@ -131,10 +131,25 @@ pub struct FrameGeometry {
 }
 
 impl FrameGeometry {
-    /// `true` if the confidence is below the "Check" limit: the user must
-    /// check the crop.
-    pub fn needs_check(&self, params: &DetectParams) -> bool {
-        self.confidence < params.check_confidence
+    /// `true` if the user must check the crop ("Check" badge): the roll
+    /// consensus replaced values of the frame, the crop has the wrong aspect
+    /// ratio, or no side was found. The confidence score is not used: on the
+    /// test rolls it does not separate good and bad frames.
+    pub fn needs_check(&self) -> bool {
+        self.flags.iter().any(|flag| {
+            matches!(
+                flag,
+                DetectionFlag::FarFromRollMedian | DetectionFlag::AspectRatioMismatch
+            )
+        }) || !self.angle_is_measured()
+    }
+
+    /// `false` if all four sides are weak: then no side gave the angle, and
+    /// the detection keeps the scan axes (0°) only as a guess.
+    pub fn angle_is_measured(&self) -> bool {
+        !Side::ALL
+            .iter()
+            .all(|&side| self.flags.contains(&DetectionFlag::WeakEdge(side)))
     }
 }
 

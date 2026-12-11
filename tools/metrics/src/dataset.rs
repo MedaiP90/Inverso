@@ -92,17 +92,27 @@ impl DatasetRoll {
     }
 }
 
-/// Loads all roll folders in `rolls_dir`, sorted by name.
+/// Loads the roll folders of all `rolls_dirs`, sorted by name. A folder
+/// that does not exist is skipped with a warning: the local rolls are not
+/// in the repository, so CI does not have them.
 ///
 /// # Errors
 ///
-/// Returns an error if the folder or a roll cannot be read.
-pub fn load_rolls(rolls_dir: &Path) -> anyhow::Result<Vec<DatasetRoll>> {
-    let mut dirs: Vec<PathBuf> = read_dir(rolls_dir)?
-        .into_iter()
-        .filter(|path| path.is_dir())
-        .collect();
-    dirs.sort();
+/// Returns an error if a folder or a roll cannot be read.
+pub fn load_rolls(rolls_dirs: &[PathBuf]) -> anyhow::Result<Vec<DatasetRoll>> {
+    let mut dirs = Vec::new();
+    for rolls_dir in rolls_dirs {
+        if !rolls_dir.exists() {
+            tracing::warn!("{} does not exist: skipped", rolls_dir.display());
+            continue;
+        }
+        dirs.extend(
+            read_dir(rolls_dir)?
+                .into_iter()
+                .filter(|path| path.is_dir()),
+        );
+    }
+    dirs.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
     dirs.iter()
         .map(|dir| DatasetRoll::load(dir).with_context(|| format!("roll {}", dir.display())))
         .collect()

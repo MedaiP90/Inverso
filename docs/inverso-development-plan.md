@@ -126,7 +126,7 @@ The app uses a small proxy image for this step (for example, 1000 px on the long
    - 35mm: 3:2
    - 120: 4:3 (6x4.5), 1:1 (6x6), 7:6 (6x7), 3:2 (6x9)
 4. **120 format.** 120 film has no sprocket holes. The format comes from the roll settings. The app can also select the nearest aspect ratio automatically.
-5. **Inner margin.** Move the crop inward by a small percentage (default: 1%). This removes remaining border pixels. The user can change this value.
+5. **Inner margin.** Move the crop inward by a small percentage (default: 1.5%, D-83). This removes remaining border pixels. The user can change this value.
 6. **Confidence.** Each detection gets a confidence score. The score uses edge sharpness, aspect ratio match, and symmetry.
 
 ### 3.4 Roll consensus (the key method)

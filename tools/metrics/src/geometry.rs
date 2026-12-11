@@ -30,6 +30,14 @@ impl RotatedRect {
         }
     }
 
+    /// The same rectangle, larger by `pixels` on each side.
+    pub fn grown(&self, pixels: f64) -> Self {
+        Self {
+            half_size: self.half_size.map(|half| half + pixels),
+            ..*self
+        }
+    }
+
     fn area(&self) -> f64 {
         4.0 * self.half_size[0] * self.half_size[1]
     }
@@ -200,5 +208,7 @@ mod tests {
         // The left 2 columns of the crop are outside the inner rectangle.
         let inner = RotatedRect::from_normalized([0.4, 0.0, 0.6, 1.0], 0.0, 10, 10);
         assert_eq!(upright.count_marked(&mask, Some(&inner)), 10);
+        // Grown by 1 px, the inner rectangle covers 1 more column.
+        assert_eq!(upright.count_marked(&mask, Some(&inner.grown(1.0))), 5);
     }
 }

@@ -22,6 +22,14 @@ A 35mm proxy at 1000 px is about 2.7 MB. Select the frames that show the hard
 cases for detection. Do not add full rolls. Check the size with
 `du -sh testdata testdata/rolls/*`.
 
+## Local rolls
+
+More rolls can stay in `testdata/local/rolls/`, with the same layout. Git
+ignores this folder, so it has no size budget, but its proxies and
+annotations are only on this computer: keep a backup of the annotations.
+`tools/metrics` reads `testdata/rolls` and `testdata/local/rolls` (repeat
+`--rolls-dir` to choose other folders). CI has only the committed rolls.
+
 ## Layout
 
 ```

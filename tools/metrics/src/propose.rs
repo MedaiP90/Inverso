@@ -1,21 +1,21 @@
 //! `propose`: writes the detection output as the start of the reference
 //! annotations of each roll that has none.
 
-use std::path::Path;
+use std::path::PathBuf;
 
 use inverso_engine::FrameGeometry;
 use inverso_testdata::{Annotations, Crop, FrameAnnotation, SCHEMA_VERSION, write_json};
 
 use crate::dataset::{DatasetRoll, load_rolls};
 
-/// Writes `annotations.json` for each roll in `rolls_dir` without one. An
+/// Writes `annotations.json` for each roll in `rolls_dirs` without one. An
 /// existing file is never changed, because it can hold the user's review.
 ///
 /// # Errors
 ///
 /// Returns an error if a roll cannot be read or a file cannot be written.
-pub fn run(rolls_dir: &Path) -> anyhow::Result<()> {
-    for roll in load_rolls(rolls_dir)? {
+pub fn run(rolls_dirs: &[PathBuf]) -> anyhow::Result<()> {
+    for roll in load_rolls(rolls_dirs)? {
         let path = roll.annotations_path();
         if path.exists() {
             println!("{}: skipped, annotations.json exists", roll.id);

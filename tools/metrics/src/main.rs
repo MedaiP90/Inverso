@@ -21,9 +21,10 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(version)]
 struct Args {
-    /// Folder with one subfolder per roll.
-    #[arg(long, default_value = "testdata/rolls")]
-    rolls_dir: PathBuf,
+    /// Folder with one subfolder per roll. Repeat it for more folders. The
+    /// default adds the local rolls, which are not in the repository.
+    #[arg(long = "rolls-dir", default_values = ["testdata/rolls", "testdata/local/rolls"])]
+    rolls_dirs: Vec<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -47,9 +48,9 @@ fn main() -> anyhow::Result<ExitCode> {
     tracing_subscriber::fmt::init();
     let args = Args::parse();
     match args.command {
-        Command::Propose => propose::run(&args.rolls_dir).map(|()| ExitCode::SUCCESS),
+        Command::Propose => propose::run(&args.rolls_dirs).map(|()| ExitCode::SUCCESS),
         Command::Detect { report } => {
-            let passed = detect::run(&args.rolls_dir, &report)?;
+            let passed = detect::run(&args.rolls_dirs, &report)?;
             Ok(if passed {
                 ExitCode::SUCCESS
             } else {

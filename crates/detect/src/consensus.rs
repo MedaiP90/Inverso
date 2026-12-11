@@ -16,10 +16,17 @@ use crate::{
 
 /// Smallest roll for the consensus. With fewer frames the median is not reliable.
 const MIN_CONSENSUS_FRAMES: usize = 4;
-/// Smallest outlier tolerance of the rotation, in degrees.
-const MIN_ROTATION_TOLERANCE: f32 = 0.3;
-/// Smallest outlier tolerance of the crop size and center (normalized).
-const MIN_CROP_TOLERANCE: f32 = 0.02;
+/// Smallest outlier tolerance of the rotation, in degrees. The film is
+/// advanced by hand, so the true rotation changes by up to about 1° between
+/// frames of a roll: a smaller value replaces correct angles of weak frames.
+const MIN_ROTATION_TOLERANCE: f32 = 1.5;
+/// Smallest outlier tolerance of the crop size (normalized). The camera
+/// fixes the frame size.
+const MIN_SIZE_TOLERANCE: f32 = 0.02;
+/// Smallest outlier tolerance of the crop center (normalized). The film is
+/// advanced by hand, so a frame can sit a few percent higher or lower in the
+/// holder than the roll median.
+const MIN_POSITION_TOLERANCE: f32 = 0.04;
 /// Number of frames of the local median: about one film strip of 6 frames.
 const WINDOW_FRAMES: usize = 7;
 /// Frames at or above this confidence give the roll film base and skip the
@@ -31,10 +38,10 @@ const RELIABLE_CONFIDENCE: f32 = 0.8;
 type Values = [f32; 5];
 const MIN_TOLERANCES: Values = [
     MIN_ROTATION_TOLERANCE,
-    MIN_CROP_TOLERANCE,
-    MIN_CROP_TOLERANCE,
-    MIN_CROP_TOLERANCE,
-    MIN_CROP_TOLERANCE,
+    MIN_SIZE_TOLERANCE,
+    MIN_SIZE_TOLERANCE,
+    MIN_POSITION_TOLERANCE,
+    MIN_POSITION_TOLERANCE,
 ];
 
 /// Median geometry of the whole roll. The consensus uses local medians for
@@ -205,7 +212,7 @@ fn run_roll(
         film_base,
         holder: holder.as_ref(),
         crop: local[index].map(|local| crop_of(local.values)),
-        edges: local[index].map(|local| local.edges),
+        edges: local[index].map(|local| expected_edges(local.edges, frames[index].as_ref())),
     };
     let retry: Vec<usize> = all
         .into_iter()
@@ -374,7 +381,8 @@ fn apply_consensus(frames: &mut [Option<FrameGeometry>], mad_factor: f32) -> Opt
         let mut frame_values = values(geometry);
         let mut replaced = false;
         for k in 0..frame_values.len() {
-            if (frame_values[k] - local.values[k]).abs() > tolerance[k] {
+            let unmeasured = k == 0 && !geometry.angle_is_measured();
+            if unmeasured || (frame_values[k] - local.values[k]).abs() > tolerance[k] {
                 frame_values[k] = local.values[k];
                 replaced = true;
             }
@@ -420,6 +428,24 @@ fn edge_depths(quad: [[f32; 2]; 4]) -> [f32; 4] {
         Side::Bottom => 1.0 - (bottom_left[1] + bottom_right[1]) / 2.0,
         Side::Left => (top_left[0] + bottom_left[0]) / 2.0,
         Side::Right => 1.0 - (top_right[0] + bottom_right[0]) / 2.0,
+    })
+}
+
+/// Expected side positions of the second pass, as in [`RollMedians::edges`].
+/// A side that the first pass found (not weak) keeps its own position, so
+/// the narrow search window stays on it: the film is advanced by hand, so a
+/// frame can sit a little higher or lower in the holder than the roll
+/// median. A weak side takes the local median position.
+fn expected_edges(local: [f32; 4], first_pass: Option<&FrameGeometry>) -> [f32; 4] {
+    let Some(geometry) = first_pass else {
+        return local;
+    };
+    let own = edge_depths(geometry.quad);
+    std::array::from_fn(|k| {
+        let weak = geometry
+            .flags
+            .contains(&DetectionFlag::WeakEdge(Side::ALL[k]));
+        if weak { local[k] } else { own[k] }
     })
 }
 
@@ -571,6 +597,53 @@ mod tests {
         let before = frames.clone();
         assert_eq!(apply_consensus(&mut frames, 3.0), None);
         assert_eq!(frames, before);
+    }
+
+    #[test]
+    fn second_pass_keeps_the_own_position_of_good_sides() {
+        let local = [0.05, 0.06, 0.07, 0.08];
+        let mut first = frame(0.0, CROP).unwrap();
+        first.flags = vec![DetectionFlag::WeakEdge(Side::Bottom)];
+        let own = edge_depths(first.quad);
+
+        let expected = expected_edges(local, Some(&first));
+
+        assert_eq!(expected, [own[0], local[1], own[2], own[3]]);
+        assert_eq!(expected_edges(local, None), local);
+    }
+
+    #[test]
+    fn a_shifted_frame_keeps_its_position_but_not_a_wrong_size() {
+        let mut frames = roll();
+        let good = frames.clone();
+        // A frame 3% lower in the holder: inside the position tolerance.
+        frames[4].as_mut().unwrap().crop.y += 0.03;
+        let shifted = frames[4].clone();
+        // A crop 3% too wide: outside the size tolerance.
+        frames[6].as_mut().unwrap().crop.width += 0.03;
+
+        let medians = apply_consensus(&mut frames, 3.0).unwrap();
+
+        assert_eq!(frames[4], shifted);
+        assert_eq!(frames[6].as_ref().unwrap().crop.width, medians.crop.width);
+        assert_ne!(frames[6], good[6]);
+    }
+
+    #[test]
+    fn a_frame_without_a_measured_angle_takes_the_median_angle() {
+        let mut frames = roll();
+        let guess = frames[5].as_mut().unwrap();
+        guess.angle_deg = 0.0;
+        guess.flags = Side::ALL.map(DetectionFlag::WeakEdge).to_vec();
+
+        let medians = apply_consensus(&mut frames, 3.0).unwrap();
+
+        let fixed = frames[5].as_ref().unwrap();
+        assert!(
+            (fixed.angle_deg - medians.angle_deg).abs() < 0.1,
+            "{fixed:?}"
+        );
+        assert!(fixed.flags.contains(&DetectionFlag::FarFromRollMedian));
     }
 
     #[test]
