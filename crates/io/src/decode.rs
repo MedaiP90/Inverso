@@ -44,12 +44,39 @@ impl fmt::Display for DecodeWarning {
 
 /// EXIF data of the scanning device. Later steps keep it as "scanning
 /// device" metadata, never as the camera of the photo.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SourceInfo {
     pub make: Option<String>,
     pub model: Option<String>,
     /// EXIF date text, for example "2026:12:09 10:30:00".
     pub capture_date: Option<String>,
+    /// Relative exposure of the scan (see [`scan_exposure`]); `None` if the
+    /// file has no exposure time.
+    pub exposure: Option<f32>,
+}
+
+/// Relative exposure of a scan: exposure time × ISO / f-number².
+///
+/// Scans of one roll with auto exposure have different exposures, so the
+/// same film base has a different level in each file. Values of one camera
+/// can be compared; the unit has no meaning. A missing or invalid ISO or
+/// f-number counts as 1 (a manual lens gives no f-number).
+pub(crate) fn scan_exposure(exif: &Exif) -> Option<f32> {
+    let ratio = |value: Option<rawler::formats::tiff::Rational>| {
+        value
+            .filter(|value| value.d != 0)
+            .map(|value| value.n as f32 / value.d as f32)
+            .filter(|value| *value > 0.0)
+    };
+    let time = ratio(exif.exposure_time)?;
+    let iso = exif
+        .iso_speed_ratings
+        .map(u32::from)
+        .or(exif.iso_speed)
+        .filter(|iso| *iso > 0)
+        .map_or(1.0, |iso| iso as f32);
+    let f_number = ratio(exif.fnumber).unwrap_or(1.0);
+    Some(time * iso / (f_number * f_number))
 }
 
 /// One decoded input file.
@@ -188,6 +215,7 @@ pub(crate) fn source_info_from_tiff(bytes: &[u8]) -> SourceInfo {
     SourceInfo {
         make: text(TiffCommonTag::Make),
         model: text(TiffCommonTag::Model),
+        exposure: scan_exposure(&exif),
         capture_date: exif
             .date_time_original
             .or(exif.create_date)
@@ -197,7 +225,32 @@ pub(crate) fn source_info_from_tiff(bytes: &[u8]) -> SourceInfo {
 
 #[cfg(test)]
 mod tests {
+    use rawler::formats::tiff::Rational;
+
     use super::*;
+
+    #[test]
+    fn scan_exposure_is_time_times_iso_over_f_number_squared() {
+        let exif = Exif {
+            exposure_time: Some(Rational { n: 1, d: 250 }),
+            iso_speed_ratings: Some(200),
+            fnumber: Some(Rational { n: 4, d: 1 }),
+            ..Exif::default()
+        };
+        assert_eq!(scan_exposure(&exif), Some(200.0 / 250.0 / 16.0));
+    }
+
+    #[test]
+    fn scan_exposure_counts_a_missing_iso_or_f_number_as_one() {
+        // A manual lens writes the f-number 0/0.
+        let exif = Exif {
+            exposure_time: Some(Rational { n: 1, d: 100 }),
+            fnumber: Some(Rational { n: 0, d: 0 }),
+            ..Exif::default()
+        };
+        assert_eq!(scan_exposure(&exif), Some(0.01));
+        assert_eq!(scan_exposure(&Exif::default()), None);
+    }
 
     #[test]
     fn detect_kind_uses_content_before_extension() {

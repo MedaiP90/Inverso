@@ -11,6 +11,7 @@ use rawler::imgop::xyz::Illuminant;
 use rawler::rawsource::RawSource;
 use rawler::{RawImage, RawlerError};
 
+use crate::decode::scan_exposure;
 use crate::{DecodeError, DecodedFrame, SourceInfo, SourceKind};
 
 /// Decodes a camera RAW or DNG file into linear camera RGB.
@@ -121,6 +122,7 @@ fn source_info(raw: &RawImage, metadata: Option<RawMetadata>) -> SourceInfo {
         Some(metadata) => SourceInfo {
             make: non_empty(metadata.make),
             model: non_empty(metadata.model),
+            exposure: scan_exposure(&metadata.exif),
             capture_date: metadata
                 .exif
                 .date_time_original
@@ -130,6 +132,7 @@ fn source_info(raw: &RawImage, metadata: Option<RawMetadata>) -> SourceInfo {
             make: non_empty(raw.clean_make.clone()),
             model: non_empty(raw.clean_model.clone()),
             capture_date: None,
+            exposure: None,
         },
     }
 }

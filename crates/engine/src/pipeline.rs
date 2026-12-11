@@ -73,6 +73,39 @@ pub(crate) struct FrameStats {
     pub proxy: LinearImage,
     /// Color matrix of the scan, for the thumbnails.
     pub camera_to_xyz: Matrix3,
+    /// Scan exposure from the file metadata, if it has one.
+    pub exposure: Option<f32>,
+}
+
+impl FrameStats {
+    /// Brings the proxy and the film base sample to the reference exposure
+    /// of the roll.
+    pub fn normalize_exposure(&mut self, reference: Option<f32>) {
+        let gain = exposure_gain(reference, self.exposure);
+        if gain != 1.0 {
+            self.proxy = self.proxy.scaled(gain);
+            self.base_sample = self.base_sample.map(|value| value * gain);
+        }
+    }
+}
+
+/// Factor that brings a scan to the reference exposure of the roll, or 1.0
+/// if one of the two is not known.
+pub(crate) fn exposure_gain(reference: Option<f32>, exposure: Option<f32>) -> f32 {
+    match (reference, exposure) {
+        (Some(reference), Some(exposure)) => reference / exposure,
+        _ => 1.0,
+    }
+}
+
+/// Median of the known scan exposures, or `None` if no scan has one.
+pub(crate) fn reference_exposure<'a>(stats: impl Iterator<Item = &'a FrameStats>) -> Option<f32> {
+    let mut exposures: Vec<f32> = stats.filter_map(|frame| frame.exposure).collect();
+    if exposures.is_empty() {
+        return None;
+    }
+    exposures.sort_by(f32::total_cmp);
+    Some(exposures[exposures.len() / 2])
 }
 
 /// Decodes a frame and keeps only a small corrected copy and its film
@@ -84,6 +117,7 @@ pub(crate) fn frame_stats(
     proxy_long_side: usize,
 ) -> Result<FrameStats, FrameError> {
     let decoded = inverso_io::decode(&frame.source)?;
+    let exposure = decoded.source_info.exposure;
     // The flat field is smooth, so it is applied after the downscale, at a
     // fraction of the cost.
     let mut proxy = downscale(&decoded.camera_image.image, proxy_long_side);
@@ -100,6 +134,7 @@ pub(crate) fn frame_stats(
         base_sample,
         proxy,
         camera_to_xyz,
+        exposure,
     })
 }
 
@@ -160,12 +195,19 @@ impl<'a> Pipeline<'a> {
     pub fn develop(&self, frame: &Frame, size: RenderSize) -> Result<Rendered, FrameError> {
         let decoded = inverso_io::decode(&frame.source)?;
         let camera_to_xyz = decoded.camera_image.camera_to_xyz;
+        let gain = exposure_gain(self.params.reference_exposure, decoded.source_info.exposure);
         let mut image = decoded.camera_image.image;
         if let Some(flat) = &self.flat {
             image = flat.apply(&image)?;
         }
         let mut rendered = Rendered::new(crop_frame(self.roll, frame, image), size);
-        rendered.image = convert(&self.params, &self.curve, &rendered.image, camera_to_xyz);
+        // A film base with 1 / gain the light is the same as the image with
+        // gain times the light, without a copy of the image.
+        let params = C41Params {
+            film_base: self.params.film_base.scaled(1.0 / gain),
+            ..self.params
+        };
+        rendered.image = convert(&params, &self.curve, &rendered.image, camera_to_xyz);
         Ok(rendered)
     }
 
@@ -174,5 +216,43 @@ impl<'a> Pipeline<'a> {
         std::iter::once(frame.source.as_path())
             .chain(self.roll.flat_field.as_deref())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stats(exposure: Option<f32>, level: f32) -> FrameStats {
+        FrameStats {
+            base_sample: [level; 3],
+            proxy: LinearImage::try_new(1, 1, vec![level; 3]).unwrap(),
+            camera_to_xyz: Matrix3::IDENTITY,
+            exposure,
+        }
+    }
+
+    #[test]
+    fn scans_with_auto_exposure_get_the_same_film_base_level() {
+        // The same film base, scanned at 1/250 s and at 1/125 s.
+        let mut frames = [
+            stats(Some(0.004), 0.2),
+            stats(Some(0.008), 0.4),
+            stats(Some(0.004), 0.2),
+        ];
+        let reference = reference_exposure(frames.iter());
+        assert_eq!(reference, Some(0.004));
+        for frame in &mut frames {
+            frame.normalize_exposure(reference);
+            assert_eq!(frame.base_sample, [0.2; 3]);
+            assert_eq!(frame.proxy.pixel(0, 0), Some([0.2; 3]));
+        }
+    }
+
+    #[test]
+    fn a_scan_without_exposure_is_not_scaled() {
+        assert_eq!(exposure_gain(Some(0.004), None), 1.0);
+        assert_eq!(exposure_gain(None, Some(0.004)), 1.0);
+        assert_eq!(reference_exposure([stats(None, 0.2)].iter()), None);
     }
 }

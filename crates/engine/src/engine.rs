@@ -16,7 +16,7 @@ use rayon::prelude::*;
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::pipeline::{
     FrameStats, OUTPUT_SPACE, Pipeline, RenderSize, Rendered, convert, crop_frame, frame_at,
-    frame_stats, load_flat_field,
+    frame_stats, load_flat_field, reference_exposure,
 };
 
 /// Long side of the frame copies that the analysis keeps for the roll
@@ -186,9 +186,13 @@ impl Engine {
             .map(|stats| (index, stats))
         });
         check_cancel(cancel)?;
-        let (stats, failures) = split_failures(results);
+        let (mut stats, failures) = split_failures(results);
         if stats.is_empty() {
             return Err(EngineError::AllFramesFailed(failures));
+        }
+        let reference_exposure = reference_exposure(stats.iter().map(|(_, frame)| frame));
+        for (_, frame) in &mut stats {
+            frame.normalize_exposure(reference_exposure);
         }
 
         let detection = self
@@ -222,6 +226,7 @@ impl Engine {
         let params = C41Params {
             film_base,
             end_points,
+            reference_exposure,
         };
         let thumbnails = match thumbnail_long_side {
             Some(long_side) => {
@@ -235,6 +240,7 @@ impl Engine {
             failed = failures.len(),
             ?film_base,
             ?end_points,
+            ?reference_exposure,
             "roll analyzed"
         );
         roll.c41 = Some(params);
