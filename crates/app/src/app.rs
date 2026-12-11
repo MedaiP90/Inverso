@@ -10,9 +10,8 @@ use std::time::Duration;
 
 use iced::futures::channel::oneshot;
 use iced::keyboard::Key;
-use iced::theme::Mode;
 use iced::widget::{button, column, container, image, row, text};
-use iced::{Element, Event, Length, Subscription, Task, Theme, event, keyboard, system, window};
+use iced::{Element, Event, Length, Subscription, Task, Theme, event, keyboard, window};
 use inverso_project::{FrameOverrides, Roll};
 
 use crate::edit::{Command, History};
@@ -68,8 +67,6 @@ pub struct State {
     clipboard: Option<FrameOverrides>,
     /// Frames that failed in the last analysis: index and error text.
     frame_errors: Vec<(usize, String)>,
-    /// Follows the light or dark mode of the system.
-    theme: Theme,
     /// Width of the window in logical pixels; the roll grid fits its columns to it.
     window_width: f32,
     /// The open roll has changes that are not in its project file.
@@ -91,7 +88,6 @@ pub enum Message {
     FileDropped(PathBuf),
     WindowResized(f32),
     ErrorDismissed,
-    SystemThemeChanged(Mode),
     /// Save the open project now (Ctrl/Cmd+S).
     Save,
     /// The auto-save delay after the change with this generation ended.
@@ -147,8 +143,7 @@ impl State {
             .unwrap_or_default();
         let mut state = Self::new(settings, settings_path);
         let task = file.map_or_else(Task::none, |file| state.import_dropped(file));
-        let theme = system::theme().map(Message::SystemThemeChanged);
-        (state, Task::batch([theme, task]))
+        (state, task)
     }
 
     /// Makes the state on the welcome screen.
@@ -169,7 +164,6 @@ impl State {
             history: History::default(),
             clipboard: None,
             frame_errors: Vec::new(),
-            theme: amber(Mode::None),
             window_width: DEFAULT_WINDOW_WIDTH,
             unsaved: false,
             save_generation: 0,
@@ -198,7 +192,7 @@ impl State {
     }
 
     pub fn theme(&self) -> Theme {
-        self.theme.clone()
+        amber()
     }
 
     pub fn project(&self) -> Option<&Project> {
@@ -241,10 +235,6 @@ impl State {
                 if let Screen::RollGrid(grid) = screen {
                     let _ = grid.update(roll_grid::Message::Resized(width));
                 }
-                Action::None
-            }
-            (_, Message::SystemThemeChanged(mode)) => {
-                self.theme = amber(mode);
                 Action::None
             }
             (_, Message::ErrorDismissed) => {
@@ -347,7 +337,6 @@ impl State {
                 }) if modifiers.command() && key.as_str() == "s" => Some(Message::Save),
                 _ => None,
             }),
-            system::theme_changes().map(Message::SystemThemeChanged),
             screen_keys,
             edit_keys,
         ])
@@ -558,6 +547,9 @@ impl State {
         if let Some(grid) = &mut self.before_frame_view {
             grid.set_thumbnail(frame, thumbnail.clone());
         }
+        if let Screen::FrameView(view) = &mut self.screen {
+            view.set_thumbnail(frame, thumbnail.clone());
+        }
         self.thumbnails.insert(frame, thumbnail);
     }
 
@@ -715,7 +707,8 @@ impl State {
             tracing::warn!(frame, "no open roll: the frame view does not open");
             return Task::none();
         };
-        let (screen, task) = frame_view::State::open(project.roll.clone(), frame);
+        let (screen, task) =
+            frame_view::State::open(project.roll.clone(), frame, self.thumbnails.clone());
         if let Screen::RollGrid(grid) =
             std::mem::replace(&mut self.screen, Screen::FrameView(Box::new(screen)))
         {

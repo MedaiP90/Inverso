@@ -7,29 +7,43 @@ use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{
     button, center, checkbox, column, container, image, mouse_area, operation, row, scrollable,
-    space, text, tooltip,
+    space, stack, text, tooltip,
 };
-use iced::{Element, Fill};
+use iced::{ContentFit, Element, Fill};
 use inverso_engine::{DetectionFlag, FrameGeometry};
 use inverso_project::Frame;
 
 use super::Action;
 use crate::edit::Command;
-use crate::theme::{Icon, icon};
+use crate::theme::{
+    self, AMBER, EDGE_PRINT, Icon, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE, icon, icon_button,
+    readout, section_label,
+};
+use crate::widgets::sprocket_band;
 
-/// Width of a tile in logical pixels.
-const TILE_WIDTH: f32 = 200.0;
-/// Height of the thumbnail area of a tile: a 3:2 frame at the tile width.
-const THUMBNAIL_HEIGHT: f32 = 134.0;
-/// Height of the row with the frame number and the badges.
-const INFO_HEIGHT: f32 = 24.0;
-const TILE_PADDING: f32 = 6.0;
-/// Fixed, so that the scroll position of a grid row is known.
-const TILE_HEIGHT: f32 = THUMBNAIL_HEIGHT + INFO_HEIGHT + 3.0 * TILE_PADDING;
-const SPACING: f32 = 8.0;
-const PADDING: f32 = 16.0;
+/// Frames in one strip: film folders keep a 35 mm roll in strips of six.
+const FRAMES_PER_STRIP: usize = 6;
+/// Largest and smallest width of a tile in logical pixels. The tiles
+/// shrink so that a strip of six fits in the window.
+const MAX_TILE_WIDTH: f32 = 200.0;
+const MIN_TILE_WIDTH: f32 = 100.0;
+/// Space around the thumbnail for the selection outline.
+const TILE_PADDING: f32 = 3.0;
+/// Height of the sprocket bands above and below the frames.
+const SPROCKET_HEIGHT: f32 = 16.0;
+/// Height of the edge print with the frame numbers.
+const EDGE_HEIGHT: f32 = 16.0;
+/// Space between the frames of a strip.
+const SPACING: f32 = 10.0;
+/// Space at the ends of a strip.
+const STRIP_PADDING: f32 = 12.0;
+/// Space between two strips on the light table.
+const STRIP_SPACING: f32 = 20.0;
+const PADDING: f32 = 24.0;
 /// Width that the scrollbar takes from the grid.
 const SCROLLBAR_WIDTH: f32 = 12.0;
+/// Width of the side panel with the focused frame.
+const PANEL_WIDTH: f32 = 280.0;
 const GRID_ID: &str = "roll-grid";
 
 /// One frame in the grid.
@@ -44,6 +58,8 @@ pub struct Tile {
     check: Option<String>,
     /// Error text of a frame that failed in the analysis.
     error: Option<String>,
+    /// The frame has its own settings.
+    edited: bool,
 }
 
 impl Tile {
@@ -60,6 +76,7 @@ impl Tile {
             thumbnail,
             check: check_reason(frame),
             error,
+            edited: !frame.overrides.is_empty(),
         }
     }
 
@@ -85,7 +102,8 @@ pub struct State {
     focus: Option<usize>,
     /// Modifier keys that are pressed now. A mouse click has no modifiers.
     modifiers: Modifiers,
-    columns: usize,
+    /// Width of a tile for the window width.
+    tile_width: f32,
     /// Top offset and height of the visible part of the grid. `None` while
     /// the whole grid fits in the window.
     viewport: Option<(f32, f32)>,
@@ -122,7 +140,7 @@ impl State {
             anchor: None,
             focus: None,
             modifiers: Modifiers::empty(),
-            columns: columns(window_width),
+            tile_width: tile_width(window_width),
             viewport: None,
         }
     }
@@ -142,11 +160,12 @@ impl State {
         self.can_paste = can_paste;
     }
 
-    /// Shows the "Check" badge of the frame at `index` again after a change
-    /// of `frame`. A frame that changes its badge moves to its new place.
+    /// Shows the "Check" badge and the edit mark of the frame at `index`
+    /// again after a change of `frame`. A frame that changes its badge moves to its new place.
     pub fn update_check(&mut self, index: usize, frame: &Frame) {
         if let Some(tile) = self.tiles.iter_mut().find(|tile| tile.index == index) {
             tile.check = check_reason(frame);
+            tile.edited = !frame.overrides.is_empty();
         }
         sort_tiles(&mut self.tiles);
     }
@@ -165,7 +184,7 @@ impl State {
             Message::Clicked(frame) => self.select(frame, self.modifiers),
             Message::Opened(frame) => return Action::OpenFrame(frame),
             Message::OnlyToCheckToggled(only) => self.only_to_check = only,
-            Message::Resized(width) => self.columns = columns(width),
+            Message::Resized(width) => self.tile_width = tile_width(width),
             Message::Scrolled(top, height) => self.viewport = Some((top, height)),
             Message::Keyboard(event) => return self.key(event),
             Message::CopySettings => {
@@ -184,35 +203,69 @@ impl State {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let body = row![
+            self.light_table(),
+            container(space())
+                .width(1)
+                .height(Fill)
+                .style(theme::divider),
+            self.panel(),
+        ]
+        .height(Fill);
+        column![self.header(), body, self.status_bar()].into()
+    }
+
+    fn header(&self) -> Element<'_, Message> {
         let any_selected = !self.selection.is_empty();
-        let header = row![
-            button("Close roll").on_press(Message::CloseRoll),
-            button("Save").on_press(Message::Save),
+        let bar = row![
+            icon_button(Icon::ArrowLeft, "Close roll", Some(Message::CloseRoll)),
+            icon_button(Icon::Save, "Save", Some(Message::Save)),
             checkbox(self.only_to_check)
                 .label("Show only frames to check")
                 .on_toggle(Message::OnlyToCheckToggled),
             space().width(Fill),
-            button("Copy settings")
-                .on_press_maybe((self.selection.len() == 1).then_some(Message::CopySettings)),
-            button("Paste settings").on_press_maybe(
+            icon_button(
+                Icon::Copy,
+                "Copy settings",
+                (self.selection.len() == 1).then_some(Message::CopySettings),
+            ),
+            icon_button(
+                Icon::ClipboardPaste,
+                "Paste settings",
                 (any_selected && self.can_paste).then_some(Message::PasteSettings),
             ),
-            button("Reset to automatic")
-                .on_press_maybe(any_selected.then_some(Message::ResetToAutomatic)),
-            text(format!("{} selected", self.selection.len())),
+            icon_button(
+                Icon::RotateCcw,
+                "Reset to automatic",
+                any_selected.then_some(Message::ResetToAutomatic),
+            ),
         ]
-        .spacing(12)
+        .spacing(10)
         .align_y(iced::Center);
+        container(bar)
+            .padding([10, 16])
+            .width(Fill)
+            .style(theme::chrome)
+            .into()
+    }
 
-        let mut tiles = self.visible().map(|tile| self.tile_view(tile)).peekable();
-        let mut grid = column![].spacing(SPACING);
-        while tiles.peek().is_some() {
-            grid = grid.push(row(tiles.by_ref().take(self.columns)).spacing(SPACING));
-        }
-        let body: Element<'_, Message> = if self.visible().next().is_none() {
+    /// The film strips on the light table: one strip for each grid row.
+    fn light_table(&self) -> Element<'_, Message> {
+        let content: Element<'_, Message> = if self.visible().next().is_none() {
             center(text("No frames to show")).into()
         } else {
-            scrollable(grid)
+            let mut tiles = self.visible().peekable();
+            let mut strips = column![].spacing(STRIP_SPACING);
+            while tiles.peek().is_some() {
+                let strip: Vec<&Tile> = tiles.by_ref().take(FRAMES_PER_STRIP).collect();
+                strips = strips.push(self.strip_view(&strip));
+            }
+            // Horizontal scroll only in a window too narrow for six small tiles.
+            scrollable(strips)
+                .direction(scrollable::Direction::Both {
+                    vertical: scrollable::Scrollbar::default(),
+                    horizontal: scrollable::Scrollbar::default(),
+                })
                 .id(GRID_ID)
                 .on_scroll(|viewport| {
                     Message::Scrolled(viewport.absolute_offset().y, viewport.bounds().height)
@@ -221,7 +274,129 @@ impl State {
                 .height(Fill)
                 .into()
         };
-        column![header, body].spacing(12).padding(PADDING).into()
+        container(content)
+            .padding(PADDING)
+            .width(Fill)
+            .height(Fill)
+            .style(theme::light_table)
+            .into()
+    }
+
+    /// One strip: sprocket bands around the frames, and the frame numbers
+    /// as edge print below them.
+    fn strip_view<'a>(&self, tiles: &[&'a Tile]) -> Element<'a, Message> {
+        let frames = row(tiles.iter().map(|tile| self.tile_view(tile))).spacing(SPACING);
+        let numbers = row(tiles.iter().map(|tile| {
+            text(format!("▸ {0}    {0}A", tile.number))
+                .font(MONO)
+                .size(11)
+                .color(EDGE_PRINT)
+                .width(self.tile_width)
+                .center()
+                .into()
+        }))
+        .spacing(SPACING)
+        .height(EDGE_HEIGHT);
+        let width = strip_width(self.tile_width);
+        container(column![
+            sprocket_band(SPROCKET_HEIGHT),
+            container(frames).padding([0.0, STRIP_PADDING]),
+            sprocket_band(SPROCKET_HEIGHT),
+            container(numbers).padding([0.0, STRIP_PADDING]),
+        ])
+        .width(width)
+        .height(strip_height(self.tile_width))
+        .style(theme::film_strip)
+        .into()
+    }
+
+    /// The focused frame, larger, with its state.
+    fn panel(&self) -> Element<'_, Message> {
+        let focused = self
+            .focus
+            .or_else(|| self.selection.first().copied())
+            .and_then(|frame| self.tiles.iter().find(|tile| tile.index == frame));
+        let content: Element<'_, Message> = match focused {
+            None => text("Select a frame to see it here.")
+                .size(13)
+                .color(MUTED)
+                .into(),
+            Some(tile) => {
+                let picture: Element<'_, Message> = match &tile.thumbnail {
+                    Some(handle) => image(handle.clone()).width(Fill).into(),
+                    None => center(text("No preview")).height(160).into(),
+                };
+                let settings = if tile.edited {
+                    "Edited settings"
+                } else {
+                    "Automatic settings"
+                };
+                let mut details = column![
+                    row![
+                        text(format!("Frame {}", tile.number)).font(SANS_SEMIBOLD),
+                        space().width(Fill),
+                        text(format!("{}A", tile.number)).font(MONO).color(MUTED),
+                    ],
+                    picture,
+                    section_label("Settings"),
+                    text(settings).size(13),
+                ]
+                .spacing(12);
+                if let Some(reason) = &tile.check {
+                    details = details
+                        .push(section_label("Check the crop"))
+                        .push(text(reason).size(12));
+                }
+                if let Some(error) = &tile.error {
+                    details = details
+                        .push(section_label("Error"))
+                        .push(text(error).size(12));
+                }
+                column![
+                    scrollable(details).height(Fill),
+                    button(
+                        row![icon(Icon::Maximize), text("Open frame")]
+                            .spacing(6)
+                            .align_y(iced::Center),
+                    )
+                    .width(Fill)
+                    .on_press(Message::Opened(tile.index)),
+                ]
+                .spacing(12)
+                .into()
+            }
+        };
+        container(content)
+            .padding(20)
+            .width(PANEL_WIDTH)
+            .height(Fill)
+            .into()
+    }
+
+    fn status_bar(&self) -> Element<'_, Message> {
+        let to_check = self
+            .tiles
+            .iter()
+            .filter(|tile| tile.needs_attention())
+            .count();
+        let bar = row![
+            readout(self.tiles.len().to_string(), 18.0),
+            text("frames").size(12).color(MUTED),
+            space().width(Fill),
+            text(format!(
+                "{to_check} to check · {} selected",
+                self.selection.len()
+            ))
+            .size(12)
+            .color(MUTED),
+        ]
+        .spacing(8)
+        .align_y(iced::Center);
+        container(bar)
+            .padding([6, 16])
+            .width(Fill)
+            .style(theme::chrome)
+            .into()
     }
 
     fn visible(&self) -> impl Iterator<Item = &Tile> {
@@ -277,7 +452,7 @@ impl State {
                 modifiers,
                 ..
             } => {
-                let columns = self.columns as isize;
+                let columns = FRAMES_PER_STRIP as isize;
                 let step = match named {
                     Named::Enter => {
                         return match self.focus {
@@ -317,10 +492,11 @@ impl State {
                     .unwrap_or(position)
             });
         self.select(frames[position], modifiers & Modifiers::SHIFT);
-        let row = position / self.columns;
+        let row = position / FRAMES_PER_STRIP;
+        let strip = strip_height(self.tile_width);
         match self
             .viewport
-            .and_then(|(top, height)| scroll_target(row, top, height))
+            .and_then(|(top, height)| scroll_target(row, top, height, strip))
         {
             Some(y) => Action::Run(operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })),
             None => Action::None,
@@ -331,33 +507,38 @@ impl State {
         let picture: Element<'a, Message> = match &tile.thumbnail {
             Some(handle) => image(handle.clone())
                 .width(Fill)
-                .height(THUMBNAIL_HEIGHT)
+                .height(Fill)
+                .content_fit(ContentFit::Cover)
                 .into(),
-            None => center(text("No preview"))
-                .width(Fill)
-                .height(THUMBNAIL_HEIGHT)
-                .into(),
+            None => center(text("No preview").color(SPROCKET_HOLE)).into(),
         };
-        let mut info = row![text(format!("#{}", tile.number)), space().width(Fill)]
-            .spacing(6)
-            .height(INFO_HEIGHT)
-            .align_y(iced::Center);
+        let mut marks = row![].spacing(4);
+        if tile.edited {
+            marks = marks.push(tooltip(
+                icon(Icon::SlidersHorizontal).size(12).color(AMBER),
+                container(text("Edited settings").size(12))
+                    .padding(8)
+                    .style(container::rounded_box),
+                tooltip::Position::Bottom,
+            ));
+        }
+        marks = marks.push(space().width(Fill));
         if let Some(reason) = &tile.check {
-            info = info.push(badge(text("Check"), reason, container::warning));
+            marks = marks.push(badge(text("Check"), reason, container::warning));
         }
         if let Some(error) = &tile.error {
-            info = info.push(badge(icon(Icon::CircleAlert), error, container::danger));
+            marks = marks.push(badge(icon(Icon::CircleAlert), error, container::danger));
         }
         let style = if self.selection.contains(&tile.index) {
-            container::primary
+            theme::selected_frame
         } else {
-            container::bordered_box
+            container::transparent
         };
         mouse_area(
-            container(column![picture, info].spacing(TILE_PADDING))
+            container(stack![picture, container(marks).padding(6)])
                 .padding(TILE_PADDING)
-                .width(TILE_WIDTH)
-                .height(TILE_HEIGHT)
+                .width(self.tile_width)
+                .height(tile_height(self.tile_width))
                 .style(style),
         )
         .on_press(Message::Clicked(tile.index))
@@ -366,17 +547,41 @@ impl State {
     }
 }
 
-/// Number of tile columns that fit in a window of `window_width` pixels.
-fn columns(window_width: f32) -> usize {
-    let width = window_width - 2.0 * PADDING - SCROLLBAR_WIDTH + SPACING;
-    ((width / (TILE_WIDTH + SPACING)).floor() as usize).max(1)
+/// Width of a tile so that a strip of six frames fits in a window of
+/// `window_width` pixels, in the limits of the tile width.
+fn tile_width(window_width: f32) -> f32 {
+    let available = window_width
+        - PANEL_WIDTH
+        - 1.0
+        - 2.0 * PADDING
+        - SCROLLBAR_WIDTH
+        - 2.0 * STRIP_PADDING
+        - (FRAMES_PER_STRIP - 1) as f32 * SPACING;
+    (available / FRAMES_PER_STRIP as f32).clamp(MIN_TILE_WIDTH, MAX_TILE_WIDTH)
+}
+
+/// Height of a tile: a 3:2 frame at the tile width.
+fn tile_height(tile_width: f32) -> f32 {
+    (tile_width * 2.0 / 3.0).round()
+}
+
+/// Width of a strip of six frames. A short last strip keeps the full
+/// length, as a cut strip in a film folder does.
+fn strip_width(tile_width: f32) -> f32 {
+    FRAMES_PER_STRIP as f32 * (tile_width + SPACING) - SPACING + 2.0 * STRIP_PADDING
+}
+
+/// Height of a strip: the frames, the sprocket bands, and the edge print.
+fn strip_height(tile_width: f32) -> f32 {
+    tile_height(tile_width) + 2.0 * SPROCKET_HEIGHT + EDGE_HEIGHT
 }
 
 /// Scroll offset that shows grid `row` in a viewport at `top` with
-/// `height`. `None` if the row is already fully visible.
-fn scroll_target(row: usize, top: f32, height: f32) -> Option<f32> {
-    let row_top = row as f32 * (TILE_HEIGHT + SPACING);
-    let row_bottom = row_top + TILE_HEIGHT;
+/// `height`, for strips of `strip_height`. `None` if the row is already
+/// fully visible.
+fn scroll_target(row: usize, top: f32, height: f32, strip_height: f32) -> Option<f32> {
+    let row_top = row as f32 * (strip_height + STRIP_SPACING);
+    let row_bottom = row_top + strip_height;
     if row_top < top {
         Some(row_top)
     } else if row_bottom > top + height {
@@ -462,6 +667,7 @@ mod tests {
             thumbnail: None,
             check: check.then(|| "check".to_owned()),
             error: None,
+            edited: false,
         }
     }
 
@@ -476,15 +682,25 @@ mod tests {
         assert_eq!(order, vec![0, 1]);
     }
 
-    /// Window width that fits exactly `columns` tiles.
-    fn width_for(columns: usize) -> f32 {
-        columns as f32 * (TILE_WIDTH + SPACING) + 2.0 * PADDING + SCROLLBAR_WIDTH
+    /// Window width that gives tiles of `tile_width`.
+    fn width_for(tile_width: f32) -> f32 {
+        FRAMES_PER_STRIP as f32 * (tile_width + SPACING) - SPACING
+            + PANEL_WIDTH
+            + 1.0
+            + 2.0 * PADDING
+            + SCROLLBAR_WIDTH
+            + 2.0 * STRIP_PADDING
     }
 
-    /// Six frames; frames 2 and 4 need a check. Two columns.
+    /// `count` frames; frames 2 and 4 need a check.
+    fn grid_of(count: usize) -> State {
+        let tiles = (0..count).map(|index| tile(index, index == 2 || index == 4));
+        State::new(tiles.collect(), width_for(MAX_TILE_WIDTH))
+    }
+
+    /// Six frames: one strip.
     fn grid() -> State {
-        let tiles = (0..6).map(|index| tile(index, index == 2 || index == 4));
-        State::new(tiles.collect(), width_for(2))
+        grid_of(6)
     }
 
     fn click(state: &mut State, frame: usize, modifiers: Modifiers) {
@@ -572,22 +788,20 @@ mod tests {
 
     #[test]
     fn arrow_keys_move_the_selection_in_the_grid() {
-        // Display order 2, 4 | 0, 1 | 3, 5 in two columns.
-        let mut state = grid();
-        assert_eq!(state.columns, 2);
+        // Display order 2, 4, 0, 1, 3, 5 | 6 to 11 | 12 in strips of six.
+        let mut state = grid_of(13);
         let _ = press(&mut state, Named::ArrowRight, Modifiers::empty());
         assert_eq!(selected(&state), [2]);
         let _ = press(&mut state, Named::ArrowDown, Modifiers::empty());
-        assert_eq!(selected(&state), [0]);
+        assert_eq!(selected(&state), [6]);
         let _ = press(&mut state, Named::ArrowRight, Modifiers::SHIFT);
-        assert_eq!(selected(&state), [0, 1]);
-        let _ = press(&mut state, Named::ArrowDown, Modifiers::empty());
-        let _ = press(&mut state, Named::ArrowDown, Modifiers::empty());
-        assert_eq!(selected(&state), [5]);
-        let _ = press(&mut state, Named::ArrowUp, Modifiers::empty());
-        let _ = press(&mut state, Named::ArrowUp, Modifiers::empty());
+        assert_eq!(selected(&state), [6, 7]);
         let _ = press(&mut state, Named::ArrowUp, Modifiers::empty());
         assert_eq!(selected(&state), [4]);
+        // A move out of the grid keeps the focus.
+        let _ = press(&mut state, Named::ArrowDown, Modifiers::empty());
+        let _ = press(&mut state, Named::ArrowDown, Modifiers::empty());
+        assert_eq!(selected(&state), [7]);
     }
 
     #[test]
@@ -606,8 +820,8 @@ mod tests {
 
     #[test]
     fn arrow_keys_scroll_the_focused_row_into_view() {
-        let row = TILE_HEIGHT + SPACING;
-        let mut state = grid();
+        let row = strip_height(MAX_TILE_WIDTH) + STRIP_SPACING;
+        let mut state = grid_of(13);
         // No viewport: the grid fits in the window.
         assert!(matches!(
             press(&mut state, Named::ArrowDown, Modifiers::empty()),
@@ -623,20 +837,24 @@ mod tests {
 
     #[test]
     fn scroll_target_shows_the_whole_row() {
-        let row = TILE_HEIGHT + SPACING;
-        assert_eq!(scroll_target(1, 0.0, 2.0 * row), None);
-        assert_eq!(scroll_target(0, row, 2.0 * row), Some(0.0));
+        let strip = strip_height(MAX_TILE_WIDTH);
+        let row = strip + STRIP_SPACING;
+        assert_eq!(scroll_target(1, 0.0, 2.0 * row, strip), None);
+        assert_eq!(scroll_target(0, row, 2.0 * row, strip), Some(0.0));
         assert_eq!(
-            scroll_target(3, 0.0, 2.0 * row),
-            Some(3.0 * row + TILE_HEIGHT - 2.0 * row)
+            scroll_target(3, 0.0, 2.0 * row, strip),
+            Some(3.0 * row + strip - 2.0 * row)
         );
     }
 
     #[test]
-    fn columns_follow_the_window_width() {
-        assert_eq!(columns(100.0), 1);
+    fn strips_of_six_frames_fit_the_window_width() {
+        assert_eq!(tile_width(width_for(150.0)), 150.0);
+        assert_eq!(tile_width(10_000.0), MAX_TILE_WIDTH);
+        assert_eq!(tile_width(400.0), MIN_TILE_WIDTH);
         let mut state = grid();
-        let _ = state.update(Message::Resized(width_for(5)));
-        assert_eq!(state.columns, 5);
+        let _ = state.update(Message::Resized(width_for(120.0)));
+        assert_eq!(state.tile_width, 120.0);
+        assert_eq!(tile_height(120.0), 80.0);
     }
 }

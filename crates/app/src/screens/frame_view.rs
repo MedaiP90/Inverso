@@ -3,15 +3,16 @@
 //! flat field, not cropped, with the crop overlay: there the user edits the
 //! crop and the rotation. The full scan shows what the crop can include.
 
+use std::collections::HashMap;
 use std::thread;
 
 use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    button, center, column, container, image, row, scrollable, space, stack, text, text_input,
-    toggler,
+    button, center, column, container, image, mouse_area, row, scrollable, space, stack, text,
+    text_input, toggler,
 };
-use iced::{Color, Element, Length, Point, Rectangle, Size, Task, Theme, border};
+use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Size, Task, Theme, border};
 use inverso_engine::{Engine, RenderSize, effective_params, format_aspect_ratio};
 use inverso_project::{Frame, NormRect, Roll};
 
@@ -19,13 +20,27 @@ use super::roll_grid::check_reason;
 use super::{Action, Destination, error_text};
 use crate::edit::Command;
 use crate::preview::{encoded_to_rgba, to_rgba_preview};
-use crate::widgets::{Crop, CropEvent, CropOverlay, ImageView, Viewport, rotate_inside};
+use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, readout, section_label};
+use crate::widgets::{
+    Crop, CropEvent, CropOverlay, ImageView, Viewport, rotate_inside, sprocket_band,
+};
 
 /// Long side of the preview render in pixels: sharp on a large screen and
 /// fast enough to render while the user waits.
 const PREVIEW_LONG_SIDE: usize = 1600;
 /// Width of the side panel in logical pixels.
-const PANEL_WIDTH: f32 = 220.0;
+const PANEL_WIDTH: f32 = 300.0;
+/// Height of the top bar in logical pixels.
+const TOP_BAR_HEIGHT: f32 = 52.0;
+/// Width of the Negative / Print segmented control.
+const STAGE_WIDTH: f32 = 200.0;
+/// Width of the settings menu.
+const MENU_WIDTH: f32 = 220.0;
+/// Size of a frame in the film-strip navigator.
+const NAVIGATOR_FRAME: Size = Size::new(72.0, 48.0);
+const NAVIGATOR_SPACING: f32 = 6.0;
+/// Height of the sprocket bands of the navigator.
+const NAVIGATOR_SPROCKETS: f32 = 12.0;
 /// Step of the "−" and "+" buttons of the rotation, in degrees.
 const ROTATION_STEP: f32 = 0.05;
 /// Step of the "−" and "+" buttons of the margin, as a share of the size.
@@ -84,6 +99,10 @@ pub struct State {
     margin: String,
     /// Copied settings exist, so "Paste" can work.
     can_paste: bool,
+    /// Thumbnails of the roll for the film-strip navigator, by frame index.
+    thumbnails: HashMap<usize, image::Handle>,
+    /// The settings menu of the top bar is open.
+    menu_open: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -114,12 +133,21 @@ pub enum Message {
     MarginStep(f32),
     /// Accepts the detected crop of a frame with a "Check" badge.
     AcceptDetection,
+    /// Click on a frame of the film-strip navigator.
+    GoTo(usize),
+    /// Opens or closes the settings menu of the top bar.
+    MenuToggled(bool),
 }
 
 impl State {
     /// Makes the screen for the frame at `frame` of the analyzed `roll` and
-    /// starts the render of its preview.
-    pub fn open(roll: Roll, frame: usize) -> (Self, Task<Message>) {
+    /// starts the render of its preview. The film-strip navigator shows the
+    /// `thumbnails` of the roll.
+    pub fn open(
+        roll: Roll,
+        frame: usize,
+        thumbnails: HashMap<usize, image::Handle>,
+    ) -> (Self, Task<Message>) {
         let mut overlay = CropOverlay::default();
         overlay.set_aspect(format_aspect_ratio(roll.format), true);
         let wanted = Request {
@@ -141,16 +169,26 @@ impl State {
             rotation: String::new(),
             margin: String::new(),
             can_paste: false,
+            thumbnails,
+            menu_open: false,
         };
         let task = state.ask(wanted);
         (state, task)
     }
 
     pub fn update(&mut self, message: Message) -> Action<Message> {
+        if is_menu_command(&message) {
+            self.menu_open = false;
+        }
         let task = match message {
             Message::BackToGrid => return Action::Navigate(Destination::RollGrid),
             Message::Previous => self.go_to_frame(self.wanted.frame.checked_sub(1)),
             Message::Next => self.go_to_frame(Some(self.wanted.frame + 1)),
+            Message::GoTo(frame) => self.go_to_frame(Some(frame)),
+            Message::MenuToggled(open) => {
+                self.menu_open = open;
+                Task::none()
+            }
             Message::BeforeToggled(before) => {
                 let stage = if before { Stage::Before } else { Stage::After };
                 self.ask(Request {
@@ -221,10 +259,30 @@ impl State {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        row![self.image_area(), self.panel()]
-            .spacing(8)
-            .padding(8)
-            .into()
+        let body = row![
+            column![self.image_area(), self.navigator()],
+            container(space())
+                .width(1)
+                .height(Length::Fill)
+                .style(theme::divider),
+            self.panel(),
+        ];
+        let screen = column![self.top_bar(), body];
+        if !self.menu_open {
+            return screen.into();
+        }
+        // A click outside the menu closes it.
+        let outside = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
+            .on_press(Message::MenuToggled(false));
+        let menu = container(self.settings_menu())
+            .padding([TOP_BAR_HEIGHT, 12.0])
+            .align_right(Length::Fill);
+        stack![screen, outside, menu].into()
+    }
+
+    /// Shows a new thumbnail of the frame at `index` in the navigator.
+    pub fn set_thumbnail(&mut self, index: usize, thumbnail: image::Handle) {
+        self.thumbnails.insert(index, thumbnail);
     }
 
     /// Index of the frame that the view shows or loads.
@@ -282,7 +340,58 @@ impl State {
             .width(Length::Fill)
             .height(Length::Fill)
             .clip(true)
+            .style(theme::neutral_surround)
             .into()
+    }
+
+    /// The film strip with the thumbnails of the roll: a click opens a frame.
+    // shortcut: the strip does not scroll to the frame on screen; add a
+    // scroll operation when long rolls make this a problem.
+    fn navigator(&self) -> Element<'_, Message> {
+        let frames = self.roll.frames.iter().enumerate().map(|(index, frame)| {
+            let picture: Element<'_, Message> = match self.thumbnails.get(&index) {
+                Some(handle) => image(handle.clone())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .content_fit(ContentFit::Cover)
+                    .into(),
+                None => center(text(frame.number.to_string()).font(MONO).size(11)).into(),
+            };
+            let style = if index == self.wanted.frame {
+                theme::selected_frame
+            } else {
+                container::transparent
+            };
+            button(
+                container(picture)
+                    .padding(2)
+                    .width(NAVIGATOR_FRAME.width)
+                    .height(NAVIGATOR_FRAME.height)
+                    .style(style),
+            )
+            .padding(0)
+            .style(button::text)
+            .on_press(Message::GoTo(index))
+            .into()
+        });
+        let count = self.roll.frames.len() as f32;
+        let width = count * (NAVIGATOR_FRAME.width + NAVIGATOR_SPACING) + NAVIGATOR_SPACING;
+        let strip = container(column![
+            sprocket_band(NAVIGATOR_SPROCKETS),
+            container(row(frames).spacing(NAVIGATOR_SPACING)).padding([0.0, NAVIGATOR_SPACING]),
+            sprocket_band(NAVIGATOR_SPROCKETS),
+        ])
+        .width(width)
+        .style(theme::film_strip);
+        container(
+            scrollable(strip).direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(6).scroller_width(6),
+            )),
+        )
+        .padding([8, 12])
+        .width(Length::Fill)
+        .style(theme::chrome)
+        .into()
     }
 
     /// What the running render loads, for the user; `None` if nothing loads.
@@ -305,43 +414,116 @@ impl State {
         })
     }
 
-    fn panel(&self) -> Element<'_, Message> {
+    /// Back to the roll at the left, the frame counter in the center, and
+    /// the show mode and the settings menu at the right.
+    fn top_bar(&self) -> Element<'_, Message> {
         let count = self.roll.frames.len();
         let index = self.wanted.frame;
-        let title = match self.roll.frames.get(index) {
-            Some(frame) => format!("Frame {} ({} of {count})", frame.number, index + 1),
-            None => "No frame".to_owned(),
-        };
+        let number = self
+            .current_frame()
+            .map_or_else(|| "--".to_owned(), |frame| format!("{:02}", frame.number));
+        let before = self.wanted.stage == Stage::Before;
+        let counter = row![
+            button(icon(Icon::ChevronLeft))
+                .on_press_maybe((index > 0).then_some(Message::Previous)),
+            readout(number, 26.0),
+            button(icon(Icon::ChevronRight))
+                .on_press_maybe((index + 1 < count).then_some(Message::Next)),
+            text(format!("{} of {count}", index + 1))
+                .size(12)
+                .color(MUTED),
+        ]
+        .spacing(10)
+        .align_y(iced::Center);
+        let stage = row![
+            segment("Negative", before, Message::BeforeToggled(true)),
+            segment("Print", !before, Message::BeforeToggled(false)),
+        ]
+        .spacing(4)
+        .width(STAGE_WIDTH);
+        let menu = button(icon(Icon::Menu))
+            .style(if self.menu_open {
+                button::primary
+            } else {
+                button::secondary
+            })
+            .on_press(Message::MenuToggled(!self.menu_open));
+        let bar = row![
+            container(icon_button(
+                Icon::ArrowLeft,
+                "Roll",
+                Some(Message::BackToGrid)
+            ))
+            .align_left(Length::Fill),
+            counter,
+            container(row![stage, menu].spacing(8).align_y(iced::Center)).align_right(Length::Fill),
+        ]
+        .align_y(iced::Center);
+        container(bar)
+            .padding([0, 16])
+            .height(TOP_BAR_HEIGHT)
+            .center_y(TOP_BAR_HEIGHT)
+            .width(Length::Fill)
+            .style(theme::chrome)
+            .into()
+    }
+
+    /// The settings actions of the frame: copy, paste, reset, and apply to
+    /// the roll.
+    fn settings_menu(&self) -> Element<'_, Message> {
+        let has_overrides = self
+            .current_frame()
+            .is_some_and(|frame| !frame.overrides.is_empty());
+        let changed = |message| has_overrides.then_some(message);
+        container(
+            column![
+                menu_item(Icon::Copy, "Copy settings", Some(Message::CopySettings)),
+                menu_item(
+                    Icon::ClipboardPaste,
+                    "Paste settings",
+                    self.can_paste.then_some(Message::PasteSettings),
+                ),
+                menu_item(
+                    Icon::RotateCcw,
+                    "Reset to automatic",
+                    changed(Message::ResetToAutomatic),
+                ),
+                menu_item(Icon::Film, "Apply to roll", changed(Message::ApplyToRoll)),
+            ]
+            .spacing(2),
+        )
+        .padding(6)
+        .width(MENU_WIDTH)
+        .style(theme::menu)
+        .into()
+    }
+
+    /// The editing tools of the frame.
+    fn panel(&self) -> Element<'_, Message> {
         let before = self.wanted.stage == Stage::Before;
         let zoom = match self.viewport.chosen_scale() {
-            Some(scale) => format!("Zoom {:.0}%", scale * 100.0),
-            None => "Zoom: fit".to_owned(),
+            Some(scale) => format!("{:.0}%", scale * 100.0),
+            None => "Fit".to_owned(),
         };
         let panel = column![
-            button("Back to roll grid").on_press(Message::BackToGrid),
-            text(title),
+            section_label("View"),
             row![
-                button("Previous").on_press_maybe((index > 0).then_some(Message::Previous)),
-                button("Next").on_press_maybe((index + 1 < count).then_some(Message::Next)),
+                icon_button(Icon::Scan, "Fit", Some(Message::Fit)),
+                icon_button(Icon::ZoomIn, "100%", Some(Message::ActualPixels)),
+                space().width(Length::Fill),
+                text(zoom).font(MONO).size(13),
             ]
-            .spacing(8),
-            toggler(before)
-                .label("Before (negative)")
-                .on_toggle(Message::BeforeToggled),
+            .spacing(8)
+            .align_y(iced::Center),
             toggler(self.grid)
                 .label("Grid")
                 .on_toggle_maybe(before.then_some(Message::GridToggled)),
-            row![
-                button("Fit").on_press(Message::Fit),
-                button("100%").on_press(Message::ActualPixels),
-            ]
-            .spacing(8),
-            text(zoom),
-            self.edit_buttons(),
+            section_label("Crop"),
             self.crop_controls(),
             self.detection_check(),
         ]
-        .spacing(12)
+        .spacing(14)
+        .padding(16)
         .width(PANEL_WIDTH);
         scrollable(panel).into()
     }
@@ -394,26 +576,6 @@ impl State {
                 .style(container::warning),
             text(reason).size(12),
             button("Accept").on_press(Message::AcceptDetection),
-        ]
-        .spacing(8)
-        .into()
-    }
-
-    fn edit_buttons(&self) -> Element<'_, Message> {
-        let has_overrides = self
-            .roll
-            .frames
-            .get(self.wanted.frame)
-            .is_some_and(|frame| !frame.overrides.is_empty());
-        let changed = |message| has_overrides.then_some(message);
-        column![
-            row![
-                button("Copy settings").on_press(Message::CopySettings),
-                button("Paste").on_press_maybe(self.can_paste.then_some(Message::PasteSettings)),
-            ]
-            .spacing(8),
-            button("Reset to automatic").on_press_maybe(changed(Message::ResetToAutomatic)),
-            button("Apply to roll").on_press_maybe(changed(Message::ApplyToRoll)),
         ]
         .spacing(8)
         .into()
@@ -634,6 +796,7 @@ impl State {
             return Action::None;
         };
         match named {
+            Named::Escape if self.menu_open => self.update(Message::MenuToggled(false)),
             Named::ArrowLeft => self.update(Message::Previous),
             Named::ArrowRight => self.update(Message::Next),
             Named::Escape => self.update(Message::BackToGrid),
@@ -700,19 +863,58 @@ fn number_field<'a>(
     let enabled = on_input.is_some();
     let on = |message: Message| enabled.then_some(message);
     column![
-        text(label),
+        text(label).size(13),
         row![
-            button("−").on_press_maybe(on(minus)),
+            button(icon(Icon::Minus)).on_press_maybe(on(minus)),
             text_input("", value)
                 .on_input_maybe(on_input)
                 .on_submit_maybe(on(on_submit))
                 .width(Length::Fill),
-            button("+").on_press_maybe(on(plus)),
+            button(icon(Icon::Plus)).on_press_maybe(on(plus)),
         ]
         .spacing(4),
     ]
     .spacing(4)
     .into()
+}
+
+/// The menu commands: the menu closes when the user picks one.
+fn is_menu_command(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::CopySettings
+            | Message::PasteSettings
+            | Message::ResetToAutomatic
+            | Message::ApplyToRoll
+    )
+}
+
+/// One entry of a drop-down menu, off if `message` is `None`.
+fn menu_item(glyph: Icon, label: &str, message: Option<Message>) -> Element<'_, Message> {
+    button(
+        row![icon(glyph), text(label)]
+            .spacing(10)
+            .align_y(iced::Center),
+    )
+    .width(Length::Fill)
+    .padding([8, 10])
+    .style(button::text)
+    .on_press_maybe(message)
+    .into()
+}
+
+/// One button of a segmented control: amber when `selected`.
+fn segment(label: &str, selected: bool, message: Message) -> Element<'_, Message> {
+    let style = if selected {
+        theme::segment_on
+    } else {
+        theme::segment_off
+    };
+    button(text(label).center())
+        .width(Length::Fill)
+        .style(style)
+        .on_press(message)
+        .into()
 }
 
 /// A dimmed layer with `label` in the middle, over the image that loads.
@@ -769,7 +971,7 @@ mod tests {
 
     #[test]
     fn previous_and_next_stay_in_the_roll() {
-        let (mut state, _) = State::open(roll(2), 0);
+        let (mut state, _) = State::open(roll(2), 0, HashMap::new());
         let _ = state.update(Message::Previous);
         assert_eq!(state.frame(), 0);
         let _ = state.update(Message::Next);
@@ -780,7 +982,7 @@ mod tests {
 
     #[test]
     fn only_one_render_runs_and_stale_results_are_dropped() {
-        let (mut state, _) = State::open(roll(3), 0);
+        let (mut state, _) = State::open(roll(3), 0, HashMap::new());
         let first = request(0, Stage::After, false);
         assert_eq!(state.running, Some(first));
         let _ = state.update(Message::Next);
@@ -801,7 +1003,7 @@ mod tests {
 
     #[test]
     fn render_error_of_the_wanted_image_is_shown() {
-        let (mut state, _) = State::open(roll(1), 0);
+        let (mut state, _) = State::open(roll(1), 0, HashMap::new());
         let action = state.update(Message::Rendered(
             request(0, Stage::After, false),
             Err("cannot decode".to_owned()),
@@ -812,7 +1014,7 @@ mod tests {
 
     #[test]
     fn zoom_to_actual_pixels_asks_for_full_resolution() {
-        let (mut state, _) = State::open(roll(1), 0);
+        let (mut state, _) = State::open(roll(1), 0, HashMap::new());
         let _ = state.update(rendered(request(0, Stage::After, false)));
         assert_eq!(state.running, None);
 
@@ -826,7 +1028,7 @@ mod tests {
 
     #[test]
     fn a_new_frame_or_stage_starts_at_fit() {
-        let (mut state, _) = State::open(roll(2), 0);
+        let (mut state, _) = State::open(roll(2), 0, HashMap::new());
         let _ = state.update(rendered(request(0, Stage::After, false)));
         let _ = state.update(Message::ActualPixels);
         let _ = state.update(Message::BeforeToggled(true));
@@ -844,7 +1046,7 @@ mod tests {
 
     #[test]
     fn arrow_keys_change_the_frame() {
-        let (mut state, _) = State::open(roll(2), 0);
+        let (mut state, _) = State::open(roll(2), 0, HashMap::new());
         let key = |named| {
             Message::Keyboard(keyboard::Event::KeyPressed {
                 key: Key::Named(named),
@@ -862,9 +1064,27 @@ mod tests {
         assert_eq!(state.frame(), 1);
         let _ = state.update(key(Named::ArrowLeft));
         assert_eq!(state.frame(), 0);
+        // Escape closes an open menu first, then goes back to the grid.
+        let _ = state.update(Message::MenuToggled(true));
+        assert!(!matches!(
+            state.update(key(Named::Escape)),
+            Action::Navigate(_)
+        ));
+        assert!(!state.menu_open);
         assert!(matches!(
             state.update(key(Named::Escape)),
             Action::Navigate(Destination::RollGrid)
         ));
+    }
+
+    #[test]
+    fn menu_command_closes_the_menu() {
+        let (mut state, _) = State::open(roll(1), 0, HashMap::new());
+        let _ = state.update(Message::MenuToggled(true));
+        assert!(matches!(
+            state.update(Message::CopySettings),
+            Action::CopySettings(0)
+        ));
+        assert!(!state.menu_open);
     }
 }

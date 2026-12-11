@@ -18,9 +18,12 @@ use iced::widget::canvas::{
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
 
 use super::image_view::Viewport;
+use crate::theme::EASEL_BLADE;
 
 /// Distance in pixels in which a press catches a handle.
 const HANDLE_RADIUS: f32 = 8.0;
+/// Width of the easel blades on the outside of the crop edges, in pixels.
+const BLADE_WIDTH: f32 = 14.0;
 /// Distance in pixels from the center toward the top edge to the rotation
 /// handle. Near the center, the handle stays on the image at all angles.
 const ROTATION_HANDLE_DISTANCE: f32 = 28.0;
@@ -182,6 +185,17 @@ impl CropOverlay {
                 rule: fill::Rule::EvenOdd,
             },
         );
+
+        for blade in easel_blades(corners, BLADE_WIDTH) {
+            let blade = Path::new(|builder| {
+                builder.move_to(blade[0]);
+                for &corner in &blade[1..] {
+                    builder.line_to(corner);
+                }
+                builder.close();
+            });
+            frame.fill(&blade, EASEL_BLADE.scale_alpha(0.92));
+        }
 
         let accent = theme.palette().primary;
         frame.stroke(
@@ -493,6 +507,32 @@ fn grid_lines(corners: [Point; 4]) -> Path {
             builder.move_to(along(top_left, bottom_left, t));
             builder.line_to(along(top_right, bottom_right, t));
         }
+    })
+}
+
+/// Returns the easel blades around a crop with `corners`: for each edge, a
+/// band of `width` pixels on its outside, longer by `width` at both ends so
+/// the blades meet at the corners. Each blade turns with its edge.
+fn easel_blades(corners: [Point; 4], width: f32) -> [[Point; 4]; 4] {
+    let center = Point::new(
+        corners.iter().map(|corner| corner.x).sum::<f32>() / 4.0,
+        corners.iter().map(|corner| corner.y).sum::<f32>() / 4.0,
+    );
+    std::array::from_fn(|index| {
+        let start = corners[index];
+        let end = corners[(index + 1) % 4];
+        let edge = end - start;
+        let length = edge.x.hypot(edge.y).max(f32::EPSILON);
+        let along = Vector::new(edge.x / length, edge.y / length);
+        let mut outward = Vector::new(-along.y, along.x);
+        let middle = Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0);
+        let from_center = middle - center;
+        if outward.x * from_center.x + outward.y * from_center.y < 0.0 {
+            outward = Vector::new(-outward.x, -outward.y);
+        }
+        let start = start - along * width;
+        let end = end + along * width;
+        [start, end, end + outward * width, start + outward * width]
     })
 }
 
@@ -918,6 +958,36 @@ mod tests {
         for index in [2, 3] {
             assert_near(after[index].x, before[index].x);
             assert_near(after[index].y, before[index].y);
+        }
+    }
+
+    #[test]
+    fn easel_blades_lie_outside_a_rotated_crop() {
+        let crop = Crop {
+            rect: Rectangle::new(Point::new(0.2, 0.2), Size::new(0.6, 0.6)),
+            angle_degrees: 7.0,
+        };
+        let corners = corners(crop, SIZE);
+        let middle = center(crop, SIZE);
+        let inner = |point: Point| point.distance(middle);
+        for (index, blade) in easel_blades(corners, 10.0).iter().enumerate() {
+            let edge_middle = Point::new(
+                (corners[index].x + corners[(index + 1) % 4].x) / 2.0,
+                (corners[index].y + corners[(index + 1) % 4].y) / 2.0,
+            );
+            let outer_middle = Point::new(
+                (blade[2].x + blade[3].x) / 2.0,
+                (blade[2].y + blade[3].y) / 2.0,
+            );
+            assert!(
+                (outer_middle.distance(edge_middle) - 10.0).abs() < 1e-3,
+                "blade {index} is not {} px wide",
+                10.0
+            );
+            assert!(
+                inner(outer_middle) > inner(edge_middle),
+                "blade {index} is inside the crop"
+            );
         }
     }
 }

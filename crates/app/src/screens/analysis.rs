@@ -7,7 +7,7 @@ use std::thread;
 
 use iced::futures::Stream;
 use iced::futures::channel::mpsc;
-use iced::widget::{button, center, column, image, progress_bar, text};
+use iced::widget::{button, center, column, image, progress_bar, row, text};
 use iced::{Center, Element, Task, task};
 use inverso_core::LinearImage;
 use inverso_engine::{Analysis, Engine, Progress, RenderSize, Step};
@@ -15,6 +15,7 @@ use inverso_project::Roll;
 
 use super::{Action, Destination, error_text};
 use crate::preview::encoded_to_rgba;
+use crate::theme::{Icon, SANS_SEMIBOLD, icon, readout};
 
 /// Long side of the roll grid thumbnails in pixels.
 const THUMBNAIL_LONG_SIDE: usize = 320;
@@ -143,12 +144,18 @@ impl State {
         } else {
             "Analysis"
         };
+        let counter = self.progress.map_or_else(
+            || "--".to_owned(),
+            |progress| format!("{:02} / {:02}", progress.done, progress.total),
+        );
         center(
             column![
-                text(title).size(24),
+                text(title).size(24).font(SANS_SEMIBOLD),
+                readout(counter, 44.0),
                 progress_bar(0.0..=1.0, fraction),
                 text(status),
-                button(back).on_press(Message::Cancel),
+                button(row![icon(Icon::X), text(back)].spacing(6).align_y(Center))
+                    .on_press(Message::Cancel),
             ]
             .spacing(12)
             .max_width(480)

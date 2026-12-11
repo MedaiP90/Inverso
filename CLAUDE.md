@@ -28,3 +28,5 @@ And load this ones when necessary:
 - `/rust-best-practices`: when writing Rust code
 
 This project uses `iced` as ui framework, the docs are linked in the file `./docs/inverso-development-plan.md`: follow the docs and the best practices listed here (unless the user tells you differently).
+
+For all UI work, follow the current app design: dark only, analog photography look. Use the colors, fonts, icons, and helpers in `crates/app/src/theme.rs`, and the rules in `docs/prompts/00-conventions.md` ("UI design") and decisions D-121 to D-125 in `docs/README.md`.
