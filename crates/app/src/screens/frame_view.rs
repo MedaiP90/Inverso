@@ -9,8 +9,8 @@ use std::thread;
 use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    button, center, column, container, image, mouse_area, row, scrollable, space, stack, text,
-    text_input, toggler,
+    button, center, column, container, image, row, scrollable, space, stack, text, text_input,
+    toggler,
 };
 use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Size, Task, Theme, border};
 use inverso_engine::{Engine, RenderSize, effective_params, format_aspect_ratio};
@@ -20,7 +20,7 @@ use super::roll_grid::check_reason;
 use super::{Action, Destination, error_text};
 use crate::edit::Command;
 use crate::preview::{encoded_to_rgba, to_rgba_preview};
-use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, readout, section_label};
+use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, menu_item, readout, section_label};
 use crate::widgets::{
     Crop, CropEvent, CropOverlay, ImageView, Viewport, rotate_inside, sprocket_band,
 };
@@ -30,12 +30,8 @@ use crate::widgets::{
 const PREVIEW_LONG_SIDE: usize = 1600;
 /// Width of the side panel in logical pixels.
 const PANEL_WIDTH: f32 = 300.0;
-/// Height of the top bar in logical pixels.
-const TOP_BAR_HEIGHT: f32 = 52.0;
 /// Width of the Negative / Print segmented control.
 const STAGE_WIDTH: f32 = 200.0;
-/// Width of the settings menu.
-const MENU_WIDTH: f32 = 220.0;
 /// Size of a frame in the film-strip navigator.
 const NAVIGATOR_FRAME: Size = Size::new(72.0, 48.0);
 const NAVIGATOR_SPACING: f32 = 6.0;
@@ -271,13 +267,7 @@ impl State {
         if !self.menu_open {
             return screen.into();
         }
-        // A click outside the menu closes it.
-        let outside = mouse_area(container(space()).width(Length::Fill).height(Length::Fill))
-            .on_press(Message::MenuToggled(false));
-        let menu = container(self.settings_menu())
-            .padding([TOP_BAR_HEIGHT, 12.0])
-            .align_right(Length::Fill);
-        stack![screen, outside, menu].into()
+        theme::with_menu(screen, self.settings_menu(), Message::MenuToggled(false))
     }
 
     /// Shows a new thumbnail of the frame at `index` in the navigator.
@@ -377,9 +367,9 @@ impl State {
         let count = self.roll.frames.len() as f32;
         let width = count * (NAVIGATOR_FRAME.width + NAVIGATOR_SPACING) + NAVIGATOR_SPACING;
         let strip = container(column![
-            sprocket_band(NAVIGATOR_SPROCKETS),
+            sprocket_band(NAVIGATOR_SPROCKETS, theme::SPROCKET_HOLE),
             container(row(frames).spacing(NAVIGATOR_SPACING)).padding([0.0, NAVIGATOR_SPACING]),
-            sprocket_band(NAVIGATOR_SPROCKETS),
+            sprocket_band(NAVIGATOR_SPROCKETS, theme::SPROCKET_HOLE),
         ])
         .width(width)
         .style(theme::film_strip);
@@ -441,13 +431,7 @@ impl State {
         ]
         .spacing(4)
         .width(STAGE_WIDTH);
-        let menu = button(icon(Icon::Menu))
-            .style(if self.menu_open {
-                button::primary
-            } else {
-                button::secondary
-            })
-            .on_press(Message::MenuToggled(!self.menu_open));
+        let menu = theme::menu_button(self.menu_open, Message::MenuToggled(!self.menu_open));
         let bar = row![
             container(icon_button(
                 Icon::ArrowLeft,
@@ -459,13 +443,7 @@ impl State {
             container(row![stage, menu].spacing(8).align_y(iced::Center)).align_right(Length::Fill),
         ]
         .align_y(iced::Center);
-        container(bar)
-            .padding([0, 16])
-            .height(TOP_BAR_HEIGHT)
-            .center_y(TOP_BAR_HEIGHT)
-            .width(Length::Fill)
-            .style(theme::chrome)
-            .into()
+        theme::top_bar(bar)
     }
 
     /// The settings actions of the frame: copy, paste, reset, and apply to
@@ -475,27 +453,20 @@ impl State {
             .current_frame()
             .is_some_and(|frame| !frame.overrides.is_empty());
         let changed = |message| has_overrides.then_some(message);
-        container(
-            column![
-                menu_item(Icon::Copy, "Copy settings", Some(Message::CopySettings)),
-                menu_item(
-                    Icon::ClipboardPaste,
-                    "Paste settings",
-                    self.can_paste.then_some(Message::PasteSettings),
-                ),
-                menu_item(
-                    Icon::RotateCcw,
-                    "Reset to automatic",
-                    changed(Message::ResetToAutomatic),
-                ),
-                menu_item(Icon::Film, "Apply to roll", changed(Message::ApplyToRoll)),
-            ]
-            .spacing(2),
-        )
-        .padding(6)
-        .width(MENU_WIDTH)
-        .style(theme::menu)
-        .into()
+        theme::menu([
+            menu_item(Icon::Copy, "Copy settings", Some(Message::CopySettings)),
+            menu_item(
+                Icon::ClipboardPaste,
+                "Paste settings",
+                self.can_paste.then_some(Message::PasteSettings),
+            ),
+            menu_item(
+                Icon::RotateCcw,
+                "Reset to automatic",
+                changed(Message::ResetToAutomatic),
+            ),
+            menu_item(Icon::Film, "Apply to roll", changed(Message::ApplyToRoll)),
+        ])
     }
 
     /// The editing tools of the frame.
@@ -887,20 +858,6 @@ fn is_menu_command(message: &Message) -> bool {
             | Message::ResetToAutomatic
             | Message::ApplyToRoll
     )
-}
-
-/// One entry of a drop-down menu, off if `message` is `None`.
-fn menu_item(glyph: Icon, label: &str, message: Option<Message>) -> Element<'_, Message> {
-    button(
-        row![icon(glyph), text(label)]
-            .spacing(10)
-            .align_y(iced::Center),
-    )
-    .width(Length::Fill)
-    .padding([8, 10])
-    .style(button::text)
-    .on_press_maybe(message)
-    .into()
 }
 
 /// One button of a segmented control: amber when `selected`.

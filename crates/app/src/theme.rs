@@ -8,8 +8,10 @@
 
 use iced::font::Weight;
 use iced::theme::Palette;
-use iced::widget::{Text, button, container, text};
-use iced::{Background, Border, Color, Element, Font, Shadow, Theme, Vector, color};
+use iced::widget::{
+    Text, button, center, column, container, mouse_area, opaque, row, space, stack, text,
+};
+use iced::{Background, Border, Color, Element, Fill, Font, Shadow, Theme, Vector, color};
 pub use lucide_icons::{Icon, LUCIDE_FONT_BYTES as ICON_FONT_BYTES};
 
 /// The bundled Lucide icon font. The app must load [`ICON_FONT_BYTES`].
@@ -57,6 +59,13 @@ pub const EDGE_PRINT: Color = color!(0xf0a15a);
 pub const NEUTRAL_SURROUND: Color = color!(0x2b2b2b);
 /// The metal of the easel blades.
 pub const EASEL_BLADE: Color = color!(0xc9c5be);
+/// The dark layer between a dialog and the screen behind it.
+pub const SCRIM: Color = Color::from_rgba(0.04, 0.03, 0.03, 0.72);
+
+/// Height of the top bar of a screen.
+pub const TOP_BAR_HEIGHT: f32 = 52.0;
+/// Width of a drop-down menu.
+const MENU_WIDTH: f32 = 220.0;
 
 /// The dark amber theme of the app.
 pub fn amber() -> Theme {
@@ -94,6 +103,95 @@ pub fn icon_button<'a, M: Clone + 'a>(
     .into()
 }
 
+/// The top bar of a screen: a fixed height, with `content` centered on the
+/// vertical axis.
+pub fn top_bar<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(content)
+        .padding([0, 16])
+        .height(TOP_BAR_HEIGHT)
+        .center_y(TOP_BAR_HEIGHT)
+        .width(Fill)
+        .style(chrome)
+        .into()
+}
+
+/// The button that opens and closes a drop-down menu: amber while `open`.
+pub fn menu_button<'a, M: Clone + 'a>(open: bool, toggle: M) -> Element<'a, M> {
+    button(icon(Icon::Menu))
+        .style(if open {
+            button::primary
+        } else {
+            button::secondary
+        })
+        .on_press(toggle)
+        .into()
+}
+
+/// A drop-down menu of `items`.
+pub fn menu<'a, M: 'a>(items: impl IntoIterator<Item = Element<'a, M>>) -> Element<'a, M> {
+    container(column(items).spacing(2))
+        .padding(6)
+        .width(MENU_WIDTH)
+        .style(menu_style)
+        .into()
+}
+
+/// One entry of a drop-down menu, off if `message` is `None`.
+pub fn menu_item<'a, M: Clone + 'a>(
+    glyph: Icon,
+    label: &'a str,
+    message: Option<M>,
+) -> Element<'a, M> {
+    button(
+        row![icon(glyph), text(label)]
+            .spacing(10)
+            .align_y(iced::Center),
+    )
+    .width(Fill)
+    .padding([8, 10])
+    .style(button::text)
+    .on_press_maybe(message)
+    .into()
+}
+
+/// A line between groups of menu entries.
+pub fn menu_separator<'a, M: 'a>() -> Element<'a, M> {
+    container(container(space()).width(Fill).height(1).style(divider))
+        .padding([4, 0])
+        .into()
+}
+
+/// Shows `menu` under the top bar of `screen`, at the right edge. A click
+/// outside the menu sends `close`.
+pub fn with_menu<'a, M: Clone + 'a>(
+    screen: impl Into<Element<'a, M>>,
+    menu: Element<'a, M>,
+    close: M,
+) -> Element<'a, M> {
+    let outside = mouse_area(container(space()).width(Fill).height(Fill)).on_press(close);
+    let menu = container(menu)
+        .padding([TOP_BAR_HEIGHT, 12.0])
+        .align_right(Fill);
+    stack![screen.into(), outside, menu].into()
+}
+
+/// Shows `dialog` in the center, over a dark layer on `screen`. The screen
+/// gets no input; a click outside the dialog sends `close`.
+pub fn modal<'a, M: Clone + 'a>(
+    screen: Element<'a, M>,
+    dialog: Element<'a, M>,
+    close: M,
+) -> Element<'a, M> {
+    let scrim = mouse_area(
+        container(space())
+            .width(Fill)
+            .height(Fill)
+            .style(|_theme| solid(SCRIM)),
+    )
+    .on_press(close);
+    stack![screen, opaque(scrim), center(opaque(dialog))].into()
+}
+
 /// A small upper-case section label of a side panel.
 pub fn section_label(label: &str) -> Text<'_> {
     text(label.to_uppercase())
@@ -112,9 +210,16 @@ pub fn chrome(_theme: &Theme) -> container::Style {
     solid(CHROME)
 }
 
-/// The light table behind the film strips.
-pub fn light_table(_theme: &Theme) -> container::Style {
-    solid(LIGHT_TABLE).color(LIGHT_TABLE_TEXT)
+/// The light table behind the film strips, lit from `light` 0.0 (off,
+/// black) to 1.0 (full light).
+pub fn light_table(light: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| solid(lit(LIGHT_TABLE, light)).color(LIGHT_TABLE_TEXT)
+}
+
+/// `color` under a light of `light` 0.0 (black) to 1.0 (the color itself).
+pub fn lit(color: Color, light: f32) -> Color {
+    let light = light.clamp(0.0, 1.0);
+    Color::from_rgba(color.r * light, color.g * light, color.b * light, color.a)
 }
 
 /// The film base of a strip.
@@ -132,8 +237,8 @@ pub fn divider(_theme: &Theme) -> container::Style {
     solid(DIVIDER)
 }
 
-/// A drop-down menu over the content.
-pub fn menu(_theme: &Theme) -> container::Style {
+/// A drop-down menu or a dialog over the content.
+pub fn menu_style(_theme: &Theme) -> container::Style {
     solid(CHROME)
         .border(Border::default().color(DIVIDER).width(1).rounded(8))
         .shadow(Shadow {

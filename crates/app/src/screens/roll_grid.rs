@@ -4,21 +4,23 @@
 
 use std::collections::BTreeSet;
 
+use iced::animation::{Animation, Easing};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::time::{Duration, Instant};
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{
-    button, center, checkbox, column, container, image, mouse_area, operation, row, scrollable,
-    space, stack, text, tooltip,
+    button, center, column, container, image, mouse_area, operation, row, scrollable, space, stack,
+    text, tooltip,
 };
-use iced::{ContentFit, Element, Fill};
+use iced::{ContentFit, Element, Fill, Subscription, window};
 use inverso_engine::{DetectionFlag, FrameGeometry};
 use inverso_project::Frame;
 
-use super::Action;
+use super::{Action, Destination};
 use crate::edit::Command;
 use crate::theme::{
     self, AMBER, EDGE_PRINT, Icon, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE, icon, icon_button,
-    readout, section_label,
+    menu_item, readout, section_label,
 };
 use crate::widgets::sprocket_band;
 
@@ -107,6 +109,13 @@ pub struct State {
     tile_width: f32,
     /// The frames to check come before the other frames.
     check_first: bool,
+    /// The drop-down menu of the top bar is open.
+    menu_open: bool,
+    /// The light table switches on when the grid opens: the panel and the
+    /// frames fade in from black.
+    light: Animation<bool>,
+    /// Time of the last animation frame.
+    now: Instant,
     /// Top offset and height of the visible part of the grid. `None` while
     /// the whole grid fits in the window.
     viewport: Option<(f32, f32)>,
@@ -126,9 +135,14 @@ pub enum Message {
     Resized(f32),
     /// The grid scrolled or changed size: top offset and visible height.
     Scrolled(f32, f32),
+    /// Open or close the drop-down menu of the top bar.
+    MenuToggled(bool),
+    /// A new animation frame of the window.
+    Tick(Instant),
     CopySettings,
     PasteSettings,
     ResetToAutomatic,
+    OpenAppSettings,
 }
 
 impl State {
@@ -136,6 +150,7 @@ impl State {
     /// With `check_first`, the frames to check come first.
     pub fn new(mut tiles: Vec<Tile>, window_width: f32, check_first: bool) -> Self {
         sort_tiles(&mut tiles, check_first);
+        let now = Instant::now();
         Self {
             tiles,
             only_to_check: false,
@@ -146,6 +161,9 @@ impl State {
             modifiers: Modifiers::empty(),
             tile_width: tile_width(window_width),
             check_first,
+            menu_open: false,
+            light: switch_on(now),
+            now,
             viewport: None,
         }
     }
@@ -176,6 +194,30 @@ impl State {
         sort_tiles(&mut self.tiles, self.check_first);
     }
 
+    /// Animation frames while the light table switches on.
+    pub fn subscription(&self) -> Subscription<Message> {
+        if self.is_switching_on() {
+            window::frames().map(Message::Tick)
+        } else {
+            Subscription::none()
+        }
+    }
+
+    fn is_switching_on(&self) -> bool {
+        self.light.is_animating(self.now)
+    }
+
+    /// The light of the table now: 0.0 (off) to 1.0 (on).
+    fn light(&self) -> f32 {
+        self.light.interpolate(0.0, 1.0, self.now)
+    }
+
+    /// Puts the frames to check first, or back in the roll order.
+    pub fn set_check_first(&mut self, check_first: bool) {
+        self.check_first = check_first;
+        sort_tiles(&mut self.tiles, check_first);
+    }
+
     /// Shows a new thumbnail of the frame at `index`.
     pub fn set_thumbnail(&mut self, index: usize, thumbnail: image::Handle) {
         if let Some(tile) = self.tiles.iter_mut().find(|tile| tile.index == index) {
@@ -184,6 +226,9 @@ impl State {
     }
 
     pub fn update(&mut self, message: Message) -> Action<Message> {
+        if is_menu_command(&message) {
+            self.menu_open = false;
+        }
         match message {
             Message::CloseRoll => return Action::CloseRoll,
             Message::Save => return Action::SaveProject,
@@ -193,6 +238,9 @@ impl State {
             Message::Resized(width) => self.tile_width = tile_width(width),
             Message::Scrolled(top, height) => self.viewport = Some((top, height)),
             Message::Keyboard(event) => return self.key(event),
+            Message::MenuToggled(open) => self.menu_open = open,
+            Message::Tick(now) => self.now = now,
+            Message::OpenAppSettings => return Action::Navigate(Destination::Settings),
             Message::CopySettings => {
                 if let Some(&frame) = self.selection.first() {
                     return Action::CopySettings(frame);
@@ -218,41 +266,63 @@ impl State {
             self.panel(),
         ]
         .height(Fill);
-        column![self.header(), body, self.status_bar()].into()
+        let screen = column![self.header(), body, self.status_bar()];
+        if !self.menu_open {
+            return screen.into();
+        }
+        theme::with_menu(screen, self.menu(), Message::MenuToggled(false))
     }
 
     fn header(&self) -> Element<'_, Message> {
-        let any_selected = !self.selection.is_empty();
         let bar = row![
             icon_button(Icon::ArrowLeft, "Close roll", Some(Message::CloseRoll)),
-            icon_button(Icon::Save, "Save", Some(Message::Save)),
-            checkbox(self.only_to_check)
-                .label("Show only frames to check")
-                .on_toggle(Message::OnlyToCheckToggled),
             space().width(Fill),
-            icon_button(
+            icon_button(Icon::Save, "Save", Some(Message::Save)),
+            theme::menu_button(self.menu_open, Message::MenuToggled(!self.menu_open)),
+        ]
+        .spacing(10)
+        .align_y(iced::Center);
+        theme::top_bar(bar)
+    }
+
+    /// The filter of the grid, the settings actions of the selected frames,
+    /// and the app settings.
+    fn menu(&self) -> Element<'_, Message> {
+        let any_selected = !self.selection.is_empty();
+        let filter_icon = if self.only_to_check {
+            Icon::SquareCheck
+        } else {
+            Icon::Square
+        };
+        theme::menu([
+            menu_item(
+                filter_icon,
+                "Show only frames to check",
+                Some(Message::OnlyToCheckToggled(!self.only_to_check)),
+            ),
+            theme::menu_separator(),
+            menu_item(
                 Icon::Copy,
                 "Copy settings",
                 (self.selection.len() == 1).then_some(Message::CopySettings),
             ),
-            icon_button(
+            menu_item(
                 Icon::ClipboardPaste,
                 "Paste settings",
                 (any_selected && self.can_paste).then_some(Message::PasteSettings),
             ),
-            icon_button(
+            menu_item(
                 Icon::RotateCcw,
                 "Reset to automatic",
                 any_selected.then_some(Message::ResetToAutomatic),
             ),
-        ]
-        .spacing(10)
-        .align_y(iced::Center);
-        container(bar)
-            .padding([10, 16])
-            .width(Fill)
-            .style(theme::chrome)
-            .into()
+            theme::menu_separator(),
+            menu_item(
+                Icon::Settings,
+                "App settings",
+                Some(Message::OpenAppSettings),
+            ),
+        ])
     }
 
     /// The film strips on the light table: one strip for each grid row.
@@ -284,7 +354,7 @@ impl State {
             .padding(PADDING)
             .width(Fill)
             .height(Fill)
-            .style(theme::light_table)
+            .style(theme::light_table(self.light()))
             .into()
     }
 
@@ -296,7 +366,7 @@ impl State {
             text(format!("▸ {0}    {0}A", tile.number))
                 .font(MONO)
                 .size(11)
-                .color(EDGE_PRINT)
+                .color(theme::lit(EDGE_PRINT, self.light()))
                 .width(self.tile_width)
                 .center()
                 .into()
@@ -304,10 +374,11 @@ impl State {
         .spacing(SPACING)
         .height(EDGE_HEIGHT);
         let width = strip_width(self.tile_width);
+        let hole = theme::lit(SPROCKET_HOLE, self.light());
         container(column![
-            sprocket_band(SPROCKET_HEIGHT),
+            sprocket_band(SPROCKET_HEIGHT, hole),
             container(frames).padding([0.0, STRIP_PADDING]),
-            sprocket_band(SPROCKET_HEIGHT),
+            sprocket_band(SPROCKET_HEIGHT, hole),
             container(numbers).padding([0.0, STRIP_PADDING]),
         ])
         .width(width)
@@ -390,7 +461,12 @@ impl State {
             text("frames").size(12).color(MUTED),
             space().width(Fill),
             text(format!(
-                "{to_check} to check · {} selected",
+                "{}{to_check} to check · {} selected",
+                if self.only_to_check {
+                    "Showing only frames to check · "
+                } else {
+                    ""
+                },
                 self.selection.len()
             ))
             .size(12)
@@ -460,6 +536,9 @@ impl State {
             } => {
                 let columns = FRAMES_PER_STRIP as isize;
                 let step = match named {
+                    Named::Escape if self.menu_open => {
+                        return self.update(Message::MenuToggled(false));
+                    }
                     Named::Enter => {
                         return match self.focus {
                             Some(frame) => self.update(Message::Opened(frame)),
@@ -515,8 +594,11 @@ impl State {
                 .width(Fill)
                 .height(Fill)
                 .content_fit(ContentFit::Cover)
+                .opacity(self.light())
                 .into(),
-            None => center(text("No preview").color(SPROCKET_HOLE)).into(),
+            None => {
+                center(text("No preview").color(theme::lit(SPROCKET_HOLE, self.light()))).into()
+            }
         };
         let mut marks = row![].spacing(4);
         if tile.edited {
@@ -612,6 +694,29 @@ fn badge<'a>(
         tooltip::Position::Bottom,
     )
     .into()
+}
+
+/// Time for the light table to switch on.
+const SWITCH_ON: Duration = Duration::from_millis(1200);
+
+/// The light table animation from off to on, started at `now`.
+fn switch_on(now: Instant) -> Animation<bool> {
+    Animation::new(false)
+        .duration(SWITCH_ON)
+        .easing(Easing::EaseInOut)
+        .go(true, now)
+}
+
+/// A menu entry closes the menu after its action.
+fn is_menu_command(message: &Message) -> bool {
+    matches!(
+        message,
+        Message::OnlyToCheckToggled(_)
+            | Message::CopySettings
+            | Message::PasteSettings
+            | Message::ResetToAutomatic
+            | Message::OpenAppSettings
+    )
 }
 
 /// Sorts the tiles by frame number. With `check_first`, the frames that
@@ -871,5 +976,39 @@ mod tests {
         let state = State::new(tiles, width_for(MAX_TILE_WIDTH), false);
         let order: Vec<usize> = state.tiles.iter().map(|tile| tile.index).collect();
         assert_eq!(order, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn light_table_switches_on_after_opening() {
+        let mut state = grid_of(3);
+        assert!(state.light() < 0.01);
+        assert!(state.is_switching_on());
+        let _ = state.update(Message::Tick(state.now + SWITCH_ON));
+        assert!((state.light() - 1.0).abs() < 1e-6);
+        assert!(!state.is_switching_on());
+    }
+
+    #[test]
+    fn changed_setting_sorts_the_open_grid_again() {
+        let tiles = (0..4).map(|index| tile(index, index == 2)).collect();
+        let mut state = State::new(tiles, width_for(MAX_TILE_WIDTH), false);
+        state.set_check_first(true);
+        let order: Vec<usize> = state.tiles.iter().map(|tile| tile.index).collect();
+        assert_eq!(order, [2, 0, 1, 3]);
+    }
+
+    #[test]
+    fn menu_entry_and_escape_close_the_menu() {
+        let mut state = grid_of(3);
+        let _ = state.update(Message::MenuToggled(true));
+        assert!(matches!(
+            state.update(Message::OpenAppSettings),
+            Action::Navigate(Destination::Settings)
+        ));
+        assert!(!state.menu_open);
+
+        let _ = state.update(Message::MenuToggled(true));
+        let _ = press(&mut state, Named::Escape, Modifiers::empty());
+        assert!(!state.menu_open);
     }
 }

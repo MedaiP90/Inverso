@@ -32,6 +32,7 @@ pub enum Destination {
     Analysis,
     RollGrid,
     FrameView,
+    /// The app settings dialog over the current screen.
     Settings,
 }
 
@@ -39,7 +40,7 @@ pub enum Destination {
 pub enum Action<M> {
     None,
     Navigate(Destination),
-    /// Close the settings screen and show the screen from before again.
+    /// Close the app settings dialog.
     Back,
     /// Run a background task. Its messages go back to the screen.
     Run(Task<M>),

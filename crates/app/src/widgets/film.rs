@@ -6,16 +6,16 @@ use iced::mouse::Cursor;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Text};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
-use crate::theme::{FILM_BASE, MONO, SPROCKET_HOLE};
+use crate::theme::{FILM_BASE, MONO};
 
 /// Distance between two sprocket holes in pixels.
 const SPROCKET_PITCH: f32 = 16.0;
 const SPROCKET_WIDTH: f32 = 8.0;
 
 /// A row of sprocket holes along the edge of a film strip, as wide as its
-/// parent.
-pub fn sprocket_band<'a, M: 'a>(height: f32) -> Element<'a, M> {
-    canvas::Canvas::new(Sprockets)
+/// parent. The holes show the `hole` color of the light behind the film.
+pub fn sprocket_band<'a, M: 'a>(height: f32, hole: Color) -> Element<'a, M> {
+    canvas::Canvas::new(Sprockets { hole })
         .width(Length::Fill)
         .height(height)
         .into()
@@ -43,7 +43,9 @@ fn sprocket_positions(width: f32) -> impl Iterator<Item = f32> {
     })
 }
 
-struct Sprockets;
+struct Sprockets {
+    hole: Color,
+}
 
 impl<M> canvas::Program<M> for Sprockets {
     type State = ();
@@ -65,7 +67,7 @@ impl<M> canvas::Program<M> for Sprockets {
                 Size::new(SPROCKET_WIDTH, hole_height),
                 1.5.into(),
             );
-            frame.fill(&hole, SPROCKET_HOLE);
+            frame.fill(&hole, self.hole);
         }
         vec![frame.into_geometry()]
     }

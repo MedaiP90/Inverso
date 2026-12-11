@@ -20,7 +20,7 @@ use crate::screens::{
     settings, welcome,
 };
 use crate::settings::Settings;
-use crate::theme::amber;
+use crate::theme::{self, amber};
 
 /// The screen that the window shows, with its state.
 #[derive(Debug)]
@@ -30,15 +30,14 @@ enum Screen {
     Analysis(analysis::State),
     RollGrid(roll_grid::State),
     FrameView(Box<frame_view::State>),
-    Settings(settings::State),
 }
 
 /// State of the app window.
 #[derive(Debug)]
 pub struct State {
     screen: Screen,
-    /// The screen to show again when the settings screen closes.
-    before_settings: Option<Screen>,
+    /// The app settings dialog is open over the screen.
+    settings_open: bool,
     settings: Settings,
     /// `None` if the system has no config folder: then settings are not saved.
     settings_path: Option<PathBuf>,
@@ -150,7 +149,7 @@ impl State {
     pub fn new(settings: Settings, settings_path: Option<PathBuf>) -> Self {
         Self {
             screen: Screen::Welcome(welcome::State::new(settings.recent_projects.clone())),
-            before_settings: None,
+            settings_open: false,
             settings,
             settings_path,
             error: None,
@@ -178,7 +177,6 @@ impl State {
             Screen::Analysis(_) => Destination::Analysis,
             Screen::RollGrid(_) => Destination::RollGrid,
             Screen::FrameView(_) => Destination::FrameView,
-            Screen::Settings(_) => Destination::Settings,
         }
     }
 
@@ -226,8 +224,8 @@ impl State {
             (Screen::FrameView(screen), Message::FrameView(message)) => {
                 screen.update(message).map(Message::FrameView)
             }
-            (Screen::Settings(screen), Message::Settings(message)) => {
-                screen.update(message).map(Message::Settings)
+            (_, Message::Settings(message)) => {
+                settings::update(message, &self.settings).map(Message::Settings)
             }
             (_, Message::FileDropped(path)) => return self.import_dropped(path),
             (screen, Message::WindowResized(width)) => {
@@ -303,27 +301,35 @@ impl State {
             Screen::Analysis(screen) => screen.view().map(Message::Analysis),
             Screen::RollGrid(screen) => screen.view().map(Message::RollGrid),
             Screen::FrameView(screen) => screen.view().map(Message::FrameView),
-            Screen::Settings(screen) => screen.view().map(Message::Settings),
         };
-        match &self.error {
+        let screen = match &self.error {
             None => screen,
             Some(error) => column![error_banner(error), screen].into(),
+        };
+        if !self.settings_open {
+            return screen;
         }
+        let dialog = settings::view(&self.settings, self.settings_path.as_deref());
+        theme::modal(
+            screen,
+            dialog.map(Message::Settings),
+            Message::Settings(settings::Message::Close),
+        )
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let edit_keys = match self.screen {
-            Screen::RollGrid(_) | Screen::FrameView(_) => event::listen_with(edit_key),
-            _ => Subscription::none(),
+        // The dialog takes the keys: the screen behind it gets none.
+        let (screen_keys, edit_keys) = if self.settings_open {
+            (event::listen_with(dialog_key), Subscription::none())
+        } else {
+            (self.screen_keys(), self.edit_keys())
         };
-        let screen_keys = match self.screen {
-            Screen::RollGrid(_) => keyboard::listen()
-                .map(|event| Message::RollGrid(roll_grid::Message::Keyboard(event))),
-            Screen::FrameView(_) => keyboard::listen()
-                .map(|event| Message::FrameView(frame_view::Message::Keyboard(event))),
+        let animation = match &self.screen {
+            Screen::RollGrid(grid) => grid.subscription().map(Message::RollGrid),
             _ => Subscription::none(),
         };
         Subscription::batch([
+            animation,
             event::listen_with(|event, _status, _window| match event {
                 Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
                 Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
@@ -342,15 +348,30 @@ impl State {
         ])
     }
 
+    /// The keys of the roll grid and of the frame view.
+    fn screen_keys(&self) -> Subscription<Message> {
+        match self.screen {
+            Screen::RollGrid(_) => keyboard::listen()
+                .map(|event| Message::RollGrid(roll_grid::Message::Keyboard(event))),
+            Screen::FrameView(_) => keyboard::listen()
+                .map(|event| Message::FrameView(frame_view::Message::Keyboard(event))),
+            _ => Subscription::none(),
+        }
+    }
+
+    /// The edit shortcuts, on the screens that edit the roll.
+    fn edit_keys(&self) -> Subscription<Message> {
+        match self.screen {
+            Screen::RollGrid(_) | Screen::FrameView(_) => event::listen_with(edit_key),
+            _ => Subscription::none(),
+        }
+    }
+
     fn perform(&mut self, action: Action<Message>) -> Task<Message> {
         match action {
             Action::None => {}
             Action::Navigate(destination) => self.navigate(destination),
-            Action::Back => {
-                if let Some(screen) = self.before_settings.take() {
-                    self.screen = screen;
-                }
-            }
+            Action::Back => self.settings_open = false,
             Action::Run(task) => return task,
             Action::Error(error) => self.error = Some(error),
             Action::SaveSettings(settings) => self.save_settings(settings),
@@ -406,7 +427,6 @@ impl State {
             Screen::RollSettings(form) => Some(form),
             _ => None,
         };
-        self.before_settings = None;
         task.map(Message::Analysis)
     }
 
@@ -453,7 +473,6 @@ impl State {
         self.unsaved = false;
         self.screen = Screen::Analysis(screen);
         self.before_analysis = None;
-        self.before_settings = None;
         task.map(Message::Analysis)
     }
 
@@ -654,17 +673,14 @@ impl State {
                 tracing::warn!("the frame view opens only with a frame of the open roll");
                 return;
             }
-            Destination::Settings => Screen::Settings(settings::State::new(
-                self.settings.clone(),
-                self.settings_path.clone(),
-            )),
+            Destination::Settings => {
+                self.settings_open = true;
+                return;
+            }
         };
-        let previous = std::mem::replace(&mut self.screen, next);
-        self.before_settings = None;
-        match destination {
-            Destination::Settings => self.before_settings = Some(previous),
-            Destination::Welcome => self.before_frame_view = None,
-            _ => {}
+        self.screen = next;
+        if destination == Destination::Welcome {
+            self.before_frame_view = None;
         }
     }
 
@@ -718,7 +734,6 @@ impl State {
         {
             self.before_frame_view = Some(grid);
         }
-        self.before_settings = None;
         task.map(Message::FrameView)
     }
 
@@ -727,6 +742,13 @@ impl State {
             return;
         }
         self.settings = settings;
+        let first = self.settings.frames_to_check_first;
+        if let Screen::RollGrid(grid) = &mut self.screen {
+            grid.set_check_first(first);
+        }
+        if let Some(grid) = &mut self.before_frame_view {
+            grid.set_check_first(first);
+        }
         let Some(path) = &self.settings_path else {
             return;
         };
@@ -824,6 +846,17 @@ fn edit_key(event: Event, status: event::Status, _window: window::Id) -> Option<
         "y" => Some(Message::Redo),
         "c" => Some(Message::Copy),
         "v" => Some(Message::Paste),
+        _ => None,
+    }
+}
+
+/// Escape closes the settings dialog.
+fn dialog_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(keyboard::key::Named::Escape),
+            ..
+        }) => Some(Message::Settings(settings::Message::Close)),
         _ => None,
     }
 }
@@ -1091,12 +1124,13 @@ mod tests {
     }
 
     #[test]
-    fn settings_back_returns_to_previous_screen() {
+    fn settings_dialog_opens_over_the_screen_and_closes() {
         let mut state = state();
         let _ = state.update(Message::Welcome(welcome::Message::OpenSettings));
-        assert_eq!(state.destination(), Destination::Settings);
-        let _ = state.update(Message::Settings(settings::Message::Back));
+        assert!(state.settings_open);
         assert_eq!(state.destination(), Destination::Welcome);
+        let _ = state.update(Message::Settings(settings::Message::Close));
+        assert!(!state.settings_open);
     }
 
     #[test]
