@@ -1,4 +1,8 @@
-//! Reusable parts of the Inverso app. The `examples/` folder uses them too.
+//! The Inverso app: screens, settings, and reusable widgets. The `examples/`
+//! folder uses the widgets too.
 
+pub mod app;
 pub mod preview;
+pub mod screens;
+pub mod settings;
 pub mod widgets;

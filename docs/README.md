@@ -163,7 +163,7 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 
 ### M3 — Basic GUI
 
-- [ ] [M3-01 App architecture, screens, and settings storage](prompts/m3-basic-gui/01-app-architecture-and-settings.md)
+- [x] [M3-01 App architecture, screens, and settings storage](prompts/m3-basic-gui/01-app-architecture-and-settings.md) — `app.rs` (screen enum, error banner, settings), `screens/` (welcome, roll_settings, analysis, roll_grid, frame_view, settings), each with `State`/`Message`/`update`/`view` that return an `Action`. `Settings` (only `version`) is TOML in `ProjectDirs::from("io.github", "MedaiP90", "Inverso")` (`~/.config/inverso` on Linux). The screen split follows plan 4.1/4.2. Open: the preview conversion (`preview.rs`) stays until M3-05, because `Engine::render` needs an analyzed roll; the frame view still shows the decoded scan of a dropped or command-line file. "Open project" goes to the empty roll grid until project load (M3-06). Temporary "Open file…" / "Open folder…" buttons (`rfd`, first scan of the folder by name) in the frame view, so files open on Wayland; M3-02 replaces them with the roll import.
 - [ ] [M3-02 Roll import and roll settings screen](prompts/m3-basic-gui/02-import-and-roll-settings.md)
 - [ ] [M3-03 Analysis with progress](prompts/m3-basic-gui/03-analysis-progress.md)
 - [ ] [M3-04 Roll grid](prompts/m3-basic-gui/04-roll-grid.md)

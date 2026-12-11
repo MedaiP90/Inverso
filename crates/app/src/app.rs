@@ -1,69 +1,148 @@
-//! Single-window app: shows one decoded frame with zoom and pan.
+//! Top level of the app: the current screen, navigation, the error banner,
+//! and the app settings.
 
 use std::path::PathBuf;
 
-use iced::widget::{center, image, text};
+use iced::widget::{button, column, container, row, text};
 use iced::{Element, Event, Length, Subscription, Task, event, window};
 
-use inverso_app::preview::to_rgba_preview;
+use crate::screens::{
+    Action, Destination, analysis, frame_view, roll_grid, roll_settings, settings, welcome,
+};
+use crate::settings::Settings;
 
-/// What the window shows.
-#[derive(Debug, Default)]
-enum Content {
-    #[default]
-    Empty,
-    Loading,
-    Loaded(image::Handle),
-    Failed(String),
+/// The screen that the window shows, with its state.
+#[derive(Debug)]
+enum Screen {
+    Welcome(welcome::State),
+    RollSettings(roll_settings::State),
+    Analysis(analysis::State),
+    RollGrid(roll_grid::State),
+    FrameView(frame_view::State),
+    Settings(settings::State),
 }
 
 /// State of the app window.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct State {
-    /// The file of the last load request. Results for other files are stale.
-    file: Option<PathBuf>,
-    content: Content,
+    screen: Screen,
+    /// The screen to show again when the settings screen closes.
+    before_settings: Option<Screen>,
+    settings: Settings,
+    /// `None` if the system has no config folder: then settings are not saved.
+    settings_path: Option<PathBuf>,
+    /// Last non-fatal error, shown in a banner until the user dismisses it.
+    error: Option<String>,
 }
 
 /// Events of the app.
 #[derive(Debug, Clone)]
 pub enum Message {
+    Welcome(welcome::Message),
+    RollSettings(roll_settings::Message),
+    Analysis(analysis::Message),
+    RollGrid(roll_grid::Message),
+    FrameView(frame_view::Message),
+    Settings(settings::Message),
     FileDropped(PathBuf),
-    Loaded(PathBuf, Result<image::Handle, String>),
+    ErrorDismissed,
 }
 
 impl State {
-    /// Makes the start state and loads `file` if there is one.
+    /// Loads the app settings, makes the start state, and opens `file` in the
+    /// frame view if there is one.
     pub fn boot(file: Option<PathBuf>) -> (Self, Task<Message>) {
-        let mut state = Self::default();
-        let task = file.map_or_else(Task::none, |file| state.load(file));
+        let settings_path = Settings::default_path();
+        if settings_path.is_none() {
+            tracing::warn!("no config folder: settings are not loaded or saved");
+        }
+        let settings = settings_path
+            .as_deref()
+            .map(Settings::load)
+            .unwrap_or_default();
+        let mut state = Self::new(settings, settings_path);
+        let task = file.map_or_else(Task::none, |file| state.open_file(file));
         (state, task)
     }
 
-    pub fn update(&mut self, message: Message) -> Task<Message> {
-        match message {
-            Message::FileDropped(file) => self.load(file),
-            Message::Loaded(file, result) => {
-                if self.file.as_ref() == Some(&file) {
-                    self.content = match result {
-                        Ok(handle) => Content::Loaded(handle),
-                        Err(error) => Content::Failed(error),
-                    };
-                }
-                Task::none()
-            }
+    /// Makes the state on the welcome screen.
+    pub fn new(settings: Settings, settings_path: Option<PathBuf>) -> Self {
+        Self {
+            screen: Screen::Welcome(welcome::State),
+            before_settings: None,
+            settings,
+            settings_path,
+            error: None,
         }
     }
 
+    /// The screen that the window shows now.
+    pub fn destination(&self) -> Destination {
+        match self.screen {
+            Screen::Welcome(_) => Destination::Welcome,
+            Screen::RollSettings(_) => Destination::RollSettings,
+            Screen::Analysis(_) => Destination::Analysis,
+            Screen::RollGrid(_) => Destination::RollGrid,
+            Screen::FrameView(_) => Destination::FrameView,
+            Screen::Settings(_) => Destination::Settings,
+        }
+    }
+
+    /// The error that the banner shows.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    pub fn update(&mut self, message: Message) -> Task<Message> {
+        let action = match (&mut self.screen, message) {
+            (Screen::Welcome(screen), Message::Welcome(message)) => {
+                screen.update(message).map(Message::Welcome)
+            }
+            (Screen::RollSettings(screen), Message::RollSettings(message)) => {
+                screen.update(message).map(Message::RollSettings)
+            }
+            (Screen::Analysis(screen), Message::Analysis(message)) => {
+                screen.update(message).map(Message::Analysis)
+            }
+            (Screen::RollGrid(screen), Message::RollGrid(message)) => {
+                screen.update(message).map(Message::RollGrid)
+            }
+            (Screen::FrameView(screen), Message::FrameView(message)) => {
+                screen.update(message).map(Message::FrameView)
+            }
+            (Screen::Settings(screen), Message::Settings(message)) => {
+                screen.update(message).map(Message::Settings)
+            }
+            (_, Message::FileDropped(file)) => return self.open_file(file),
+            (_, Message::ErrorDismissed) => {
+                self.error = None;
+                Action::None
+            }
+            // A background task can finish after the user left its screen.
+            (_, message) => {
+                tracing::debug!(?message, "message for a screen that is not shown");
+                Action::None
+            }
+        };
+        self.perform(action)
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
-        match &self.content {
-            Content::Empty => center(text("Drop a RAW or TIFF file here.")).into(),
-            Content::Loading => center(text("Loading…")).into(),
-            Content::Failed(error) => center(text(error)).into(),
-            Content::Loaded(handle) => image::viewer(handle.clone())
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
+        let screen = match &self.screen {
+            Screen::Welcome(screen) => screen.view().map(Message::Welcome),
+            Screen::RollSettings(screen) => screen.view().map(Message::RollSettings),
+            Screen::Analysis(screen) => screen.view().map(Message::Analysis),
+            Screen::RollGrid(screen) => screen.view().map(Message::RollGrid),
+            Screen::FrameView(screen) => screen.view().map(Message::FrameView),
+            Screen::Settings(screen) => screen.view().map(Message::Settings),
+        };
+        match &self.error {
+            None => screen,
+            Some(error) => column![error_banner(error), screen].into(),
         }
     }
 
@@ -74,28 +153,177 @@ impl State {
         })
     }
 
-    /// Starts decoding `file` on a background thread, so the UI stays responsive.
-    fn load(&mut self, file: PathBuf) -> Task<Message> {
-        tracing::info!(file = %file.display(), "loading frame");
-        self.file = Some(file.clone());
-        self.content = Content::Loading;
-        let task_file = file.clone();
-        Task::perform(async move { decode_preview(&task_file) }, move |result| {
-            Message::Loaded(file, result)
-        })
+    fn perform(&mut self, action: Action<Message>) -> Task<Message> {
+        match action {
+            Action::None => {}
+            Action::Navigate(destination) => self.navigate(destination),
+            Action::Back => {
+                if let Some(screen) = self.before_settings.take() {
+                    self.screen = screen;
+                }
+            }
+            Action::Run(task) => return task,
+            Action::Error(error) => self.error = Some(error),
+            Action::SaveSettings(settings) => self.save_settings(settings),
+        }
+        Task::none()
+    }
+
+    fn navigate(&mut self, destination: Destination) {
+        let next = match destination {
+            Destination::Welcome => Screen::Welcome(welcome::State),
+            Destination::RollSettings => Screen::RollSettings(roll_settings::State),
+            Destination::Analysis => Screen::Analysis(analysis::State),
+            Destination::RollGrid => Screen::RollGrid(roll_grid::State),
+            Destination::FrameView => Screen::FrameView(frame_view::State::default()),
+            Destination::Settings => Screen::Settings(settings::State::new(
+                self.settings.clone(),
+                self.settings_path.clone(),
+            )),
+        };
+        let previous = std::mem::replace(&mut self.screen, next);
+        self.before_settings = (destination == Destination::Settings).then_some(previous);
+    }
+
+    /// Shows `file` in the frame view.
+    fn open_file(&mut self, file: PathBuf) -> Task<Message> {
+        let (screen, task) = frame_view::State::open(file);
+        self.screen = Screen::FrameView(screen);
+        self.before_settings = None;
+        task.map(Message::FrameView)
+    }
+
+    fn save_settings(&mut self, settings: Settings) {
+        if settings == self.settings {
+            return;
+        }
+        self.settings = settings;
+        let Some(path) = &self.settings_path else {
+            return;
+        };
+        if let Err(error) = self.settings.save(path) {
+            let message = format!("{error:#}");
+            tracing::error!("{message}");
+            self.error = Some(message);
+        }
     }
 }
 
-fn decode_preview(file: &std::path::Path) -> Result<image::Handle, String> {
-    let frame = inverso_engine::load_frame(file).map_err(|error| {
-        let message = format!("{:#}", anyhow::Error::new(error));
-        tracing::error!("{message}");
-        message
-    })?;
-    let preview = to_rgba_preview(&frame.camera_image.image);
-    Ok(image::Handle::from_rgba(
-        preview.width,
-        preview.height,
-        preview.pixels,
-    ))
+fn error_banner(error: &str) -> Element<'_, Message> {
+    container(
+        row![
+            text(error).width(Length::Fill),
+            button("Dismiss").on_press(Message::ErrorDismissed),
+        ]
+        .spacing(12),
+    )
+    .padding(8)
+    .width(Length::Fill)
+    .style(container::danger)
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> State {
+        State::new(Settings::default(), None)
+    }
+
+    #[test]
+    fn starts_on_welcome_screen() {
+        assert_eq!(state().destination(), Destination::Welcome);
+    }
+
+    #[test]
+    fn placeholder_screens_navigate_through_the_workflow() {
+        let mut state = state();
+        let steps = [
+            (
+                Message::Welcome(welcome::Message::NewRoll),
+                Destination::RollSettings,
+            ),
+            (
+                Message::RollSettings(roll_settings::Message::StartAnalysis),
+                Destination::Analysis,
+            ),
+            (
+                Message::Analysis(analysis::Message::ShowRollGrid),
+                Destination::RollGrid,
+            ),
+            (
+                Message::RollGrid(roll_grid::Message::OpenFrame),
+                Destination::FrameView,
+            ),
+            (
+                Message::FrameView(frame_view::Message::BackToGrid),
+                Destination::RollGrid,
+            ),
+            (
+                Message::RollGrid(roll_grid::Message::CloseRoll),
+                Destination::Welcome,
+            ),
+        ];
+        for (message, expected) in steps {
+            let _ = state.update(message);
+            assert_eq!(state.destination(), expected);
+        }
+    }
+
+    #[test]
+    fn settings_back_returns_to_previous_screen() {
+        let mut state = state();
+        let _ = state.update(Message::Welcome(welcome::Message::OpenSettings));
+        assert_eq!(state.destination(), Destination::Settings);
+        let _ = state.update(Message::Settings(settings::Message::Back));
+        assert_eq!(state.destination(), Destination::Welcome);
+    }
+
+    #[test]
+    fn message_for_hidden_screen_is_ignored() {
+        let mut state = state();
+        let _ = state.update(Message::RollGrid(roll_grid::Message::OpenFrame));
+        assert_eq!(state.destination(), Destination::Welcome);
+    }
+
+    #[test]
+    fn load_error_shows_banner_until_dismissed() {
+        let mut state = state();
+        let file = PathBuf::from("missing.raf");
+        let _ = state.update(Message::FileDropped(file.clone()));
+        assert_eq!(state.destination(), Destination::FrameView);
+
+        let _ = state.update(Message::FrameView(frame_view::Message::Loaded(
+            file,
+            Err("cannot decode".to_owned()),
+        )));
+        assert_eq!(state.error(), Some("cannot decode"));
+
+        let _ = state.update(Message::ErrorDismissed);
+        assert_eq!(state.error(), None);
+    }
+
+    #[test]
+    fn stale_load_result_is_ignored() {
+        let mut state = state();
+        let _ = state.update(Message::FileDropped(PathBuf::from("new.raf")));
+        let _ = state.update(Message::FrameView(frame_view::Message::Loaded(
+            PathBuf::from("old.raf"),
+            Err("cannot decode".to_owned()),
+        )));
+        assert_eq!(state.error(), None);
+    }
+
+    #[test]
+    fn changed_settings_are_saved() {
+        let dir = std::env::temp_dir().join(format!("inverso-app-{}", std::process::id()));
+        let path = dir.join("settings.toml");
+        let mut state = State::new(Settings::default(), Some(path.clone()));
+        let changed = Settings { version: 2 };
+        let _ = state.perform(Action::SaveSettings(changed.clone()));
+        assert_eq!(state.settings(), &changed);
+        assert_eq!(Settings::load(&path), changed);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

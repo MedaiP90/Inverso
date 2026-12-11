@@ -1,0 +1,53 @@
+//! Screens of the app. Each screen has its own `State`, `Message`, `update`,
+//! and `view`. `update` returns an [`Action`]: the top level does the
+//! navigation, the error display, and the settings storage.
+
+pub mod analysis;
+pub mod frame_view;
+pub mod roll_grid;
+pub mod roll_settings;
+pub mod settings;
+pub mod welcome;
+
+use iced::Task;
+
+use crate::settings::Settings;
+
+/// The screens that the app can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    Welcome,
+    RollSettings,
+    Analysis,
+    RollGrid,
+    FrameView,
+    Settings,
+}
+
+/// What a screen asks the top level to do after an update.
+pub enum Action<M> {
+    None,
+    Navigate(Destination),
+    /// Close the settings screen and show the screen from before again.
+    Back,
+    /// Run a background task. Its messages go back to the screen.
+    Run(Task<M>),
+    /// Show a non-fatal error in the banner.
+    Error(String),
+    /// Keep and save changed app settings.
+    SaveSettings(Settings),
+}
+
+impl<M: Send + 'static> Action<M> {
+    /// Converts the messages of a `Run` task with `wrap`.
+    pub fn map<N: Send + 'static>(self, wrap: impl FnMut(M) -> N + Send + 'static) -> Action<N> {
+        match self {
+            Self::None => Action::None,
+            Self::Navigate(destination) => Action::Navigate(destination),
+            Self::Back => Action::Back,
+            Self::Run(task) => Action::Run(task.map(wrap)),
+            Self::Error(error) => Action::Error(error),
+            Self::SaveSettings(settings) => Action::SaveSettings(settings),
+        }
+    }
+}
