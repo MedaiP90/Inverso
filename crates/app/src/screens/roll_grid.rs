@@ -13,7 +13,7 @@ use iced::{Element, Fill};
 use inverso_engine::{DetectionFlag, FrameGeometry};
 use inverso_project::Frame;
 
-use super::{Action, Destination};
+use super::Action;
 use crate::theme::{Icon, icon};
 
 /// Width of a tile in logical pixels.
@@ -96,6 +96,7 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub enum Message {
     CloseRoll,
+    Save,
     /// Click on the tile of a frame index.
     Clicked(usize),
     /// Double click on the tile of a frame index.
@@ -131,7 +132,8 @@ impl State {
 
     pub fn update(&mut self, message: Message) -> Action<Message> {
         match message {
-            Message::CloseRoll => return Action::Navigate(Destination::Welcome),
+            Message::CloseRoll => return Action::CloseRoll,
+            Message::Save => return Action::SaveProject,
             Message::Clicked(frame) => self.select(frame, self.modifiers),
             Message::Opened(frame) => return Action::OpenFrame(frame),
             Message::OnlyToCheckToggled(only) => self.only_to_check = only,
@@ -145,6 +147,7 @@ impl State {
     pub fn view(&self) -> Element<'_, Message> {
         let header = row![
             button("Close roll").on_press(Message::CloseRoll),
+            button("Save").on_press(Message::Save),
             checkbox(self.only_to_check)
                 .label("Show only frames to check")
                 .on_toggle(Message::OnlyToCheckToggled),

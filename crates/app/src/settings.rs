@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 /// Format version of the settings file.
 const CURRENT_VERSION: u32 = 1;
 const FILE_NAME: &str = "settings.toml";
+/// Maximum length of the recent projects list.
+const MAX_RECENT_PROJECTS: usize = 10;
 
 /// Settings that apply to the full app, not to one roll.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,17 +19,31 @@ const FILE_NAME: &str = "settings.toml";
 #[serde(default)]
 pub struct Settings {
     pub version: u32,
+    /// Save the open project 1 s after each change of the roll.
+    pub auto_save: bool,
+    /// Project files that the user opened or saved, the last one first.
+    pub recent_projects: Vec<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             version: CURRENT_VERSION,
+            auto_save: true,
+            recent_projects: Vec::new(),
         }
     }
 }
 
 impl Settings {
+    /// Puts `project` first in the recent projects list. The list has no
+    /// duplicates and keeps only the last [`MAX_RECENT_PROJECTS`] files.
+    pub fn add_recent_project(&mut self, project: &Path) {
+        self.recent_projects.retain(|recent| recent != project);
+        self.recent_projects.insert(0, project.to_path_buf());
+        self.recent_projects.truncate(MAX_RECENT_PROJECTS);
+    }
+
     /// Path of the settings file in the config folder of the app ID
     /// `io.github.MedaiP90.Inverso`. `None` if the system has no home folder.
     pub fn default_path() -> Option<PathBuf> {
@@ -106,14 +122,50 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(FILE_NAME);
         std::fs::write(&path, "version = 7").unwrap();
-        assert_eq!(Settings::load(&path), Settings { version: 7 });
+        assert_eq!(
+            Settings::load(&path),
+            Settings {
+                version: 7,
+                ..Settings::default()
+            }
+        );
     }
 
     #[test]
     fn save_and_load_round_trip() {
         let path = test_dir("round-trip").join("nested").join(FILE_NAME);
-        let settings = Settings { version: 3 };
+        let settings = Settings {
+            version: 3,
+            auto_save: false,
+            recent_projects: vec![PathBuf::from("/rolls/a/roll.inverso.toml")],
+        };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
+    }
+
+    #[test]
+    fn recent_projects_move_to_the_front_without_duplicates() {
+        let mut settings = Settings::default();
+        for index in 0..12 {
+            settings.add_recent_project(Path::new(&format!("/rolls/{index}")));
+        }
+        settings.add_recent_project(Path::new("/rolls/5"));
+
+        assert_eq!(settings.recent_projects.len(), MAX_RECENT_PROJECTS);
+        assert_eq!(settings.recent_projects[0], Path::new("/rolls/5"));
+        assert_eq!(settings.recent_projects[1], Path::new("/rolls/11"));
+        assert!(
+            !settings
+                .recent_projects
+                .contains(&PathBuf::from("/rolls/1"))
+        );
+        assert_eq!(
+            settings
+                .recent_projects
+                .iter()
+                .filter(|recent| *recent == Path::new("/rolls/5"))
+                .count(),
+            1
+        );
     }
 }

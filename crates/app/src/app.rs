@@ -1,15 +1,20 @@
 //! Top level of the app: the current screen, navigation, the error banner,
-//! and the app settings.
+//! the app settings, and the save and open of the project file.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
+use iced::futures::channel::oneshot;
+use iced::keyboard::Key;
 use iced::theme::Mode;
 use iced::widget::{button, column, container, image, row, text};
 use iced::{Element, Event, Length, Subscription, Task, Theme, event, keyboard, system, window};
 
 use crate::screens::{
-    Action, Destination, Project, analysis, frame_view, roll_grid, roll_settings, settings, welcome,
+    Action, Destination, Project, analysis, error_text, frame_view, roll_grid, roll_settings,
+    settings, welcome,
 };
 use crate::settings::Settings;
 use crate::theme::amber;
@@ -53,6 +58,11 @@ pub struct State {
     theme: Theme,
     /// Width of the window in logical pixels; the roll grid fits its columns to it.
     window_width: f32,
+    /// The open roll has changes that are not in its project file.
+    unsaved: bool,
+    /// Increases with each change of the roll. Only the auto-save of the
+    /// last change writes the file, so a series of changes gives one save.
+    save_generation: u64,
 }
 
 /// Events of the app.
@@ -68,6 +78,31 @@ pub enum Message {
     WindowResized(f32),
     ErrorDismissed,
     SystemThemeChanged(Mode),
+    /// Save the open project now (Ctrl/Cmd+S).
+    Save,
+    /// The auto-save delay after the change with this generation ended.
+    AutoSave(u64),
+    /// The user asked to close the window.
+    CloseRequested,
+    /// The answer to the "changes not saved" dialog before `Leave`.
+    UnsavedAnswered(Leave, SaveChoice),
+}
+
+/// A step that closes the open roll: its unsaved changes are lost after it.
+#[derive(Debug, Clone)]
+pub enum Leave {
+    CloseRoll,
+    OpenProject(PathBuf),
+    Analyze(Box<Project>),
+    Exit,
+}
+
+/// Answer to the "changes not saved" dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveChoice {
+    Save,
+    Discard,
+    Cancel,
 }
 
 impl State {
@@ -91,7 +126,7 @@ impl State {
     /// Makes the state on the welcome screen.
     pub fn new(settings: Settings, settings_path: Option<PathBuf>) -> Self {
         Self {
-            screen: Screen::Welcome(welcome::State),
+            screen: Screen::Welcome(welcome::State::new(settings.recent_projects.clone())),
             before_settings: None,
             settings,
             settings_path,
@@ -104,6 +139,8 @@ impl State {
             frame_errors: Vec::new(),
             theme: amber(Mode::None),
             window_width: DEFAULT_WINDOW_WIDTH,
+            unsaved: false,
+            save_generation: 0,
         }
     }
 
@@ -182,6 +219,17 @@ impl State {
                 self.error = None;
                 Action::None
             }
+            (_, Message::Save) => Action::SaveProject,
+            (_, Message::CloseRequested) => return self.leave(Leave::Exit),
+            (_, Message::UnsavedAnswered(leave, choice)) => {
+                return self.unsaved_answered(leave, choice);
+            }
+            (_, Message::AutoSave(generation)) => {
+                if generation == self.save_generation {
+                    self.auto_save();
+                }
+                Action::None
+            }
             // A background task can finish after the user left its screen.
             (_, message) => {
                 tracing::debug!(?message, "message for a screen that is not shown");
@@ -217,9 +265,15 @@ impl State {
         Subscription::batch([
             event::listen_with(|event, _status, _window| match event {
                 Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
+                Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
                 Event::Window(
                     window::Event::Opened { size, .. } | window::Event::Resized(size),
                 ) => Some(Message::WindowResized(size.width)),
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: Key::Character(key),
+                    modifiers,
+                    ..
+                }) if modifiers.command() && key.as_str() == "s" => Some(Message::Save),
                 _ => None,
             }),
             system::theme_changes().map(Message::SystemThemeChanged),
@@ -239,12 +293,16 @@ impl State {
             Action::Run(task) => return task,
             Action::Error(error) => self.error = Some(error),
             Action::SaveSettings(settings) => self.save_settings(settings),
-            Action::Analyze(project) => return self.start_analysis(*project),
+            Action::Analyze(project) => return self.leave(Leave::Analyze(project)),
+            Action::CloseRoll => return self.leave(Leave::CloseRoll),
             Action::Analyzed(analyzed) => {
-                self.finish_analysis(*analyzed);
+                let save = self.finish_analysis(*analyzed);
                 self.navigate(Destination::RollGrid);
+                return save;
             }
             Action::OpenFrame(frame) => return self.open_frame(frame),
+            Action::OpenProject(file) => return self.leave(Leave::OpenProject(file)),
+            Action::SaveProject => self.save_project(),
         }
         Task::none()
     }
@@ -254,6 +312,7 @@ impl State {
     fn start_analysis(&mut self, project: Project) -> Task<Message> {
         let (screen, task) = analysis::State::start(project.roll.clone());
         self.project = Some(project);
+        self.unsaved = false;
         let previous = std::mem::replace(&mut self.screen, Screen::Analysis(screen));
         self.before_analysis = match previous {
             Screen::RollSettings(form) => Some(form),
@@ -264,7 +323,8 @@ impl State {
     }
 
     /// Keeps the analyzed roll, its new thumbnails, and its frame errors.
-    fn finish_analysis(&mut self, analyzed: analysis::Analyzed) {
+    /// Returns the auto-save task if the roll changed.
+    fn finish_analysis(&mut self, analyzed: analysis::Analyzed) -> Task<Message> {
         self.before_analysis = None;
         self.before_frame_view = None;
         self.params_version += 1;
@@ -275,14 +335,129 @@ impl State {
             .map(|(frame, thumbnail)| ((frame, version), thumbnail))
             .collect();
         self.frame_errors = analyzed.failures;
-        if let Some(project) = &mut self.project {
-            project.roll = analyzed.roll;
+        let Some(project) = &mut self.project else {
+            return Task::none();
+        };
+        // An opened project gives back the same roll: nothing to save.
+        if project.roll == analyzed.roll {
+            return Task::none();
         }
+        project.roll = analyzed.roll;
+        self.roll_changed()
+    }
+
+    /// Opens the project file `file`. An analyzed roll only gets its
+    /// thumbnails; a roll without analysis is analyzed.
+    fn open_project(&mut self, file: PathBuf) -> Task<Message> {
+        let roll = match inverso_project::load(&file) {
+            Ok(roll) => roll,
+            Err(error) => {
+                let message = error_text(error);
+                tracing::error!("{message}");
+                self.error = Some(message);
+                return Task::none();
+            }
+        };
+        self.add_recent_project(&file);
+        let project = Project { roll, file };
+        if project.roll.c41.is_none() {
+            return self.start_analysis(project);
+        }
+        let (screen, task) = analysis::State::open(project.roll.clone());
+        self.project = Some(project);
+        self.unsaved = false;
+        self.screen = Screen::Analysis(screen);
+        self.before_analysis = None;
+        self.before_settings = None;
+        task.map(Message::Analysis)
+    }
+
+    /// Marks the open roll as changed. With auto-save on, it returns a task
+    /// that saves the roll [`AUTO_SAVE_DELAY`] after the last change.
+    fn roll_changed(&mut self) -> Task<Message> {
+        self.unsaved = true;
+        if !self.settings.auto_save {
+            return Task::none();
+        }
+        self.save_generation += 1;
+        let generation = self.save_generation;
+        Task::future(delay(AUTO_SAVE_DELAY)).map(move |()| Message::AutoSave(generation))
+    }
+
+    /// Does `leave` when the open roll has no unsaved changes. With auto-save
+    /// on, it saves them first. If changes stay unsaved (auto-save off or a
+    /// failed save), it asks the user before `leave`.
+    fn leave(&mut self, leave: Leave) -> Task<Message> {
+        self.auto_save();
+        if !self.unsaved {
+            return self.do_leave(leave);
+        }
+        Task::perform(ask_save_changes(), move |choice| {
+            Message::UnsavedAnswered(leave.clone(), choice)
+        })
+    }
+
+    fn unsaved_answered(&mut self, leave: Leave, choice: SaveChoice) -> Task<Message> {
+        match choice {
+            SaveChoice::Save => self.save_project(),
+            SaveChoice::Discard => self.unsaved = false,
+            SaveChoice::Cancel => return Task::none(),
+        }
+        // A failed save keeps the changes: the banner shows why.
+        if self.unsaved {
+            return Task::none();
+        }
+        self.do_leave(leave)
+    }
+
+    fn do_leave(&mut self, leave: Leave) -> Task<Message> {
+        match leave {
+            Leave::CloseRoll => {
+                self.navigate(Destination::Welcome);
+                Task::none()
+            }
+            Leave::OpenProject(file) => self.open_project(file),
+            Leave::Analyze(project) => self.start_analysis(*project),
+            Leave::Exit => iced::exit(),
+        }
+    }
+
+    /// Saves the changes of the open roll now, if auto-save is on.
+    fn auto_save(&mut self) {
+        if self.unsaved && self.settings.auto_save {
+            self.save_project();
+        }
+    }
+
+    /// Writes the open roll to its project file. An error shows in the banner
+    /// and the roll stays unsaved.
+    fn save_project(&mut self) {
+        let Some(project) = &self.project else {
+            return;
+        };
+        if let Err(error) = inverso_project::save(&project.roll, &project.file) {
+            let message = error_text(error);
+            tracing::error!("{message}");
+            self.error = Some(message);
+            return;
+        }
+        tracing::info!(file = %project.file.display(), "project saved");
+        self.unsaved = false;
+        let file = project.file.clone();
+        self.add_recent_project(&file);
+    }
+
+    fn add_recent_project(&mut self, file: &Path) {
+        let mut settings = self.settings.clone();
+        settings.add_recent_project(file);
+        self.save_settings(settings);
     }
 
     fn navigate(&mut self, destination: Destination) {
         let next = match destination {
-            Destination::Welcome => Screen::Welcome(welcome::State),
+            Destination::Welcome => {
+                Screen::Welcome(welcome::State::new(self.settings.recent_projects.clone()))
+            }
             Destination::RollSettings => {
                 Screen::RollSettings(self.before_analysis.take().unwrap_or_default())
             }
@@ -330,9 +505,12 @@ impl State {
         roll_grid::State::new(tiles, self.window_width)
     }
 
-    /// Adds a dropped file or folder to the import of a new roll. The window
-    /// sends one event for each dropped path.
+    /// Opens a dropped project file, or adds a dropped file or folder to the
+    /// import of a new roll. The window sends one event for each dropped path.
     fn import_dropped(&mut self, path: PathBuf) -> Task<Message> {
+        if is_project_file(&path) {
+            return self.leave(Leave::OpenProject(path));
+        }
         if self.destination() != Destination::RollSettings {
             self.navigate(Destination::RollSettings);
         }
@@ -377,6 +555,52 @@ impl State {
 /// Window width until the window reports its size.
 const DEFAULT_WINDOW_WIDTH: f32 = 1024.0;
 
+/// Time without changes before the auto-save writes the project file.
+const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
+
+/// Waits for `duration` without blocking the executor of the window.
+// shortcut: one sleeping thread for each change; use a timer of the runtime if changes come at a high rate.
+async fn delay(duration: Duration) {
+    let (sender, receiver) = oneshot::channel();
+    thread::spawn(move || {
+        thread::sleep(duration);
+        _ = sender.send(());
+    });
+    _ = receiver.await;
+}
+
+/// Asks the user what to do with the unsaved changes of the open roll.
+async fn ask_save_changes() -> SaveChoice {
+    let (save, discard, cancel) = ("Save", "Don't save", "Cancel");
+    let answer = rfd::AsyncMessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("Changes not saved")
+        .set_description("The roll has changes that are not saved. Save them before you continue?")
+        .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
+            save.to_owned(),
+            discard.to_owned(),
+            cancel.to_owned(),
+        ))
+        .show()
+        .await;
+    // Some platforms give the button label, others the standard result.
+    match answer {
+        rfd::MessageDialogResult::Yes => SaveChoice::Save,
+        rfd::MessageDialogResult::No => SaveChoice::Discard,
+        rfd::MessageDialogResult::Custom(label) if label == save => SaveChoice::Save,
+        rfd::MessageDialogResult::Custom(label) if label == discard => SaveChoice::Discard,
+        _ => SaveChoice::Cancel,
+    }
+}
+
+/// A project file has a name that ends with `.inverso.toml`, for example
+/// `roll.inverso.toml`.
+fn is_project_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with(".inverso.toml"))
+}
+
 fn error_banner(error: &str) -> Element<'_, Message> {
     container(
         row![
@@ -393,6 +617,7 @@ fn error_banner(error: &str) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
+    use inverso_core::{C41Params, DensityRange, FilmBase};
     use inverso_engine::SourceKind;
     use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 
@@ -445,8 +670,14 @@ mod tests {
                 Message::FrameView(frame_view::Message::BackToGrid),
                 Destination::RollGrid,
             ),
+            // The project folder does not exist, so the save fails and the
+            // app asks before it closes the roll.
             (
                 Message::RollGrid(roll_grid::Message::CloseRoll),
+                Destination::RollGrid,
+            ),
+            (
+                Message::UnsavedAnswered(Leave::CloseRoll, SaveChoice::Discard),
                 Destination::Welcome,
             ),
         ];
@@ -571,10 +802,176 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("inverso-app-{}", std::process::id()));
         let path = dir.join("settings.toml");
         let mut state = State::new(Settings::default(), Some(path.clone()));
-        let changed = Settings { version: 2 };
+        let changed = Settings {
+            version: 2,
+            ..Settings::default()
+        };
         let _ = state.perform(Action::SaveSettings(changed.clone()));
         assert_eq!(state.settings(), &changed);
         assert_eq!(Settings::load(&path), changed);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A temporary folder with the project file path of an analyzed roll.
+    fn analyzed_project(name: &str) -> Project {
+        let dir = std::env::temp_dir().join(format!("inverso-app-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let frames = (1..=2)
+            .map(|number| Frame::new(number, dir.join(format!("{number:02}.tif"))))
+            .collect();
+        let mut roll = Roll::new(FilmType::C41, FilmFormat::Mm35, frames);
+        roll.c41 = Some(C41Params {
+            film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
+            end_points: [
+                DensityRange::new(0.1, 1.9),
+                DensityRange::new(0.15, 2.1),
+                DensityRange::new(0.2, 2.5),
+            ],
+            reference_exposure: None,
+        });
+        Project {
+            roll,
+            file: dir.join(inverso_project::PROJECT_FILE_NAME),
+        }
+    }
+
+    #[test]
+    fn saved_project_opens_with_the_same_roll() {
+        let project = analyzed_project("round-trip");
+        let mut saved = state();
+        saved.project = Some(project.clone());
+
+        let _ = saved.update(Message::Save);
+        let mut opened = state();
+        let _ = opened.update(Message::Welcome(welcome::Message::ProjectChosen(Some(
+            project.file.clone(),
+        ))));
+
+        assert_eq!(opened.error(), None);
+        assert_eq!(opened.project(), Some(&project));
+        // An analyzed roll only renders its thumbnails.
+        assert_eq!(opened.destination(), Destination::Analysis);
+        assert_eq!(
+            opened.settings().recent_projects,
+            std::slice::from_ref(&project.file)
+        );
+        assert_eq!(
+            saved.settings().recent_projects,
+            std::slice::from_ref(&project.file)
+        );
+        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn only_the_last_change_is_auto_saved() {
+        let project = analyzed_project("auto-save");
+        let mut state = state();
+        state.project = Some(project.clone());
+
+        let _ = state.roll_changed();
+        let first = state.save_generation;
+        let _ = state.roll_changed();
+        let _ = state.update(Message::AutoSave(first));
+        assert!(!project.file.exists(), "an older change must not save");
+
+        let _ = state.update(Message::AutoSave(state.save_generation));
+        assert!(project.file.exists());
+        assert!(!state.unsaved);
+        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+    }
+
+    /// A state on the roll grid with an unsaved change and auto-save off.
+    fn unsaved_state(name: &str) -> (State, Project) {
+        let project = analyzed_project(name);
+        let mut state = state();
+        state.settings.auto_save = false;
+        state.project = Some(project.clone());
+        state.navigate(Destination::RollGrid);
+        let _ = state.roll_changed();
+        (state, project)
+    }
+
+    #[test]
+    fn close_with_unsaved_changes_waits_for_the_answer() {
+        let (mut state, project) = unsaved_state("ask");
+
+        let _ = state.update(Message::AutoSave(state.save_generation));
+        let _ = state.update(Message::RollGrid(roll_grid::Message::CloseRoll));
+
+        assert_eq!(state.destination(), Destination::RollGrid);
+        assert!(!project.file.exists());
+        let _ = state.update(Message::UnsavedAnswered(
+            Leave::CloseRoll,
+            SaveChoice::Cancel,
+        ));
+        assert_eq!(state.destination(), Destination::RollGrid);
+        assert!(state.unsaved);
+        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn save_answer_saves_then_closes_the_roll() {
+        let (mut state, project) = unsaved_state("answer-save");
+
+        let _ = state.update(Message::UnsavedAnswered(Leave::CloseRoll, SaveChoice::Save));
+
+        assert!(project.file.exists());
+        assert!(!state.unsaved);
+        assert_eq!(state.destination(), Destination::Welcome);
+        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn discard_answer_closes_without_save() {
+        let (mut state, project) = unsaved_state("answer-discard");
+
+        let _ = state.update(Message::UnsavedAnswered(
+            Leave::CloseRoll,
+            SaveChoice::Discard,
+        ));
+
+        assert!(!project.file.exists());
+        assert_eq!(state.destination(), Destination::Welcome);
+        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn close_with_auto_save_saves_without_asking() {
+        let (mut state, project) = unsaved_state("auto-close");
+        state.settings.auto_save = true;
+
+        let _ = state.update(Message::RollGrid(roll_grid::Message::CloseRoll));
+
+        assert!(project.file.exists());
+        assert_eq!(state.destination(), Destination::Welcome);
+        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn dropped_project_file_opens_the_project() {
+        let project = analyzed_project("drop");
+        inverso_project::save(&project.roll, &project.file).unwrap();
+        let mut state = state();
+
+        let _ = state.update(Message::FileDropped(project.file.clone()));
+
+        assert_eq!(state.project(), Some(&project));
+        assert_eq!(state.destination(), Destination::Analysis);
+        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn invalid_project_file_shows_an_error() {
+        let project = analyzed_project("invalid");
+        std::fs::write(&project.file, "not a project").unwrap();
+        let mut state = state();
+
+        let _ = state.update(Message::FileDropped(project.file.clone()));
+
+        assert!(state.error().is_some());
+        assert_eq!(state.destination(), Destination::Welcome);
+        assert!(state.project().is_none());
+        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
     }
 }

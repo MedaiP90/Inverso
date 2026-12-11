@@ -69,6 +69,8 @@ Packages are not signed. On macOS they are ad-hoc signed only.
   (can be turned off in the settings), Save button and Ctrl/Cmd+S, "Open
   project…", drop of a `roll.inverso.toml` on the window, and a list of the
   10 recent projects. A missing scan file shows as an error on its frame.
+- "Changes not saved" dialog (Save, Don't save, Cancel) before the app
+  closes the roll or the window with unsaved changes.
 
 ### Known limitations
 

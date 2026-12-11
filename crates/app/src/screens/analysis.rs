@@ -1,4 +1,5 @@
-//! Analysis of the roll, with progress.
+//! Analysis of the roll, with progress. The same screen renders the
+//! thumbnails of an opened project, which is already analyzed.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,7 +9,8 @@ use iced::futures::Stream;
 use iced::futures::channel::mpsc;
 use iced::widget::{button, center, column, image, progress_bar, text};
 use iced::{Center, Element, Task, task};
-use inverso_engine::{Analysis, Engine, Progress, Step};
+use inverso_core::LinearImage;
+use inverso_engine::{Analysis, Engine, Progress, RenderSize, Step};
 use inverso_project::Roll;
 
 use super::{Action, Destination, error_text};
@@ -24,6 +26,9 @@ pub struct State {
     /// The error that stopped the analysis.
     error: Option<String>,
     cancel: Arc<AtomicBool>,
+    /// Cancel goes back to the welcome screen (opened project), not to the
+    /// roll settings form (new roll).
+    opened_project: bool,
     /// Stops the stream of the analysis when the screen closes, so a late
     /// result cannot reach a newer analysis.
     _task: Option<task::Handle>,
@@ -58,11 +63,7 @@ impl Analyzed {
         let thumbnails = analysis
             .thumbnails
             .iter()
-            .map(|(index, thumbnail)| {
-                let rgba = encoded_to_rgba(thumbnail);
-                let handle = image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels);
-                (*index, handle)
-            })
+            .map(|(index, thumbnail)| (*index, thumbnail_handle(thumbnail)))
             .collect();
         let failures = analysis
             .failures
@@ -81,10 +82,25 @@ impl State {
     /// Starts the analysis of `roll` in the background.
     pub fn start(roll: Roll) -> (Self, Task<Message>) {
         let cancel = Arc::new(AtomicBool::new(false));
-        let stream = analyze(roll, Arc::clone(&cancel));
+        Self::run(analyze(roll, Arc::clone(&cancel)), cancel, false)
+    }
+
+    /// Renders the thumbnails of the analyzed `roll` of an opened project in
+    /// the background. The analysis does not run again.
+    pub fn open(roll: Roll) -> (Self, Task<Message>) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        Self::run(render_thumbnails(roll, Arc::clone(&cancel)), cancel, true)
+    }
+
+    fn run(
+        stream: impl Stream<Item = Event> + Send + 'static,
+        cancel: Arc<AtomicBool>,
+        opened_project: bool,
+    ) -> (Self, Task<Message>) {
         let (task, handle) = Task::run(stream, Message::Event).abortable();
         let state = Self {
             cancel,
+            opened_project,
             _task: Some(handle.abort_on_drop()),
             ..Self::default()
         };
@@ -95,7 +111,11 @@ impl State {
         match message {
             Message::Cancel => {
                 self.cancel.store(true, Ordering::Relaxed);
-                Action::Navigate(Destination::RollSettings)
+                Action::Navigate(if self.opened_project {
+                    Destination::Welcome
+                } else {
+                    Destination::RollSettings
+                })
             }
             Message::Event(Event::Progress(progress)) => {
                 self.progress = Some(progress);
@@ -118,9 +138,14 @@ impl State {
         let fraction = self.progress.map_or(0.0, |progress| {
             progress.done as f32 / progress.total.max(1) as f32
         });
+        let title = if self.opened_project {
+            "Opening the project"
+        } else {
+            "Analysis"
+        };
         center(
             column![
-                text("Analysis").size(24),
+                text(title).size(24),
                 progress_bar(0.0..=1.0, fraction),
                 text(status),
                 button(back).on_press(Message::Cancel),
@@ -153,6 +178,48 @@ pub fn analyze(mut roll: Roll, cancel: Arc<AtomicBool>) -> impl Stream<Item = Ev
         _ = sender.unbounded_send(Event::Done(done));
     });
     receiver
+}
+
+/// Renders a thumbnail of each frame of the analyzed `roll` on its own
+/// thread. A frame that cannot render, for example because its scan file is
+/// missing, becomes a frame error; the other frames continue.
+pub fn render_thumbnails(roll: Roll, cancel: Arc<AtomicBool>) -> impl Stream<Item = Event> {
+    let (sender, receiver) = mpsc::unbounded();
+    thread::spawn(move || {
+        let engine = Engine::default();
+        let total = roll.frames.len();
+        let mut thumbnails = Vec::new();
+        let mut failures = Vec::new();
+        for index in 0..total {
+            if cancel.load(Ordering::Relaxed) {
+                _ = sender.unbounded_send(Event::Done(Err("cancelled".to_owned())));
+                return;
+            }
+            match engine.render(&roll, index, RenderSize::LongSide(THUMBNAIL_LONG_SIDE)) {
+                Ok(rendered) => thumbnails.push((index, thumbnail_handle(&rendered.image))),
+                Err(error) => failures.push((index, error_text(error))),
+            }
+            let progress = Progress {
+                step: Step::Thumbnails,
+                done: index + 1,
+                total,
+            };
+            _ = sender.unbounded_send(Event::Progress(progress));
+        }
+        let analyzed = Analyzed {
+            roll,
+            thumbnails,
+            failures,
+        };
+        _ = sender.unbounded_send(Event::Done(Ok(Box::new(analyzed))));
+    });
+    receiver
+}
+
+/// Uploads an image with encoded output values as a thumbnail.
+fn thumbnail_handle(thumbnail: &LinearImage) -> image::Handle {
+    let rgba = encoded_to_rgba(thumbnail);
+    image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels)
 }
 
 fn progress_text(progress: Progress) -> String {
@@ -237,6 +304,37 @@ mod tests {
         let events: Vec<Event> = block_on(analyze(roll, Arc::new(AtomicBool::new(true))).collect());
 
         assert!(matches!(events.as_slice(), [Event::Done(Err(_))]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn missing_scan_file_on_open_is_a_frame_error() {
+        let dir = std::env::temp_dir().join(format!("inverso-app-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let events: Vec<Event> =
+            block_on(analyze(synthetic_roll(&dir), Arc::new(AtomicBool::new(false))).collect());
+        let Some(Event::Done(Ok(analyzed))) = events.last() else {
+            panic!("the analysis must give a roll: {events:?}");
+        };
+        let mut roll = analyzed.roll.clone();
+        roll.frames[1].source = dir.join("missing.tif");
+
+        let events: Vec<Event> =
+            block_on(render_thumbnails(roll.clone(), Arc::new(AtomicBool::new(false))).collect());
+
+        let Some(Event::Done(Ok(opened))) = events.last() else {
+            panic!("the open must give the roll: {events:?}");
+        };
+        assert_eq!(opened.roll, roll, "the open must not change the roll");
+        assert_eq!(opened.thumbnails.len(), 1);
+        assert_eq!(opened.thumbnails[0].0, 0);
+        assert_eq!(opened.failures.len(), 1);
+        assert_eq!(opened.failures[0].0, 1);
+        assert!(
+            opened.failures[0].1.contains("missing.tif"),
+            "the error must name the file: {}",
+            opened.failures[0].1
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

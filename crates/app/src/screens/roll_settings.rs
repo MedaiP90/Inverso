@@ -233,6 +233,16 @@ impl State {
                 .spacing(8),
             );
         }
+        // The project is saved after the analysis, so an existing file is replaced.
+        if let Some(file) = self.project_file().filter(|file| file.exists()) {
+            form = form.push(
+                text(format!(
+                    "{} already exists: \"Analyze\" replaces it. To keep it, use \"Open project…\" on the start screen.",
+                    file.display()
+                ))
+                .style(text::warning),
+            );
+        }
         let analyze = button("Analyze").on_press_maybe(self.project().map(|_| Message::Analyze));
         form = form.push(row![button("Back").on_press(Message::Back), analyze].spacing(12));
         scrollable(form.padding(16).width(Length::Fill)).into()

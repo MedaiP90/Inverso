@@ -15,6 +15,8 @@ fn main() -> iced::Result {
         State::view,
     )
     .title("Inverso")
+    // The app asks about unsaved changes before it closes.
+    .exit_on_close_request(false)
     .font(ICON_FONT_BYTES)
     .subscription(State::subscription)
     .theme(State::theme)

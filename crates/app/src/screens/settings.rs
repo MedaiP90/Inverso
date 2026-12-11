@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use iced::widget::{button, center, column, text};
+use iced::widget::{button, center, checkbox, column, text};
 use iced::{Center, Element};
 
 use super::Action;
@@ -17,6 +17,7 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub enum Message {
     Back,
+    AutoSaveToggled(bool),
 }
 
 impl State {
@@ -28,6 +29,10 @@ impl State {
     pub fn update(&mut self, message: Message) -> Action<Message> {
         match message {
             Message::Back => Action::Back,
+            Message::AutoSaveToggled(auto_save) => {
+                self.settings.auto_save = auto_save;
+                Action::SaveSettings(self.settings.clone())
+            }
         }
     }
 
@@ -40,6 +45,9 @@ impl State {
             column![
                 text("Settings").size(24),
                 text(format!("Settings version: {}", self.settings.version)),
+                checkbox(self.settings.auto_save)
+                    .label("Save the project automatically")
+                    .on_toggle(Message::AutoSaveToggled),
                 text(path),
                 button("Back").on_press(Message::Back),
             ]
