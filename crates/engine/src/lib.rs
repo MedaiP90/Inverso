@@ -9,7 +9,8 @@ use std::path::Path;
 pub use engine::{Engine, EngineOptions, ExportReport, Progress, detect_images};
 pub use error::{EngineError, FrameError, FrameFailure};
 pub use inverso_detect::{
-    ConfidenceFactors, DetectionFlag, FrameGeometry, Polarity, RollDetection, RollMedians, Side,
+    ConfidenceFactors, DetectionFlag, FrameGeometry, FrameMasks, Mask, Polarity, RollDetection,
+    RollMedians, Side,
 };
 pub use inverso_io::{
     DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,

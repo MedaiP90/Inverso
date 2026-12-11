@@ -10,8 +10,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    DebugRun, DetectParams, DetectionFlag, FrameFormat, FrameGeometry, Mask, Polarity, Proxy,
-    RollEstimates, Side, detect_proxy,
+    DebugRun, DetectParams, DetectionFlag, FrameFormat, FrameGeometry, FrameMasks, Mask, Polarity,
+    Proxy, RollEstimates, Side, detect_proxy,
 };
 
 /// Smallest roll for the consensus. With fewer frames the median is not reliable.
@@ -81,6 +81,8 @@ struct FirstPass {
     film_base: Option<[f32; CHANNELS]>,
     /// Holder mask, only if the holder is separated from the rebate.
     holder: Option<Mask>,
+    /// All masks of the run, only if the caller asks for them.
+    masks: Option<FrameMasks>,
 }
 
 /// Detects the rotation and the crop of all frames of a roll.
@@ -116,6 +118,59 @@ pub fn detect_roll(
     debug_dir: Option<&Path>,
     progress: impl Fn(usize, usize) + Sync,
 ) -> RollDetection {
+    run_roll(
+        frame_count,
+        load,
+        polarity,
+        format,
+        params,
+        debug_dir,
+        progress,
+        false,
+    )
+    .0
+}
+
+/// Runs [`detect_roll`] and also returns the masks of each frame: the masks
+/// of the detection run whose geometry the frame keeps (first or second
+/// pass), in proxy pixels. `None` for a frame without a geometry. The masks
+/// are in memory for all frames at once, so only the dataset metrics use it.
+pub fn detect_roll_with_masks(
+    frame_count: usize,
+    load: impl Fn(usize) -> Option<LinearImage> + Sync,
+    polarity: Polarity,
+    format: FrameFormat,
+    params: &DetectParams,
+    progress: impl Fn(usize, usize) + Sync,
+) -> (RollDetection, Vec<Option<FrameMasks>>) {
+    run_roll(
+        frame_count,
+        load,
+        polarity,
+        format,
+        params,
+        None,
+        progress,
+        true,
+    )
+}
+
+/// Body of [`detect_roll`]. With `keep_masks`, it also returns the masks of
+/// each frame; else that list has only `None`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments of detect_roll plus one switch"
+)]
+fn run_roll(
+    frame_count: usize,
+    load: impl Fn(usize) -> Option<LinearImage> + Sync,
+    polarity: Polarity,
+    format: FrameFormat,
+    params: &DetectParams,
+    debug_dir: Option<&Path>,
+    progress: impl Fn(usize, usize) + Sync,
+    keep_masks: bool,
+) -> (RollDetection, Vec<Option<FrameMasks>>) {
     if cfg!(not(feature = "debug-images")) && debug_dir.is_some() {
         tracing::warn!("debug images need the `debug-images` feature: none are written");
     }
@@ -131,15 +186,19 @@ pub fn detect_roll(
         detect(index, 1, RollEstimates::default()).map(|(geometry, masks)| FirstPass {
             geometry,
             film_base: masks.film_base,
-            holder: masks.holder_separated.then_some(masks.holder),
+            holder: masks.holder_separated.then(|| masks.holder.clone()),
+            masks: keep_masks.then_some(masks),
         })
     });
     let film_base = roll_film_base(&first);
     let holder = roll_holder(&first);
-    let mut frames: Vec<Option<FrameGeometry>> = first
+    let (mut frames, mut masks): (Vec<Option<FrameGeometry>>, Vec<Option<FrameMasks>>) = first
         .into_iter()
-        .map(|pass| pass.map(|pass| pass.geometry))
-        .collect();
+        .map(|pass| match pass {
+            Some(pass) => (Some(pass.geometry), pass.masks),
+            None => (None, None),
+        })
+        .unzip();
 
     let local = local_medians(&frames);
     let estimates = |index: usize| RollEstimates {
@@ -157,25 +216,28 @@ pub fn detect_roll(
         })
         .collect();
     let second = run_parallel(&retry, &progress, |index| {
-        detect(index, 2, estimates(index)).map(|(geometry, _)| geometry)
+        detect(index, 2, estimates(index))
+            .map(|(geometry, frame_masks)| (geometry, keep_masks.then_some(frame_masks)))
     });
-    for (index, geometry) in retry.into_iter().zip(second) {
+    for (index, result) in retry.into_iter().zip(second) {
         // The roll estimates can also be wrong for a frame (for example an
         // exposure change of the film base): keep the better result.
-        if let (Some(old), Some(new)) = (&mut frames[index], geometry)
+        if let (Some(old), Some((new, new_masks))) = (&mut frames[index], result)
             && new.confidence > old.confidence
         {
             *old = new;
+            masks[index] = new_masks;
         }
     }
 
     let medians = apply_consensus(&mut frames, params.outlier_mad_factor);
     tracing::info!(frames = frame_count, ?film_base, ?medians, "roll detected");
-    RollDetection {
+    let detection = RollDetection {
         frames,
         medians,
         film_base,
-    }
+    };
+    (detection, masks)
 }
 
 /// Runs `work` on each index in parallel and reports the progress.
@@ -527,6 +589,7 @@ mod tests {
                 geometry: frame(0.0, CROP).unwrap(),
                 film_base: None,
                 holder: Some(Mask::from_fn(2, 2, |index| marked.contains(&index))),
+                masks: None,
             })
         };
         let first = [pass(&[0, 1]), pass(&[0]), pass(&[0, 2])];
@@ -541,6 +604,7 @@ mod tests {
                 geometry: frame(0.0, CROP).unwrap(),
                 film_base: None,
                 holder: Some(Mask::new(width, 2)),
+                masks: None,
             })
         };
         assert_eq!(roll_holder(&[pass(2), pass(3)]), None);
@@ -609,5 +673,36 @@ mod tests {
         assert!(roll.frames[0].is_some());
         assert!(roll.frames[1].is_none());
         assert_eq!(roll.medians, None);
+    }
+
+    #[test]
+    fn masks_come_with_the_geometry_of_each_frame() {
+        let image = SceneBuilder::new(Polarity::Negative).build().image;
+        let load = |index| (index == 0).then(|| image.clone());
+        let params = DetectParams::default();
+        let plain = detect_roll(
+            2,
+            load,
+            Polarity::Negative,
+            FrameFormat::Mm35,
+            &params,
+            None,
+            |_, _| {},
+        );
+
+        let (roll, masks) = detect_roll_with_masks(
+            2,
+            load,
+            Polarity::Negative,
+            FrameFormat::Mm35,
+            &params,
+            |_, _| {},
+        );
+
+        assert_eq!(roll, plain);
+        let first = masks[0].as_ref().unwrap();
+        assert!(first.rebate.count() > 0);
+        assert!(first.rebate.same_size(&first.holder));
+        assert!(masks[1].is_none());
     }
 }

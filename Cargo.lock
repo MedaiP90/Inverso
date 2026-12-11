@@ -1897,6 +1897,8 @@ dependencies = [
  "inverso-engine",
  "inverso-project",
  "inverso-testdata",
+ "serde",
+ "serde_json",
  "tracing",
  "tracing-subscriber",
 ]

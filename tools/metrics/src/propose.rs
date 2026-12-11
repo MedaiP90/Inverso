@@ -21,7 +21,7 @@ pub fn run(rolls_dir: &Path) -> anyhow::Result<()> {
             println!("{}: skipped, annotations.json exists", roll.id);
             continue;
         }
-        let detection = roll.detect()?;
+        let (detection, _) = roll.detect()?;
         let annotations = to_annotations(&roll, &detection.frames);
         write_json(&path, &annotations)?;
         println!(

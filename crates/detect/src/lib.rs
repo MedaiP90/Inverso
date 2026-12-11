@@ -16,7 +16,7 @@ mod validate;
 #[cfg(test)]
 mod test_scene;
 
-pub use consensus::{RollDetection, RollMedians, detect_roll};
+pub use consensus::{RollDetection, RollMedians, detect_roll, detect_roll_with_masks};
 pub use fit::{FrameFit, Line, SideFit, fit_frame, fit_side};
 pub use gradient::Gradients;
 pub use mask::Mask;

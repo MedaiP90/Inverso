@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use inverso_engine::RollDetection;
+use inverso_engine::{FrameMasks, RollDetection};
 use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 use inverso_testdata::{Process, RollInfo, read_json, read_proxy};
 
@@ -48,14 +48,13 @@ impl DatasetRoll {
             .unwrap_or_default()
     }
 
-    /// Runs the roll detection of the engine analysis on the proxies.
-    ///
-    /// A proxy that cannot be read is logged and gets no geometry.
+    /// Makes the project roll that the engine analysis would use for these
+    /// proxies, with default settings.
     ///
     /// # Errors
     ///
     /// Returns an error if the engine does not support the film process.
-    pub fn detect(&self) -> anyhow::Result<RollDetection> {
+    pub fn project_roll(&self) -> anyhow::Result<Roll> {
         let film = match self.info.process {
             // The engine handles B&W negatives with the C-41 settings.
             Process::C41 | Process::BlackAndWhite => FilmType::C41,
@@ -67,15 +66,29 @@ impl DatasetRoll {
             .zip(1..)
             .map(|(path, number)| Frame::new(number, path))
             .collect();
-        let roll = Roll::new(film, FilmFormat::Mm35, frames);
-        Ok(inverso_engine::detect_images(&roll, |index| {
-            let path = &self.proxies[index];
-            read_proxy(path)
-                .inspect_err(
-                    |error| tracing::warn!(path = %path.display(), %error, "frame skipped"),
-                )
-                .ok()
-        }))
+        Ok(Roll::new(film, FilmFormat::Mm35, frames))
+    }
+
+    /// Runs the roll detection of the engine analysis on the proxies. It
+    /// also returns the final masks of each frame.
+    ///
+    /// A proxy that cannot be read is logged and gets no geometry.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the engine does not support the film process.
+    pub fn detect(&self) -> anyhow::Result<(RollDetection, Vec<Option<FrameMasks>>)> {
+        Ok(inverso_engine::detect_images(
+            &self.project_roll()?,
+            |index| {
+                let path = &self.proxies[index];
+                read_proxy(path)
+                    .inspect_err(
+                        |error| tracing::warn!(path = %path.display(), %error, "frame skipped"),
+                    )
+                    .ok()
+            },
+        ))
     }
 }
 

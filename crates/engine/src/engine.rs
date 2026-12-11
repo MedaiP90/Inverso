@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use inverso_core::{C41Params, DensityHistogram, FilmBase, LinearImage, density};
-use inverso_detect::{DetectParams, FrameFormat, Polarity, RollDetection};
+use inverso_detect::{DetectParams, FrameFormat, FrameMasks, Polarity, RollDetection};
 use inverso_io::TiffOptions;
 use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 use rayon::prelude::*;
@@ -289,16 +289,26 @@ impl Engine {
 /// Runs the roll detection on the analysis copies of the frames. A frame
 /// without a copy (it failed) gets no geometry.
 fn detect_proxies(roll: &Roll, stats: &[(usize, FrameStats)]) -> RollDetection {
-    detect_images(roll, |index| {
-        stats
-            .iter()
-            .find(|(frame, _)| *frame == index)
-            .map(|(_, frame)| frame.proxy.clone())
-    })
+    let (polarity, format) = detection_kind(roll);
+    inverso_detect::detect_roll(
+        roll.frames.len(),
+        |index| {
+            stats
+                .iter()
+                .find(|(frame, _)| *frame == index)
+                .map(|(_, frame)| frame.proxy.clone())
+        },
+        polarity,
+        format,
+        &roll.detect_params,
+        None,
+        |_, _| {},
+    )
 }
 
 /// Runs the roll detection of [`Engine::analyze`] on images that are already
-/// decoded: the polarity, the format, and the parameters come from `roll`.
+/// decoded, and also returns the final masks of each frame. The polarity,
+/// the format, and the parameters come from `roll`, as in the analysis.
 ///
 /// `load` gives the flat-fielded linear image of the frame at an index in
 /// `roll.frames`, or `None` for a frame that cannot be used. The test
@@ -307,15 +317,14 @@ fn detect_proxies(roll: &Roll, stats: &[(usize, FrameStats)]) -> RollDetection {
 pub fn detect_images(
     roll: &Roll,
     load: impl Fn(usize) -> Option<LinearImage> + Sync,
-) -> RollDetection {
+) -> (RollDetection, Vec<Option<FrameMasks>>) {
     let (polarity, format) = detection_kind(roll);
-    inverso_detect::detect_roll(
+    inverso_detect::detect_roll_with_masks(
         roll.frames.len(),
         load,
         polarity,
         format,
         &roll.detect_params,
-        None,
         |_, _| {},
     )
 }
