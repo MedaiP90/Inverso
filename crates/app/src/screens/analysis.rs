@@ -195,9 +195,9 @@ pub fn render_thumbnails(roll: Roll, cancel: Arc<AtomicBool>) -> impl Stream<Ite
                 _ = sender.unbounded_send(Event::Done(Err("cancelled".to_owned())));
                 return;
             }
-            match engine.render(&roll, index, RenderSize::LongSide(THUMBNAIL_LONG_SIDE)) {
-                Ok(rendered) => thumbnails.push((index, thumbnail_handle(&rendered.image))),
-                Err(error) => failures.push((index, error_text(error))),
+            match render_thumbnail(&engine, &roll, index) {
+                Ok(thumbnail) => thumbnails.push((index, thumbnail)),
+                Err(error) => failures.push((index, error)),
             }
             let progress = Progress {
                 step: Step::Thumbnails,
@@ -214,6 +214,39 @@ pub fn render_thumbnails(roll: Roll, cancel: Arc<AtomicBool>) -> impl Stream<Ite
         _ = sender.unbounded_send(Event::Done(Ok(Box::new(analyzed))));
     });
     receiver
+}
+
+/// A thumbnail that rendered again after an edit: the frame index, the
+/// edit generation that the render used, and the thumbnail or the error.
+pub type Rerendered = (usize, u64, Result<image::Handle, String>);
+
+/// Renders the thumbnails of `frames` (frame index and edit generation)
+/// again on its own thread, one frame after the other. A set `cancel` stops
+/// it before the next frame.
+pub fn rerender_thumbnails(
+    roll: Roll,
+    frames: Vec<(usize, u64)>,
+    cancel: Arc<AtomicBool>,
+) -> impl Stream<Item = Rerendered> {
+    let (sender, receiver) = mpsc::unbounded();
+    thread::spawn(move || {
+        let engine = Engine::default();
+        for (index, generation) in frames {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let thumbnail = render_thumbnail(&engine, &roll, index);
+            _ = sender.unbounded_send((index, generation, thumbnail));
+        }
+    });
+    receiver
+}
+
+fn render_thumbnail(engine: &Engine, roll: &Roll, index: usize) -> Result<image::Handle, String> {
+    engine
+        .render(roll, index, RenderSize::LongSide(THUMBNAIL_LONG_SIDE))
+        .map(|rendered| thumbnail_handle(&rendered.image))
+        .map_err(error_text)
 }
 
 /// Uploads an image with encoded output values as a thumbnail.

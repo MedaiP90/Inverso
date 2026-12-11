@@ -8,10 +8,11 @@ use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{button, center, column, container, image, row, space, stack, text, toggler};
 use iced::{Color, Element, Length, Point, Rectangle, Size, Task, Theme, border};
-use inverso_engine::{Engine, RenderSize};
+use inverso_engine::{Engine, RenderSize, effective_params};
 use inverso_project::Roll;
 
 use super::{Action, Destination, error_text};
+use crate::edit::Command;
 use crate::preview::{encoded_to_rgba, to_rgba_preview};
 use crate::widgets::{Crop, CropOverlay, ImageView, Viewport};
 
@@ -64,6 +65,8 @@ pub struct State {
     viewport: Viewport,
     overlay: CropOverlay,
     grid: bool,
+    /// Copied settings exist, so "Paste" can work.
+    can_paste: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +81,10 @@ pub enum Message {
     ViewportChanged(Viewport),
     Rendered(Request, Result<Shown, String>),
     Keyboard(keyboard::Event),
+    CopySettings,
+    PasteSettings,
+    ResetToAutomatic,
+    ApplyToRoll,
 }
 
 impl State {
@@ -101,6 +108,7 @@ impl State {
             viewport: Viewport::fit(),
             overlay,
             grid: false,
+            can_paste: false,
         };
         let task = state.ask(wanted);
         (state, task)
@@ -129,6 +137,12 @@ impl State {
             Message::ViewportChanged(viewport) => self.set_viewport(viewport),
             Message::Rendered(request, result) => return self.finish(request, result),
             Message::Keyboard(event) => return self.key(event),
+            Message::CopySettings => return Action::CopySettings(self.wanted.frame),
+            Message::PasteSettings => return Action::PasteSettings(vec![self.wanted.frame]),
+            Message::ResetToAutomatic => {
+                return Action::Edit(Command::reset([self.wanted.frame]));
+            }
+            Message::ApplyToRoll => return Action::ApplyToRoll(self.wanted.frame),
         };
         Action::Run(task)
     }
@@ -143,6 +157,25 @@ impl State {
     /// Index of the frame that the view shows or loads.
     pub fn frame(&self) -> usize {
         self.wanted.frame
+    }
+
+    /// Turns the "Paste" button on or off.
+    pub fn set_can_paste(&mut self, can_paste: bool) {
+        self.can_paste = can_paste;
+    }
+
+    /// Takes the roll after an edit. If the edit changed the frame on
+    /// screen, its image renders again; the old image stays until then.
+    pub fn set_roll(&mut self, roll: Roll, affected: &[usize]) -> Task<Message> {
+        self.roll = roll;
+        if !affected.contains(&self.wanted.frame) {
+            return Task::none();
+        }
+        if let Some(crop) = self.frame_crop(self.wanted.frame) {
+            self.overlay.set_crop(crop);
+        }
+        self.queued = Some(self.wanted);
+        self.start_queued()
     }
 }
 
@@ -230,9 +263,30 @@ impl State {
             ]
             .spacing(8),
             text(zoom),
+            self.edit_buttons(),
         ]
         .spacing(12)
         .width(PANEL_WIDTH)
+        .into()
+    }
+
+    fn edit_buttons(&self) -> Element<'_, Message> {
+        let has_overrides = self
+            .roll
+            .frames
+            .get(self.wanted.frame)
+            .is_some_and(|frame| !frame.overrides.is_empty());
+        let changed = |message| has_overrides.then_some(message);
+        column![
+            row![
+                button("Copy settings").on_press(Message::CopySettings),
+                button("Paste").on_press_maybe(self.can_paste.then_some(Message::PasteSettings)),
+            ]
+            .spacing(8),
+            button("Reset to automatic").on_press_maybe(changed(Message::ResetToAutomatic)),
+            button("Apply to roll").on_press_maybe(changed(Message::ApplyToRoll)),
+        ]
+        .spacing(8)
         .into()
     }
 
@@ -242,7 +296,8 @@ impl State {
     }
 
     fn frame_crop(&self, frame: usize) -> Option<Crop> {
-        let (rect, angle_degrees) = self.roll.frame_crop(self.roll.frames.get(frame)?)?;
+        let (rect, angle_degrees) =
+            effective_params(&self.roll, self.roll.frames.get(frame)?).crop?;
         Some(Crop {
             rect: Rectangle::new(
                 Point::new(rect.x, rect.y),

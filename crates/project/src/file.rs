@@ -11,7 +11,7 @@ use crate::roll::Roll;
 pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 
 /// Version of the project file format that this code writes and reads.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Error of the project file save and load.
 #[derive(Debug, thiserror::Error)]
@@ -134,10 +134,13 @@ pub fn load(path: &Path) -> Result<Roll, ProjectError> {
 /// Changes the content of a project file of an older format `version` to
 /// the current format.
 fn migrate(file: &mut toml::Table, version: u32) {
-    // Version 2 adds only optional fields (the frame geometry and the
-    // detection settings), so a version 1 file keeps all its data: a stored
-    // analysis stays valid, and its frames have no detected crop.
-    if version < 2 {
+    // Version 2 adds the frame geometry and the detection settings, and
+    // version 3 the frame overrides and the roll corrections. Both add only
+    // optional fields, so an older file keeps all its data: a stored
+    // analysis stays valid, its frames have no detected crop and no
+    // overrides. Older versions of Inverso refuse version 3, because their
+    // save would drop the overrides.
+    if version < SCHEMA_VERSION {
         file.insert("schema_version".into(), i64::from(SCHEMA_VERSION).into());
     }
 }
@@ -200,7 +203,9 @@ mod tests {
     use inverso_detect::{ConfidenceFactors, DetectionFlag, FrameGeometry, RollMedians, Side};
 
     use super::*;
-    use crate::roll::{FilmFormat, FilmType, Frame};
+    use crate::roll::{
+        CropOffset, DustCorrections, FilmFormat, FilmType, Frame, FrameOverrides, Orientation,
+    };
 
     fn test_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("inverso-project-{name}"));
@@ -258,6 +263,23 @@ mod tests {
             crop,
             edges: [0.1, 0.12, 0.1, 0.1],
         });
+        roll.crop_offset = Some(CropOffset {
+            x: -0.01,
+            width: 0.02,
+            rotation: 0.1,
+            ..CropOffset::default()
+        });
+        roll.exposure = 0.5;
+        roll.frames[1].overrides = FrameOverrides {
+            rotation: Some(0.3),
+            crop: Some(crop),
+            orientation: Some(Orientation::Cw90),
+            exposure: Some(-0.25),
+            temperature: Some(0.1),
+            tint: Some(-0.1),
+            dust_removal: Some(false),
+            dust_corrections: Some(DustCorrections::default()),
+        };
         roll.c41 = Some(C41Params {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
             end_points: [
@@ -279,7 +301,7 @@ mod tests {
         save(&roll, &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
-        assert!(text.starts_with("schema_version = 2\n"), "{text}");
+        assert!(text.starts_with("schema_version = 3\n"), "{text}");
         assert!(text.contains("source = \"scans/001.raf\""), "{text}");
         assert!(text.contains("flat_field = \"../flat.raf\""), "{text}");
         assert!(text.contains("rotation = -0.5"), "{text}");
@@ -314,8 +336,55 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 2\n")
+                .starts_with("schema_version = 3\n")
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn version_2_file_loads_without_overrides() {
+        let dir = test_dir("version-2");
+        let path = dir.join(PROJECT_FILE_NAME);
+        let text = "schema_version = 2\n\
+            film = \"c41\"\n\
+            format = \"35mm\"\n\
+            [[frames]]\nnumber = 1\nsource = \"scans/001.raf\"\n";
+        fs::write(&path, text).unwrap();
+
+        let roll = load(&path).unwrap();
+
+        assert!(roll.frames[0].overrides.is_empty());
+        assert_eq!((roll.crop_offset, roll.exposure), (None, 0.0));
+        save(&roll, &path).unwrap();
+        assert!(
+            fs::read_to_string(&path)
+                .unwrap()
+                .starts_with("schema_version = 3\n")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn overrides_write_only_the_set_fields() {
+        let dir = test_dir("overrides");
+        let path = dir.join(PROJECT_FILE_NAME);
+        let mut roll = Roll::new(
+            FilmType::C41,
+            FilmFormat::Mm35,
+            vec![
+                Frame::new(1, dir.join("1.raf")),
+                Frame::new(2, dir.join("2.raf")),
+            ],
+        );
+        roll.frames[1].overrides.exposure = Some(0.5);
+
+        save(&roll, &path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+
+        let (_, overrides) = text.split_once("[frames.overrides]\n").unwrap();
+        assert_eq!(overrides.trim(), "exposure = 0.5", "{text}");
+        assert_eq!(text.matches("overrides").count(), 1, "{text}");
+        assert_eq!(load(&path).unwrap(), roll);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -335,14 +404,14 @@ mod tests {
     fn load_refuses_a_newer_schema_version() {
         let dir = test_dir("future");
         let path = dir.join(PROJECT_FILE_NAME);
-        fs::write(&path, "schema_version = 3\nnew_field = true\n").unwrap();
+        fs::write(&path, "schema_version = 4\nnew_field = true\n").unwrap();
 
         let result = load(&path);
 
         assert!(
             matches!(
                 result,
-                Err(ProjectError::UnsupportedVersion { found: 3, .. })
+                Err(ProjectError::UnsupportedVersion { found: 4, .. })
             ),
             "{result:?}"
         );

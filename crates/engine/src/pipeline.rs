@@ -11,6 +11,7 @@ use inverso_core::{
 use inverso_project::{Frame, Roll};
 
 use crate::error::{EngineError, FrameError};
+use crate::params::effective_params;
 
 /// Size of a rendered image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,11 +139,11 @@ pub(crate) fn frame_stats(
     })
 }
 
-/// Cuts the crop of `frame` (manual or detected) from `image`, a full scan
+/// Cuts the crop of `frame` (see [`effective_params`]) from `image`, a full scan
 /// at any scale. A crop that is taller than it is wide turns 90° clockwise,
 /// so the long side is horizontal.
 pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> LinearImage {
-    let image = match roll.frame_crop(frame) {
+    let image = match effective_params(roll, frame).crop {
         Some((rect, angle_deg)) => crop_rotate(&image, rect, angle_deg),
         None => image,
     };

@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use iced::Task;
 use inverso_project::Roll;
 
+use crate::edit::Command;
 use crate::settings::Settings;
 
 /// A roll and the path of its project file.
@@ -58,6 +59,19 @@ pub enum Action<M> {
     SaveProject,
     /// Close the open roll and show the welcome screen.
     CloseRoll,
+    /// Apply an edit of the open roll as one undo step.
+    Edit(Command),
+    /// Apply one step of a continuous drag; see [`Action::DragEnd`].
+    Drag(Command),
+    /// End the drag: its steps make one undo step.
+    DragEnd,
+    /// Copy the overrides of the frame at this index.
+    CopySettings(usize),
+    /// Paste the copied overrides to the frames at these indices.
+    PasteSettings(Vec<usize>),
+    /// Ask the user, then move the overrides of the frame at this index to
+    /// the roll.
+    ApplyToRoll(usize),
 }
 
 impl<M: Send + 'static> Action<M> {
@@ -76,6 +90,12 @@ impl<M: Send + 'static> Action<M> {
             Self::OpenProject(file) => Action::OpenProject(file),
             Self::SaveProject => Action::SaveProject,
             Self::CloseRoll => Action::CloseRoll,
+            Self::Edit(command) => Action::Edit(command),
+            Self::Drag(command) => Action::Drag(command),
+            Self::DragEnd => Action::DragEnd,
+            Self::CopySettings(frame) => Action::CopySettings(frame),
+            Self::PasteSettings(frames) => Action::PasteSettings(frames),
+            Self::ApplyToRoll(frame) => Action::ApplyToRoll(frame),
         }
     }
 }

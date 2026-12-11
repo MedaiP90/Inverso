@@ -14,6 +14,7 @@ use inverso_engine::{DetectionFlag, FrameGeometry};
 use inverso_project::Frame;
 
 use super::Action;
+use crate::edit::Command;
 use crate::theme::{Icon, icon};
 
 /// Width of a tile in logical pixels.
@@ -79,6 +80,8 @@ pub struct State {
     /// Tiles in display order: frames to check first, then by frame number.
     tiles: Vec<Tile>,
     only_to_check: bool,
+    /// Copied settings exist, so "Paste settings" can work.
+    can_paste: bool,
     /// Indices of the selected frames.
     selection: BTreeSet<usize>,
     /// Start of a Shift range: the last frame selected without Shift.
@@ -107,6 +110,9 @@ pub enum Message {
     Resized(f32),
     /// The grid scrolled or changed size: top offset and visible height.
     Scrolled(f32, f32),
+    CopySettings,
+    PasteSettings,
+    ResetToAutomatic,
 }
 
 impl State {
@@ -116,6 +122,7 @@ impl State {
         Self {
             tiles,
             only_to_check: false,
+            can_paste: false,
             selection: BTreeSet::new(),
             anchor: None,
             focus: None,
@@ -130,6 +137,23 @@ impl State {
         &self.selection
     }
 
+    /// The "Paste settings" button can be on.
+    pub fn can_paste(&self) -> bool {
+        self.can_paste
+    }
+
+    /// Turns the "Paste settings" button on or off.
+    pub fn set_can_paste(&mut self, can_paste: bool) {
+        self.can_paste = can_paste;
+    }
+
+    /// Shows a new thumbnail of the frame at `index`.
+    pub fn set_thumbnail(&mut self, index: usize, thumbnail: image::Handle) {
+        if let Some(tile) = self.tiles.iter_mut().find(|tile| tile.index == index) {
+            tile.thumbnail = Some(thumbnail);
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Action<Message> {
         match message {
             Message::CloseRoll => return Action::CloseRoll,
@@ -140,11 +164,23 @@ impl State {
             Message::Resized(width) => self.columns = columns(width),
             Message::Scrolled(top, height) => self.viewport = Some((top, height)),
             Message::Keyboard(event) => return self.key(event),
+            Message::CopySettings => {
+                if let Some(&frame) = self.selection.first() {
+                    return Action::CopySettings(frame);
+                }
+            }
+            Message::PasteSettings => {
+                return Action::PasteSettings(self.selection.iter().copied().collect());
+            }
+            Message::ResetToAutomatic => {
+                return Action::Edit(Command::reset(self.selection.iter().copied()));
+            }
         }
         Action::None
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        let any_selected = !self.selection.is_empty();
         let header = row![
             button("Close roll").on_press(Message::CloseRoll),
             button("Save").on_press(Message::Save),
@@ -152,6 +188,13 @@ impl State {
                 .label("Show only frames to check")
                 .on_toggle(Message::OnlyToCheckToggled),
             space().width(Fill),
+            button("Copy settings")
+                .on_press_maybe((self.selection.len() == 1).then_some(Message::CopySettings)),
+            button("Paste settings").on_press_maybe(
+                (any_selected && self.can_paste).then_some(Message::PasteSettings),
+            ),
+            button("Reset to automatic")
+                .on_press_maybe(any_selected.then_some(Message::ResetToAutomatic)),
             text(format!("{} selected", self.selection.len())),
         ]
         .spacing(12)

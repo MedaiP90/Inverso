@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -11,7 +13,9 @@ use iced::keyboard::Key;
 use iced::theme::Mode;
 use iced::widget::{button, column, container, image, row, text};
 use iced::{Element, Event, Length, Subscription, Task, Theme, event, keyboard, system, window};
+use inverso_project::{FrameOverrides, Roll};
 
+use crate::edit::{Command, History};
 use crate::screens::{
     Action, Destination, Project, analysis, error_text, frame_view, roll_grid, roll_settings,
     settings, welcome,
@@ -47,11 +51,21 @@ pub struct State {
     before_analysis: Option<roll_settings::State>,
     /// The roll grid while the frame view shows, so the selection stays.
     before_frame_view: Option<roll_grid::State>,
-    /// Version of the roll parameters. Each change of the parameters
-    /// increases it, so old thumbnails are not used.
-    params_version: u64,
-    /// Thumbnails of the open roll, by frame index and parameter version.
-    thumbnails: HashMap<(usize, u64), image::Handle>,
+    /// Thumbnails of the open roll, by frame index. A stale thumbnail stays
+    /// until its new render is ready.
+    thumbnails: HashMap<usize, image::Handle>,
+    /// Frames whose thumbnail is older than the roll: the edit generation
+    /// of the last change of each.
+    stale: HashMap<usize, u64>,
+    /// Increases with each edit. Only the last edit of a quick series
+    /// starts the thumbnail render.
+    edit_generation: u64,
+    /// Stops the running thumbnail render when a newer one starts.
+    rerender_cancel: Arc<AtomicBool>,
+    /// Undo and redo of the edits of the open roll.
+    history: History,
+    /// Overrides that "Copy settings" copied.
+    clipboard: Option<FrameOverrides>,
     /// Frames that failed in the last analysis: index and error text.
     frame_errors: Vec<(usize, String)>,
     /// Follows the light or dark mode of the system.
@@ -86,6 +100,20 @@ pub enum Message {
     CloseRequested,
     /// The answer to the "changes not saved" dialog before `Leave`.
     UnsavedAnswered(Leave, SaveChoice),
+    /// Ctrl/Cmd+C: copy the settings of the frame on screen or of the
+    /// selected frame.
+    Copy,
+    /// Ctrl/Cmd+V: paste the copied settings.
+    Paste,
+    /// Ctrl/Cmd+Z.
+    Undo,
+    /// Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y.
+    Redo,
+    /// The answer to the "Apply to roll" question for the frame at this index.
+    ApplyToRollAnswered(usize, bool),
+    /// The render delay after the edit with this generation ended.
+    RenderStale(u64),
+    ThumbnailRendered(analysis::Rerendered),
 }
 
 /// A step that closes the open roll: its unsaved changes are lost after it.
@@ -134,8 +162,12 @@ impl State {
             project: None,
             before_analysis: None,
             before_frame_view: None,
-            params_version: 0,
             thumbnails: HashMap::new(),
+            stale: HashMap::new(),
+            edit_generation: 0,
+            rerender_cancel: Arc::default(),
+            history: History::default(),
+            clipboard: None,
             frame_errors: Vec::new(),
             theme: amber(Mode::None),
             window_width: DEFAULT_WINDOW_WIDTH,
@@ -175,7 +207,7 @@ impl State {
 
     /// The thumbnail of a frame for the current roll parameters.
     pub fn thumbnail(&self, frame: usize) -> Option<&image::Handle> {
-        self.thumbnails.get(&(frame, self.params_version))
+        self.thumbnails.get(&frame)
     }
 
     /// Frames that failed in the last analysis: index and error text.
@@ -224,6 +256,39 @@ impl State {
             (_, Message::UnsavedAnswered(leave, choice)) => {
                 return self.unsaved_answered(leave, choice);
             }
+            (Screen::RollGrid(_), Message::Copy) => {
+                return self.update(Message::RollGrid(roll_grid::Message::CopySettings));
+            }
+            (Screen::RollGrid(_), Message::Paste) => {
+                return self.update(Message::RollGrid(roll_grid::Message::PasteSettings));
+            }
+            (Screen::FrameView(_), Message::Copy) => {
+                return self.update(Message::FrameView(frame_view::Message::CopySettings));
+            }
+            (Screen::FrameView(_), Message::Paste) => {
+                return self.update(Message::FrameView(frame_view::Message::PasteSettings));
+            }
+            (_, Message::Undo) => return self.edit(History::undo),
+            (_, Message::Redo) => return self.edit(History::redo),
+            (_, Message::ApplyToRollAnswered(frame, yes)) => {
+                if !yes {
+                    return Task::none();
+                }
+                return self.edit(|history, roll| {
+                    let command = Command::apply_to_roll(roll, frame)?;
+                    Some(history.apply(roll, command))
+                });
+            }
+            (_, Message::RenderStale(generation)) => {
+                if generation != self.edit_generation {
+                    return Task::none();
+                }
+                return self.rerender_stale();
+            }
+            (_, Message::ThumbnailRendered(rendered)) => {
+                self.thumbnail_rendered(rendered);
+                Action::None
+            }
             (_, Message::AutoSave(generation)) => {
                 if generation == self.save_generation {
                     self.auto_save();
@@ -236,7 +301,9 @@ impl State {
                 Action::None
             }
         };
-        self.perform(action)
+        let task = self.perform(action);
+        self.sync_can_paste();
+        task
     }
 
     pub fn view(&self) -> Element<'_, Message> {
@@ -255,6 +322,10 @@ impl State {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
+        let edit_keys = match self.screen {
+            Screen::RollGrid(_) | Screen::FrameView(_) => event::listen_with(edit_key),
+            _ => Subscription::none(),
+        };
         let screen_keys = match self.screen {
             Screen::RollGrid(_) => keyboard::listen()
                 .map(|event| Message::RollGrid(roll_grid::Message::Keyboard(event))),
@@ -278,6 +349,7 @@ impl State {
             }),
             system::theme_changes().map(Message::SystemThemeChanged),
             screen_keys,
+            edit_keys,
         ])
     }
 
@@ -303,6 +375,32 @@ impl State {
             Action::OpenFrame(frame) => return self.open_frame(frame),
             Action::OpenProject(file) => return self.leave(Leave::OpenProject(file)),
             Action::SaveProject => self.save_project(),
+            Action::Edit(command) => {
+                return self.edit(|history, roll| Some(history.apply(roll, command)));
+            }
+            Action::Drag(command) => {
+                return self.edit(|history, roll| Some(history.drag(roll, command)));
+            }
+            Action::DragEnd => self.history.end_drag(),
+            Action::CopySettings(frame) => {
+                self.clipboard = self
+                    .project
+                    .as_ref()
+                    .and_then(|project| project.roll.frames.get(frame))
+                    .map(|frame| frame.overrides.clone());
+            }
+            Action::PasteSettings(frames) => {
+                let Some(copied) = self.clipboard.clone() else {
+                    return Task::none();
+                };
+                let command = Command::set_overrides(frames, &copied);
+                return self.edit(|history, roll| Some(history.apply(roll, command)));
+            }
+            Action::ApplyToRoll(frame) => {
+                return Task::perform(ask_apply_to_roll(), move |yes| {
+                    Message::ApplyToRollAnswered(frame, yes)
+                });
+            }
         }
         Task::none()
     }
@@ -312,6 +410,7 @@ impl State {
     fn start_analysis(&mut self, project: Project) -> Task<Message> {
         let (screen, task) = analysis::State::start(project.roll.clone());
         self.project = Some(project);
+        self.history.clear();
         self.unsaved = false;
         let previous = std::mem::replace(&mut self.screen, Screen::Analysis(screen));
         self.before_analysis = match previous {
@@ -327,13 +426,9 @@ impl State {
     fn finish_analysis(&mut self, analyzed: analysis::Analyzed) -> Task<Message> {
         self.before_analysis = None;
         self.before_frame_view = None;
-        self.params_version += 1;
-        let version = self.params_version;
-        self.thumbnails = analyzed
-            .thumbnails
-            .into_iter()
-            .map(|(frame, thumbnail)| ((frame, version), thumbnail))
-            .collect();
+        self.rerender_cancel.store(true, Ordering::Relaxed);
+        self.stale.clear();
+        self.thumbnails = analyzed.thumbnails.into_iter().collect();
         self.frame_errors = analyzed.failures;
         let Some(project) = &mut self.project else {
             return Task::none();
@@ -365,11 +460,94 @@ impl State {
         }
         let (screen, task) = analysis::State::open(project.roll.clone());
         self.project = Some(project);
+        self.history.clear();
         self.unsaved = false;
         self.screen = Screen::Analysis(screen);
         self.before_analysis = None;
         self.before_settings = None;
         task.map(Message::Analysis)
+    }
+
+    /// Runs `change` on the history and the open roll. `change` gives the
+    /// frames that it changed, or `None` if nothing changed. The frame view
+    /// renders again at once; the thumbnails render after
+    /// [`RERENDER_DELAY`] without edits.
+    fn edit(
+        &mut self,
+        change: impl FnOnce(&mut History, &mut Roll) -> Option<Vec<usize>>,
+    ) -> Task<Message> {
+        let Some(project) = &mut self.project else {
+            return Task::none();
+        };
+        let affected = match change(&mut self.history, &mut project.roll) {
+            Some(affected) if !affected.is_empty() => affected,
+            _ => return Task::none(),
+        };
+        self.edit_generation += 1;
+        let generation = self.edit_generation;
+        self.stale
+            .extend(affected.iter().map(|&frame| (frame, generation)));
+        let preview = match &mut self.screen {
+            Screen::FrameView(view) => view
+                .set_roll(project.roll.clone(), &affected)
+                .map(Message::FrameView),
+            _ => Task::none(),
+        };
+        let rerender =
+            Task::future(delay(RERENDER_DELAY)).map(move |()| Message::RenderStale(generation));
+        Task::batch([preview, rerender, self.roll_changed()])
+    }
+
+    /// Turns the paste buttons of the screens on when settings were copied.
+    fn sync_can_paste(&mut self) {
+        let can_paste = self.clipboard.is_some();
+        match &mut self.screen {
+            Screen::RollGrid(grid) => grid.set_can_paste(can_paste),
+            Screen::FrameView(view) => view.set_can_paste(can_paste),
+            _ => {}
+        }
+        if let Some(grid) = &mut self.before_frame_view {
+            grid.set_can_paste(can_paste);
+        }
+    }
+
+    /// Renders the stale thumbnails again. A render that still runs stops.
+    fn rerender_stale(&mut self) -> Task<Message> {
+        let Some(project) = &self.project else {
+            return Task::none();
+        };
+        self.rerender_cancel.store(true, Ordering::Relaxed);
+        self.rerender_cancel = Arc::default();
+        let mut frames: Vec<(usize, u64)> = self.stale.iter().map(|(&f, &g)| (f, g)).collect();
+        frames.sort_unstable();
+        let stream = analysis::rerender_thumbnails(
+            project.roll.clone(),
+            frames,
+            Arc::clone(&self.rerender_cancel),
+        );
+        Task::run(stream, Message::ThumbnailRendered)
+    }
+
+    /// Shows a new thumbnail. The frame stays stale if it changed again
+    /// after the render started.
+    fn thumbnail_rendered(&mut self, (frame, generation, result): analysis::Rerendered) {
+        let thumbnail = match result {
+            Ok(thumbnail) => thumbnail,
+            Err(error) => {
+                tracing::warn!(frame, "thumbnail render failed: {error}");
+                return;
+            }
+        };
+        if self.stale.get(&frame) == Some(&generation) {
+            self.stale.remove(&frame);
+        }
+        if let Screen::RollGrid(grid) = &mut self.screen {
+            grid.set_thumbnail(frame, thumbnail.clone());
+        }
+        if let Some(grid) = &mut self.before_frame_view {
+            grid.set_thumbnail(frame, thumbnail.clone());
+        }
+        self.thumbnails.insert(frame, thumbnail);
     }
 
     /// Marks the open roll as changed. With auto-save on, it returns a task
@@ -555,6 +733,9 @@ impl State {
 /// Window width until the window reports its size.
 const DEFAULT_WINDOW_WIDTH: f32 = 1024.0;
 
+/// Time without edits before the stale thumbnails render again.
+const RERENDER_DELAY: Duration = Duration::from_millis(300);
+
 /// Time without changes before the auto-save writes the project file.
 const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
 
@@ -590,6 +771,48 @@ async fn ask_save_changes() -> SaveChoice {
         rfd::MessageDialogResult::Custom(label) if label == save => SaveChoice::Save,
         rfd::MessageDialogResult::Custom(label) if label == discard => SaveChoice::Discard,
         _ => SaveChoice::Cancel,
+    }
+}
+
+/// Asks the user to confirm "Apply to roll", because it changes all frames.
+async fn ask_apply_to_roll() -> bool {
+    let answer = rfd::AsyncMessageDialog::new()
+        .set_level(rfd::MessageLevel::Info)
+        .set_title("Apply to roll")
+        .set_description(
+            "The changed values of this frame become the values of the roll. \
+             The same changes on the other frames are removed. Continue?",
+        )
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show()
+        .await;
+    matches!(
+        answer,
+        rfd::MessageDialogResult::Ok | rfd::MessageDialogResult::Yes
+    )
+}
+
+/// The edit shortcuts: Ctrl/Cmd+C and Ctrl/Cmd+V copy and paste the
+/// settings; Ctrl/Cmd+Z undoes; Ctrl/Cmd+Shift+Z and Ctrl/Cmd+Y redo.
+fn edit_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    let Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Character(key),
+        modifiers,
+        ..
+    }) = event
+    else {
+        return None;
+    };
+    if !modifiers.command() {
+        return None;
+    }
+    match key.to_lowercase().as_str() {
+        "z" if modifiers.shift() => Some(Message::Redo),
+        "z" => Some(Message::Undo),
+        "y" => Some(Message::Redo),
+        "c" => Some(Message::Copy),
+        "v" => Some(Message::Paste),
+        _ => None,
     }
 }
 
@@ -726,6 +949,90 @@ mod tests {
         };
         let _ = state.update(Message::FrameView(frame_view::Message::Keyboard(escape)));
         assert_eq!(state.destination(), Destination::RollGrid);
+    }
+
+    fn grid(state: &State) -> &roll_grid::State {
+        match &state.screen {
+            Screen::RollGrid(grid) => grid,
+            _ => panic!("expected the roll grid"),
+        }
+    }
+
+    fn frame_overrides(state: &State) -> Vec<FrameOverrides> {
+        let roll = &state.project.as_ref().unwrap().roll;
+        roll.frames
+            .iter()
+            .map(|frame| frame.overrides.clone())
+            .collect()
+    }
+
+    #[test]
+    fn paste_to_the_grid_selection_is_one_undo_step() {
+        let mut state = state_with_roll(4);
+        state.project.as_mut().unwrap().roll.frames[0]
+            .overrides
+            .tint = Some(0.2);
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(0)));
+        assert!(!grid(&state).can_paste());
+        let _ = state.update(Message::Copy);
+        assert!(grid(&state).can_paste());
+        // Ctrl+click adds frames 1 to 3 and removes frame 0.
+        let ctrl = keyboard::Event::ModifiersChanged(keyboard::Modifiers::COMMAND);
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Keyboard(ctrl)));
+        for frame in 1..=3 {
+            let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(frame)));
+        }
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(0)));
+        let _ = state.update(Message::RollGrid(roll_grid::Message::PasteSettings));
+
+        assert!(frame_overrides(&state).iter().all(|o| o.tint == Some(0.2)));
+        assert!(state.unsaved);
+        assert_eq!(state.stale.len(), 3);
+        let _ = state.update(Message::Undo);
+        let after_undo = frame_overrides(&state);
+        assert_eq!(after_undo[0].tint, Some(0.2));
+        assert!(after_undo[1..].iter().all(FrameOverrides::is_empty));
+        let _ = state.update(Message::Redo);
+        assert!(frame_overrides(&state).iter().all(|o| o.tint == Some(0.2)));
+    }
+
+    #[test]
+    fn a_rendered_thumbnail_clears_only_its_own_stale_generation() {
+        let mut state = state_with_roll(2);
+        state.stale.insert(0, 2);
+        let thumbnail = image::Handle::from_rgba(1, 1, vec![0; 4]);
+
+        state.thumbnail_rendered((0, 1, Ok(thumbnail.clone())));
+        assert_eq!(state.stale.get(&0), Some(&2));
+        state.thumbnail_rendered((0, 2, Ok(thumbnail)));
+        assert!(state.stale.is_empty() && state.thumbnail(0).is_some());
+    }
+
+    #[test]
+    fn undo_and_redo_keys_need_the_command_key() {
+        let key = |text: &str, modifiers| {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Character(text.into()),
+                modified_key: Key::Character(text.into()),
+                physical_key: keyboard::key::Physical::Unidentified(
+                    keyboard::key::NativeCode::Unidentified,
+                ),
+                location: keyboard::Location::Standard,
+                modifiers,
+                text: None,
+                repeat: false,
+            })
+        };
+        let command = keyboard::Modifiers::COMMAND;
+        let shift = command | keyboard::Modifiers::SHIFT;
+        let message = |event| edit_key(event, event::Status::Ignored, window::Id::unique());
+
+        assert!(matches!(message(key("z", command)), Some(Message::Undo)));
+        assert!(matches!(message(key("Z", shift)), Some(Message::Redo)));
+        assert!(matches!(message(key("y", command)), Some(Message::Redo)));
+        assert!(matches!(message(key("c", command)), Some(Message::Copy)));
+        assert!(matches!(message(key("v", command)), Some(Message::Paste)));
+        assert!(message(key("z", keyboard::Modifiers::empty())).is_none());
     }
 
     #[test]

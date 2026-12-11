@@ -1,0 +1,535 @@
+//! Undoable edits of the roll parameters: the edit command and the history.
+//!
+//! A command swaps its values with the values in the roll. After the swap
+//! the command holds the old values, so the next swap reverts it. Thus one
+//! operation does both apply and revert, and the old value is always the
+//! one from the moment of the apply.
+
+use std::collections::VecDeque;
+use std::mem;
+
+use inverso_engine::{crop_offset, effective_params};
+use inverso_project::{CropOffset, FrameOverrides, NormRect, Roll};
+
+/// Largest number of commands that undo can go back.
+pub const MAX_HISTORY: usize = 100;
+
+/// The roll-level values that the commands change.
+#[derive(Clone, Debug, PartialEq)]
+struct RollValues {
+    crop: Option<NormRect>,
+    rotation: f32,
+    crop_offset: Option<CropOffset>,
+    exposure: f32,
+    temperature: f32,
+    tint: f32,
+}
+
+impl RollValues {
+    fn of(roll: &Roll) -> Self {
+        Self {
+            crop: roll.crop,
+            rotation: roll.rotation,
+            crop_offset: roll.crop_offset,
+            exposure: roll.exposure,
+            temperature: roll.temperature,
+            tint: roll.tint,
+        }
+    }
+
+    fn swap(&mut self, roll: &mut Roll) {
+        mem::swap(&mut self.crop, &mut roll.crop);
+        mem::swap(&mut self.rotation, &mut roll.rotation);
+        mem::swap(&mut self.crop_offset, &mut roll.crop_offset);
+        mem::swap(&mut self.exposure, &mut roll.exposure);
+        mem::swap(&mut self.temperature, &mut roll.temperature);
+        mem::swap(&mut self.tint, &mut roll.tint);
+    }
+}
+
+/// What one change of a command writes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Roll,
+    Frame(usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Change {
+    Roll(RollValues),
+    Frame {
+        index: usize,
+        overrides: FrameOverrides,
+    },
+}
+
+impl Change {
+    fn target(&self) -> Target {
+        match self {
+            Self::Roll(_) => Target::Roll,
+            Self::Frame { index, .. } => Target::Frame(*index),
+        }
+    }
+
+    fn swap(&mut self, roll: &mut Roll) {
+        match self {
+            Self::Roll(values) => values.swap(roll),
+            Self::Frame { index, overrides } => {
+                if let Some(frame) = roll.frames.get_mut(*index) {
+                    mem::swap(overrides, &mut frame.overrides);
+                }
+            }
+        }
+    }
+}
+
+/// One undoable change of the roll parameters. Each change in it writes to
+/// a different target (the roll or one frame).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Command {
+    changes: Vec<Change>,
+}
+
+impl Command {
+    /// Sets the overrides of each frame in `frames` to `overrides`.
+    pub fn set_overrides(
+        frames: impl IntoIterator<Item = usize>,
+        overrides: &FrameOverrides,
+    ) -> Self {
+        let mut frames: Vec<usize> = frames.into_iter().collect();
+        frames.sort_unstable();
+        frames.dedup();
+        let changes = frames
+            .into_iter()
+            .map(|index| Change::Frame {
+                index,
+                overrides: overrides.clone(),
+            })
+            .collect();
+        Self { changes }
+    }
+
+    /// Clears the overrides of `frames`, so they use the roll values and the
+    /// detection again.
+    pub fn reset(frames: impl IntoIterator<Item = usize>) -> Self {
+        Self::set_overrides(frames, &FrameOverrides::default())
+    }
+
+    /// Moves the overridden values of the frame at `index` to the roll and
+    /// clears these overrides on all frames. `None` if the frame has no
+    /// value that the roll can take.
+    ///
+    /// The crop and the rotation go together. If the frame has a detected
+    /// crop and the roll does not use a manual crop for all frames, the roll
+    /// gets the difference to the detected crop: each detected frame keeps
+    /// its own position. The roll also keeps the absolute crop for the frames
+    /// without detection. Otherwise all frames get the absolute crop.
+    pub fn apply_to_roll(roll: &Roll, index: usize) -> Option<Self> {
+        let frame = roll.frames.get(index)?;
+        let source = &frame.overrides;
+        let mut values = RollValues::of(roll);
+        let mut clear = FrameOverrides::default();
+        let has_geometry = source.crop.is_some() || source.rotation.is_some();
+        if let Some(edited) = effective_params(roll, frame).crop.filter(|_| has_geometry) {
+            let uses_detection = roll.crop.is_none() || roll.crop_offset.is_some();
+            values.crop_offset = frame
+                .geometry
+                .as_ref()
+                .filter(|_| uses_detection)
+                .map(|detected| crop_offset((detected.crop, detected.angle_deg), edited));
+            (values.crop, values.rotation) = (Some(edited.0), edited.1);
+            (clear.crop, clear.rotation) = (Some(edited.0), Some(edited.1));
+        }
+        if let Some(exposure) = source.exposure {
+            values.exposure = exposure;
+            clear.exposure = Some(exposure);
+        }
+        if let Some(temperature) = source.temperature {
+            values.temperature = temperature;
+            clear.temperature = Some(temperature);
+        }
+        if let Some(tint) = source.tint {
+            values.tint = tint;
+            clear.tint = Some(tint);
+        }
+        if clear.is_empty() {
+            return None;
+        }
+        let mut changes = vec![Change::Roll(values)];
+        for (index, frame) in roll.frames.iter().enumerate() {
+            let mut overrides = frame.overrides.clone();
+            // `clear` marks with `Some` the fields that move to the roll.
+            if clear.crop.is_some() {
+                (overrides.crop, overrides.rotation) = (None, None);
+            }
+            if clear.exposure.is_some() {
+                overrides.exposure = None;
+            }
+            if clear.temperature.is_some() {
+                overrides.temperature = None;
+            }
+            if clear.tint.is_some() {
+                overrides.tint = None;
+            }
+            if overrides != frame.overrides {
+                changes.push(Change::Frame { index, overrides });
+            }
+        }
+        Some(Self { changes })
+    }
+
+    /// Writes the command to `roll` and keeps the old values.
+    pub fn apply(&mut self, roll: &mut Roll) {
+        for change in &mut self.changes {
+            change.swap(roll);
+        }
+    }
+
+    /// Writes the old values back to `roll` and keeps the new values, so
+    /// the command can apply again.
+    pub fn revert(&mut self, roll: &mut Roll) {
+        for change in self.changes.iter_mut().rev() {
+            change.swap(roll);
+        }
+    }
+
+    /// Indices of the frames whose image the command changes. A roll-level
+    /// change changes all frames of `roll`.
+    pub fn affected_frames(&self, roll: &Roll) -> Vec<usize> {
+        if self.targets().any(|target| target == Target::Roll) {
+            return (0..roll.frames.len()).collect();
+        }
+        self.targets()
+            .filter_map(|target| match target {
+                Target::Frame(index) => Some(index),
+                Target::Roll => None,
+            })
+            .collect()
+    }
+
+    fn targets(&self) -> impl Iterator<Item = Target> + '_ {
+        self.changes.iter().map(Change::target)
+    }
+
+    fn has_targets_of(&self, other: &Self) -> bool {
+        self.targets().eq(other.targets())
+    }
+}
+
+/// Undo and redo of the commands on one roll.
+#[derive(Debug, Default)]
+pub struct History {
+    undo: VecDeque<Command>,
+    redo: Vec<Command>,
+    /// The last command is a drag that has not ended.
+    dragging: bool,
+}
+
+impl History {
+    /// Applies `command` to `roll` as a new undo step. Returns the affected
+    /// frames.
+    pub fn apply(&mut self, roll: &mut Roll, command: Command) -> Vec<usize> {
+        self.dragging = false;
+        self.push(roll, command)
+    }
+
+    /// Applies one step of a continuous drag (a slider or a handle). All
+    /// steps until [`Self::end_drag`] become one undo step, which goes back
+    /// to the values from before the drag. Returns the affected frames.
+    pub fn drag(&mut self, roll: &mut Roll, mut command: Command) -> Vec<usize> {
+        match self.undo.back() {
+            Some(last) if self.dragging && last.has_targets_of(&command) => {
+                // The undo step keeps the values from before the drag; the
+                // values between the steps are not needed.
+                command.apply(roll);
+                command.affected_frames(roll)
+            }
+            _ => {
+                self.dragging = true;
+                self.push(roll, command)
+            }
+        }
+    }
+
+    /// Ends the drag, so the next command is a new undo step.
+    pub fn end_drag(&mut self) {
+        self.dragging = false;
+    }
+
+    /// Reverts the last command. Returns the affected frames, or `None` if
+    /// there is nothing to undo.
+    pub fn undo(&mut self, roll: &mut Roll) -> Option<Vec<usize>> {
+        self.dragging = false;
+        let mut command = self.undo.pop_back()?;
+        command.revert(roll);
+        let affected = command.affected_frames(roll);
+        self.redo.push(command);
+        Some(affected)
+    }
+
+    /// Applies the last undone command again. Returns the affected frames,
+    /// or `None` if there is nothing to redo.
+    pub fn redo(&mut self, roll: &mut Roll) -> Option<Vec<usize>> {
+        self.dragging = false;
+        let mut command = self.redo.pop()?;
+        command.apply(roll);
+        let affected = command.affected_frames(roll);
+        self.undo.push_back(command);
+        Some(affected)
+    }
+
+    /// Forgets all commands, for example when another roll opens.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn push(&mut self, roll: &mut Roll, mut command: Command) -> Vec<usize> {
+        // An empty command, for example a reset of no frames, is no undo step.
+        if command.changes.is_empty() {
+            return Vec::new();
+        }
+        command.apply(roll);
+        let affected = command.affected_frames(roll);
+        self.redo.clear();
+        self.undo.push_back(command);
+        if self.undo.len() > MAX_HISTORY {
+            self.undo.pop_front();
+        }
+        affected
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use inverso_engine::{ConfidenceFactors, FrameGeometry};
+    use inverso_project::{FilmFormat, FilmType, Frame};
+
+    use super::*;
+
+    fn roll(frames: u32) -> Roll {
+        let frames = (1..=frames)
+            .map(|number| Frame::new(number, format!("{number}.raf")))
+            .collect();
+        Roll::new(FilmType::C41, FilmFormat::Mm35, frames)
+    }
+
+    fn exposure(frame: usize, value: f32) -> Command {
+        let overrides = FrameOverrides {
+            exposure: Some(value),
+            ..FrameOverrides::default()
+        };
+        Command::set_overrides([frame], &overrides)
+    }
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> NormRect {
+        NormRect {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    fn geometry(crop: NormRect, angle_deg: f32) -> FrameGeometry {
+        FrameGeometry {
+            angle_deg,
+            quad: [[0.0; 2]; 4],
+            crop,
+            confidence: 1.0,
+            confidence_factors: ConfidenceFactors {
+                edge_strength: 1.0,
+                edge_coverage: 1.0,
+                aspect_ratio: 1.0,
+                parallel_sides: 1.0,
+                holder_limited: 1.0,
+                weak_sides: 1.0,
+            },
+            flags: Vec::new(),
+            fallback_sides: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn undo_of_five_commands_returns_to_the_start_and_redo_repeats_them() {
+        let mut roll = roll(3);
+        let start = roll.clone();
+        let mut history = History::default();
+        let commands = [
+            exposure(0, 0.5),
+            exposure(1, -0.5),
+            exposure(0, 1.0),
+            Command::reset([0]),
+            Command::set_overrides([1, 2], &FrameOverrides::default()),
+        ];
+        for command in commands {
+            history.apply(&mut roll, command);
+        }
+        let end = roll.clone();
+
+        for _ in 0..5 {
+            assert!(history.undo(&mut roll).is_some());
+        }
+        assert_eq!(roll, start);
+        assert_eq!(history.undo(&mut roll), None);
+        for _ in 0..5 {
+            assert!(history.redo(&mut roll).is_some());
+        }
+        assert_eq!(roll, end);
+        assert_eq!(history.redo(&mut roll), None);
+    }
+
+    #[test]
+    fn a_drag_is_one_undo_step() {
+        let mut roll = roll(2);
+        let mut history = History::default();
+        history.apply(&mut roll, exposure(0, 0.25));
+
+        for step in 1..=20 {
+            history.drag(&mut roll, exposure(0, step as f32 * 0.1));
+        }
+        history.end_drag();
+
+        assert_eq!(roll.frames[0].overrides.exposure, Some(2.0));
+        assert_eq!(history.undo.len(), 2);
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[0].overrides.exposure, Some(0.25));
+        history.redo(&mut roll);
+        assert_eq!(roll.frames[0].overrides.exposure, Some(2.0));
+    }
+
+    #[test]
+    fn a_drag_on_another_frame_or_after_the_end_is_a_new_step() {
+        let mut roll = roll(2);
+        let mut history = History::default();
+
+        history.drag(&mut roll, exposure(0, 0.1));
+        history.drag(&mut roll, exposure(1, 0.1));
+        history.end_drag();
+        history.drag(&mut roll, exposure(1, 0.2));
+
+        assert_eq!(history.undo.len(), 3);
+    }
+
+    #[test]
+    fn paste_to_three_frames_is_one_undo_step() {
+        let mut roll = roll(4);
+        let mut history = History::default();
+        let copied = FrameOverrides {
+            tint: Some(0.1),
+            ..FrameOverrides::default()
+        };
+
+        let affected = history.apply(&mut roll, Command::set_overrides([3, 1, 2], &copied));
+
+        assert_eq!(affected, [1, 2, 3]);
+        assert!(
+            roll.frames[1..]
+                .iter()
+                .all(|frame| frame.overrides == copied)
+        );
+        history.undo(&mut roll);
+        assert!(roll.frames.iter().all(|frame| frame.overrides.is_empty()));
+    }
+
+    #[test]
+    fn an_empty_command_is_no_undo_step() {
+        let mut roll = roll(1);
+        let mut history = History::default();
+
+        assert!(history.apply(&mut roll, Command::reset([])).is_empty());
+        assert_eq!(history.undo(&mut roll), None);
+    }
+
+    #[test]
+    fn a_new_command_clears_the_redo_steps() {
+        let mut roll = roll(1);
+        let mut history = History::default();
+        history.apply(&mut roll, exposure(0, 0.5));
+        history.undo(&mut roll);
+
+        history.apply(&mut roll, exposure(0, 1.0));
+
+        assert_eq!(history.redo(&mut roll), None);
+    }
+
+    #[test]
+    fn history_keeps_at_most_the_max_depth() {
+        let mut roll = roll(1);
+        let mut history = History::default();
+        for step in 0..MAX_HISTORY + 5 {
+            history.apply(&mut roll, exposure(0, step as f32));
+        }
+
+        let mut undone = 0;
+        while history.undo(&mut roll).is_some() {
+            undone += 1;
+        }
+
+        assert_eq!(undone, MAX_HISTORY);
+        assert_eq!(roll.frames[0].overrides.exposure, Some(4.0));
+    }
+
+    #[test]
+    fn apply_to_roll_moves_exposure_and_clears_it_on_all_frames() {
+        let mut roll = roll(3);
+        roll.frames[0].overrides.exposure = Some(0.5);
+        roll.frames[1].overrides.exposure = Some(-1.0);
+        roll.frames[1].overrides.tint = Some(0.2);
+        let before = roll.clone();
+        let mut history = History::default();
+
+        let command = Command::apply_to_roll(&roll, 0).unwrap();
+        let affected = history.apply(&mut roll, command);
+
+        assert_eq!(affected, [0, 1, 2]);
+        assert_eq!(roll.exposure, 0.5);
+        assert!(
+            roll.frames
+                .iter()
+                .all(|frame| frame.overrides.exposure.is_none())
+        );
+        assert_eq!(roll.frames[1].overrides.tint, Some(0.2));
+        history.undo(&mut roll);
+        assert_eq!(roll, before);
+    }
+
+    #[test]
+    fn apply_to_roll_of_a_detected_crop_keeps_the_position_of_each_frame() {
+        let mut roll = roll(3);
+        roll.frames[0].geometry = Some(geometry(rect(0.11, 0.13, 0.78, 0.74), 0.2));
+        roll.frames[1].geometry = Some(geometry(rect(0.15, 0.13, 0.78, 0.74), 0.0));
+        roll.frames[0].overrides.crop = Some(rect(0.1, 0.12, 0.8, 0.76));
+        roll.frames[0].overrides.rotation = Some(0.4);
+
+        let mut command = Command::apply_to_roll(&roll, 0).unwrap();
+        command.apply(&mut roll);
+
+        assert!(roll.frames[0].overrides.is_empty());
+        let (crop, angle) = effective_params(&roll, &roll.frames[1]).crop.unwrap();
+        assert!((crop.x - 0.14).abs() < 1e-6 && (crop.width - 0.8).abs() < 1e-6);
+        assert!((angle - 0.2).abs() < 1e-6);
+        // A frame without detection gets the absolute crop.
+        let undetected = effective_params(&roll, &roll.frames[2]).crop;
+        assert_eq!(undetected, Some((rect(0.1, 0.12, 0.8, 0.76), 0.4)));
+    }
+
+    #[test]
+    fn apply_to_roll_without_detection_sets_the_absolute_crop() {
+        let mut roll = roll(2);
+        roll.frames[0].overrides.crop = Some(rect(0.1, 0.1, 0.8, 0.8));
+
+        Command::apply_to_roll(&roll, 0).unwrap().apply(&mut roll);
+
+        assert_eq!(roll.crop, Some(rect(0.1, 0.1, 0.8, 0.8)));
+        assert_eq!(roll.crop_offset, None);
+    }
+
+    #[test]
+    fn apply_to_roll_without_overrides_does_nothing() {
+        let mut roll = roll(1);
+        roll.frames[0].overrides.dust_removal = Some(false);
+
+        assert_eq!(Command::apply_to_roll(&roll, 0), None);
+        assert_eq!(Command::apply_to_roll(&roll, 5), None);
+    }
+}

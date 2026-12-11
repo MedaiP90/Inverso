@@ -41,15 +41,66 @@ impl fmt::Display for FilmFormat {
     }
 }
 
-/// Changes of one frame relative to the roll parameters.
+/// Turn of a frame by the user, in quarter turns clockwise. It comes after
+/// the automatic turn that makes the long side of the crop horizontal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Orientation {
+    #[default]
+    Upright,
+    Cw90,
+    Cw180,
+    Cw270,
+}
+
+/// Manual dust corrections of one frame.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct FrameOverrides {}
+pub struct DustCorrections {}
+
+/// Changes of one frame relative to the roll parameters. Each field stores
+/// only a difference: `None` means the roll value or the automatic value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FrameOverrides {
+    /// Fine rotation of the crop in degrees, positive = clockwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<f32>,
+    /// Crop in normalized source coordinates, before the rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<NormRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<Orientation>,
+    /// Exposure correction in EV.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<f32>,
+    /// Fine white balance on the blue-yellow axis; 0 = no change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f32>,
+    /// Fine white balance on the green-magenta axis; 0 = no change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dust_removal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dust_corrections: Option<DustCorrections>,
+}
 
 impl FrameOverrides {
     /// Returns `true` if the frame uses only the roll parameters.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
+}
+
+/// Change of the detected crop and rotation that applies to all detected
+/// frames of the roll. Each frame keeps its own position on the scan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CropOffset {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// Rotation in degrees, positive = clockwise.
+    pub rotation: f32,
 }
 
 /// One scan file of the roll.
@@ -87,13 +138,26 @@ pub struct Roll {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flat_field: Option<PathBuf>,
     /// Manual crop of all frames, in normalized source coordinates. It
-    /// replaces the detected crop of each frame.
+    /// replaces the detected crop of each frame. With `crop_offset`, it is
+    /// used only for the frames without a detected crop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<NormRect>,
     /// Fine rotation of the crop in degrees, positive = clockwise. It has
     /// an effect only together with `crop`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rotation: f32,
+    /// Change of the detected crop of each frame; see [`CropOffset`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop_offset: Option<CropOffset>,
+    /// Exposure correction of all frames in EV.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub exposure: f32,
+    /// Fine white balance of all frames; see [`FrameOverrides::temperature`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub temperature: f32,
+    /// Fine white balance of all frames; see [`FrameOverrides::tint`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tint: f32,
     /// Area with only film base. Without it, the analysis uses a high
     /// percentile of each frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,6 +189,10 @@ impl Roll {
             flat_field: None,
             crop: None,
             rotation: 0.0,
+            crop_offset: None,
+            exposure: 0.0,
+            temperature: 0.0,
+            tint: 0.0,
             film_base_rect: None,
             end_point_percentiles: EndPointPercentiles::default(),
             curve: ToneCurve::default(),
@@ -134,20 +202,9 @@ impl Roll {
             frames,
         }
     }
-
-    /// Crop and rotation in degrees of `frame`: the manual roll crop, else
-    /// the detected crop. `None` means the full scan.
-    pub fn frame_crop(&self, frame: &Frame) -> Option<(NormRect, f32)> {
-        self.crop.map(|crop| (crop, self.rotation)).or_else(|| {
-            frame
-                .geometry
-                .as_ref()
-                .map(|geometry| (geometry.crop, geometry.angle_deg))
-        })
-    }
 }
 
-/// Lets the project file omit a rotation of zero.
+/// Lets the project file omit a value of zero.
 fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
