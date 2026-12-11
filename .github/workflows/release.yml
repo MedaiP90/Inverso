@@ -20,7 +20,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: version
         shell: bash
         run: |
@@ -49,7 +49,7 @@ jobs:
       # The runner has no FUSE, so the AppImage tools extract themselves before they run.
       APPIMAGE_EXTRACT_AND_RUN: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - run: cargo build --release --locked -p inverso-app -p inverso-cli
       - name: Build the AppImage
@@ -84,7 +84,7 @@ jobs:
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - run: cargo build --release --locked -p inverso-app -p inverso-cli
       - name: Install cargo-wix and the WiX Toolset v3
@@ -119,7 +119,7 @@ jobs:
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Build both architectures
