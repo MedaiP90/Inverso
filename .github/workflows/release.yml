@@ -20,7 +20,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: version
         shell: bash
         run: |
@@ -49,7 +49,7 @@ jobs:
       # The runner has no FUSE, so the AppImage tools extract themselves before they run.
       APPIMAGE_EXTRACT_AND_RUN: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - run: cargo build --release --locked -p inverso-app -p inverso-cli
       - name: Build the AppImage
@@ -70,7 +70,7 @@ jobs:
       - name: Archive the CLI
         shell: bash
         run: tar -czf "inverso-cli-$VERSION-linux-x86_64.tar.gz" -C target/release inverso-cli
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
@@ -84,7 +84,7 @@ jobs:
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - run: cargo build --release --locked -p inverso-app -p inverso-cli
       - name: Install cargo-wix and the WiX Toolset v3
@@ -105,7 +105,7 @@ jobs:
       - name: Archive the CLI
         shell: pwsh
         run: Compress-Archive -Path target/release/inverso-cli.exe -DestinationPath "inverso-cli-$env:VERSION-windows-x86_64.zip"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: |
@@ -119,7 +119,7 @@ jobs:
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Build both architectures
@@ -168,7 +168,7 @@ jobs:
       - name: Archive the CLI
         shell: bash
         run: tar -czf "inverso-cli-$VERSION-macos-universal.tar.gz" -C universal inverso-cli
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos
           path: |
@@ -184,7 +184,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -204,7 +204,7 @@ jobs:
           else
             echo "Inverso ${{ needs.check.outputs.version }}" > notes.md
           fi
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           prerelease: ${{ needs.check.outputs.prerelease }}
           body_path: notes.md
