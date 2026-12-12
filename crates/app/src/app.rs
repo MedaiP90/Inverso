@@ -16,8 +16,8 @@ use inverso_project::{FrameOverrides, Roll};
 
 use crate::edit::{Command, History};
 use crate::screens::{
-    Action, Destination, Project, analysis, error_text, frame_view, roll_grid, roll_settings,
-    settings, welcome,
+    Action, BuildCommand, Destination, Project, analysis, error_text, frame_view, roll_grid,
+    roll_settings, settings, welcome,
 };
 use crate::settings::Settings;
 use crate::theme::{self, amber};
@@ -104,8 +104,9 @@ pub enum Message {
     Undo,
     /// Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y.
     Redo,
-    /// The answer to the "Apply to roll" question for the frame at this index.
-    ApplyToRollAnswered(usize, bool),
+    /// The answer to an "Apply to roll" question: the frame, the command
+    /// to make, and `true` for yes.
+    ApplyToRollAnswered(usize, BuildCommand, bool),
     /// The render delay after the edit with this generation ended.
     RenderStale(u64),
     ThumbnailRendered(analysis::Rerendered),
@@ -258,12 +259,12 @@ impl State {
             }
             (_, Message::Undo) => return self.edit(History::undo),
             (_, Message::Redo) => return self.edit(History::redo),
-            (_, Message::ApplyToRollAnswered(frame, yes)) => {
+            (_, Message::ApplyToRollAnswered(frame, build, yes)) => {
                 if !yes {
                     return Task::none();
                 }
                 return self.edit(|history, roll| {
-                    let command = Command::apply_to_roll(roll, frame)?;
+                    let command = build(roll, frame)?;
                     Some(history.apply(roll, command))
                 });
             }
@@ -406,9 +407,13 @@ impl State {
                 let command = Command::set_overrides(frames, &copied);
                 return self.edit(|history, roll| Some(history.apply(roll, command)));
             }
-            Action::ApplyToRoll(frame) => {
-                return Task::perform(ask_apply_to_roll(), move |yes| {
-                    Message::ApplyToRollAnswered(frame, yes)
+            Action::ApplyToRoll {
+                frame,
+                build,
+                question,
+            } => {
+                return Task::perform(ask_apply_to_roll(question), move |yes| {
+                    Message::ApplyToRollAnswered(frame, build, yes)
                 });
             }
         }
@@ -805,14 +810,11 @@ async fn ask_save_changes() -> SaveChoice {
 }
 
 /// Asks the user to confirm "Apply to roll", because it changes all frames.
-async fn ask_apply_to_roll() -> bool {
+async fn ask_apply_to_roll(question: &'static str) -> bool {
     let answer = rfd::AsyncMessageDialog::new()
         .set_level(rfd::MessageLevel::Info)
         .set_title("Apply to roll")
-        .set_description(
-            "The changed values of this frame become the values of the roll. \
-             The same changes on the other frames are removed. Continue?",
-        )
+        .set_description(question)
         .set_buttons(rfd::MessageButtons::OkCancel)
         .show()
         .await;

@@ -9,7 +9,7 @@
 use iced::font::Weight;
 use iced::theme::Palette;
 use iced::widget::{
-    Text, button, center, column, container, mouse_area, opaque, row, space, stack, text,
+    Text, button, center, column, container, mouse_area, opaque, row, space, stack, text, tooltip,
 };
 use iced::{Background, Border, Color, Element, Fill, Font, Shadow, Theme, Vector, color};
 pub use lucide_icons::{Icon, LUCIDE_FONT_BYTES as ICON_FONT_BYTES};
@@ -103,6 +103,49 @@ pub fn icon_button<'a, M: Clone + 'a>(
     .into()
 }
 
+/// A button with an icon and a label that fills the width of its row, for
+/// a side panel. It sends `message` on a press, or is off if `message` is
+/// `None`.
+pub fn wide_icon_button<'a, M: Clone + 'a>(
+    glyph: Icon,
+    label: &'a str,
+    message: Option<M>,
+) -> Element<'a, M> {
+    button(
+        container(
+            iced::widget::row![icon(glyph), text(label)]
+                .spacing(6)
+                .align_y(iced::Center),
+        )
+        .center_x(Fill),
+    )
+    .width(Fill)
+    .on_press_maybe(message)
+    .into()
+}
+
+/// A primary button with only an icon and `tip` as tooltip. It fills the
+/// width of its row. It sends `message` on a press, or is off if `message`
+/// is `None`.
+pub fn tool_button<'a, M: Clone + 'a>(
+    glyph: Icon,
+    tip: &'a str,
+    message: Option<M>,
+) -> Element<'a, M> {
+    let button = button(icon(glyph).center().width(Fill))
+        .width(Fill)
+        .style(button::primary)
+        .on_press_maybe(message);
+    tooltip(
+        button,
+        container(text(tip).size(12))
+            .padding(8)
+            .style(container::rounded_box),
+        tooltip::Position::Bottom,
+    )
+    .into()
+}
+
 /// The top bar of a screen: a fixed height, with `content` centered on the
 /// vertical axis.
 pub fn top_bar<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
@@ -115,14 +158,10 @@ pub fn top_bar<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> 
         .into()
 }
 
-/// The button that opens and closes a drop-down menu: amber while `open`.
-pub fn menu_button<'a, M: Clone + 'a>(open: bool, toggle: M) -> Element<'a, M> {
+/// The primary button that opens and closes a drop-down menu.
+pub fn menu_button<'a, M: Clone + 'a>(toggle: M) -> Element<'a, M> {
     button(icon(Icon::Menu))
-        .style(if open {
-            button::primary
-        } else {
-            button::secondary
-        })
+        .style(button::primary)
         .on_press(toggle)
         .into()
 }
@@ -192,6 +231,15 @@ pub fn modal<'a, M: Clone + 'a>(
     stack![screen, opaque(scrim), center(opaque(dialog))].into()
 }
 
+/// A 1 px horizontal line between the sections of a side panel.
+pub fn rule<'a, M: 'a>() -> Element<'a, M> {
+    container(space())
+        .width(Fill)
+        .height(1)
+        .style(divider)
+        .into()
+}
+
 /// A small upper-case section label of a side panel.
 pub fn section_label(label: &str) -> Text<'_> {
     text(label.to_uppercase())
@@ -251,6 +299,11 @@ pub fn menu_style(_theme: &Theme) -> container::Style {
 /// A color sample, such as the film base, with a thin outline.
 pub fn swatch(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_theme| solid(color).border(Border::default().color(DIVIDER).width(1).rounded(3))
+}
+
+/// A small dark label over an image, such as the zoom level.
+pub fn badge(_theme: &Theme) -> container::Style {
+    solid(SCRIM).border(Border::default().rounded(4))
 }
 
 /// The outline of a selected frame.

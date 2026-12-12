@@ -270,7 +270,8 @@ mod tests {
             ..CropOffset::default()
         });
         roll.exposure = 0.5;
-        roll.film_base = Some(FilmBase::try_new([0.7, 0.45, 0.25]).unwrap());
+        roll.frames[0].auto_end_points = Some([DensityRange::new(0.05, 1.7); 3]);
+        roll.end_points = Some([DensityRange::new(0.12, 1.8); 3]);
         roll.frames[1].overrides = FrameOverrides {
             rotation: Some(0.3),
             crop: Some(crop),
@@ -279,6 +280,7 @@ mod tests {
             temperature: Some(0.1),
             tint: Some(-0.1),
             film_base: Some(FilmBase::try_new([0.75, 0.5, 0.25]).unwrap()),
+            end_points: Some([DensityRange::new(0.2, 2.0); 3]),
             dust_removal: Some(false),
             dust_corrections: Some(DustCorrections::default()),
         };

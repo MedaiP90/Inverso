@@ -84,7 +84,7 @@ pub fn normalize(density: &LinearImage, ranges: &[DensityRange; CHANNELS]) -> Li
     density.map_channels(|c, value| ranges[c].normalize(value))
 }
 
-/// Per-channel density histogram of the full roll.
+/// Per-channel density histogram of the full roll or of one frame.
 ///
 /// The bins are fixed, so the memory does not depend on the number of
 /// frames, and the counts do not depend on the frame order.
@@ -144,6 +144,29 @@ impl DensityHistogram {
             below += count;
         }
         Some(HISTOGRAM_MAX)
+    }
+
+    /// Adds the counts into `bins` equal bins from density `min` to `max`,
+    /// for display. Counts outside the interval are not included.
+    pub fn resample(&self, min: f32, max: f32, bins: usize) -> Vec<[u64; CHANNELS]> {
+        let mut resampled = vec![[0; CHANNELS]; bins];
+        let width = (max - min) / bins as f32;
+        if bins == 0 || width <= 0.0 {
+            return resampled;
+        }
+        for (index, counts) in self.counts.iter().enumerate() {
+            let center = HISTOGRAM_MIN + (index as f32 + 0.5) * BIN_WIDTH;
+            let position = (center - min) / width;
+            if !(0.0..bins as f32).contains(&position) {
+                continue;
+            }
+            // The position is in 0..bins, so the cast cannot truncate.
+            let target = &mut resampled[(position as usize).min(bins - 1)];
+            for (total, count) in target.iter_mut().zip(counts) {
+                *total += count;
+            }
+        }
+        resampled
     }
 
     /// Returns the start and end density of each channel at the given
@@ -299,6 +322,27 @@ mod tests {
         let middle = histogram.percentile(0, 0.5).unwrap();
         assert!((middle - 0.5).abs() <= BIN_WIDTH, "{middle}");
         assert_eq!(histogram.percentile(0, 1.0), Some(HISTOGRAM_MAX));
+    }
+
+    #[test]
+    fn resample_groups_the_bins_and_skips_values_outside() {
+        let data = [0.05, 0.15, 0.16, 0.95, 2.0]
+            .into_iter()
+            .flat_map(|value| [value; CHANNELS])
+            .collect();
+        let mut histogram = DensityHistogram::default();
+        histogram.add(&LinearImage::try_new(5, 1, data).unwrap());
+
+        let bins = histogram.resample(0.0, 1.0, 10);
+
+        let red: Vec<u64> = bins.iter().map(|bin| bin[0]).collect();
+        assert_eq!(red, [1, 2, 0, 0, 0, 0, 0, 0, 0, 1]);
+        assert!(
+            histogram
+                .resample(1.0, 1.0, 10)
+                .iter()
+                .all(|bin| *bin == [0; 3])
+        );
     }
 
     #[test]

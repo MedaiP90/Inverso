@@ -17,7 +17,7 @@ use rayon::prelude::*;
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::pipeline::{
     FrameStats, OUTPUT_SPACE, Pipeline, RenderSize, Rendered, convert, crop_frame, frame_at,
-    frame_film_base, frame_stats, load_flat_field, reference_exposure,
+    frame_c41, frame_stats, load_flat_field, reference_exposure,
 };
 
 /// Long side of the frame copies that the analysis keeps for the roll
@@ -143,9 +143,9 @@ impl Engine {
 
     /// Finds the roll parameters: decodes all frames, applies the flat
     /// field, detects the rotation and the crop of each frame, estimates the
-    /// film base and the density end points inside the crops, and stores
-    /// the results in the roll (`c41`, the frame geometry, and the roll
-    /// medians of the detection).
+    /// film base and the density end points inside the crops (of the roll
+    /// and of each frame), and stores the results in the roll (`c41`, the
+    /// frame geometry and end points, and the roll medians of the detection).
     ///
     /// The film base comes from the film base area of the roll if it has
     /// one, else from the detected rebate color, else from a high percentile
@@ -213,10 +213,17 @@ impl Engine {
         let total = stats.len();
         let mut histogram = DensityHistogram::default();
         let mut crops = Vec::with_capacity(total);
+        let mut frame_points = vec![None; roll.frames.len()];
         for (done, (index, frame)) in stats.into_iter().enumerate() {
             check_cancel(cancel)?;
             let cropped = crop_frame(roll, &roll.frames[index], frame.proxy);
-            histogram.add(&density(&cropped, &film_base));
+            let densities = density(&cropped, &film_base);
+            histogram.add(&densities);
+            // shortcut: the frame end points are not measured again after a
+            // crop edit; measure them on the new crop if the edges matter.
+            let mut own = DensityHistogram::default();
+            own.add(&densities);
+            frame_points[index] = own.end_points(roll.end_point_percentiles).ok();
             crops.push((index, cropped, frame.camera_to_xyz));
             progress(Progress {
                 step: Step::Statistics,
@@ -230,11 +237,13 @@ impl Engine {
             end_points,
             reference_exposure,
         };
+        // The last cancel point: the frame end points and `c41` change together.
+        check_cancel(cancel)?;
+        for (frame, points) in roll.frames.iter_mut().zip(frame_points) {
+            frame.auto_end_points = points;
+        }
         let thumbnails = match thumbnail_long_side {
-            Some(long_side) => {
-                check_cancel(cancel)?;
-                render_thumbnails(roll, &params, crops, long_side, &progress)
-            }
+            Some(long_side) => render_thumbnails(roll, &params, crops, long_side, &progress),
             None => Vec::new(),
         };
         tracing::info!(
@@ -266,7 +275,28 @@ impl Engine {
         size: RenderSize,
     ) -> Result<Rendered, EngineError> {
         let pipeline = Pipeline::new(roll, self.flat_field(roll)?)?;
-        Ok(pipeline.develop(pipeline.frame(frame_index)?, size)?)
+        Ok(pipeline.develop(pipeline.frame(frame_index)?, size, None)?)
+    }
+
+    /// Same as [`Engine::render`], and also gives the density histogram of
+    /// the rendered frame (inside its crop, at the rendered size). The
+    /// densities use the film base of the conversion, so they have the same
+    /// scale as the end points.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Engine::render`].
+    pub fn render_with_histogram(
+        &self,
+        roll: &Roll,
+        frame_index: usize,
+        size: RenderSize,
+    ) -> Result<(Rendered, DensityHistogram), EngineError> {
+        let pipeline = Pipeline::new(roll, self.flat_field(roll)?)?;
+        let mut histogram = DensityHistogram::default();
+        let rendered =
+            pipeline.develop(pipeline.frame(frame_index)?, size, Some(&mut histogram))?;
+        Ok((rendered, histogram))
     }
 
     /// Gives the negative of one frame as the analysis sees it: the full
@@ -490,11 +520,8 @@ fn render_thumbnails(
         .into_par_iter()
         .map(|(index, image, camera_to_xyz)| {
             let small = downscale(&image, long_side);
-            let params = C41Params {
-                film_base: frame_film_base(roll, &roll.frames[index], params),
-                ..*params
-            };
-            let thumbnail = convert(&params, &curve, &small, camera_to_xyz);
+            let params = frame_c41(roll, &roll.frames[index], params);
+            let thumbnail = convert(&params, &curve, &small, camera_to_xyz, None);
             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
             progress(Progress {
                 step: Step::Thumbnails,
@@ -613,7 +640,7 @@ fn log_base_difference(area: &FilmBase, rebate: &FilmBase) {
 
 /// Writes one frame and returns the path of the file.
 fn export_frame(pipeline: &Pipeline, frame: &Frame, out_dir: &Path) -> Result<PathBuf, FrameError> {
-    let image = pipeline.develop(frame, RenderSize::Full)?.image;
+    let image = pipeline.develop(frame, RenderSize::Full, None)?.image;
     let stem = frame.source.file_stem().unwrap_or(frame.source.as_os_str());
     let path = out_dir.join(stem).with_extension("tif");
     inverso_io::export_tiff16(

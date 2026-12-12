@@ -3,7 +3,9 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use inverso_core::{C41Params, EndPointPercentiles, FilmBase, NormRect, ToneCurve};
+use inverso_core::{
+    C41Params, CHANNELS, DensityRange, EndPointPercentiles, FilmBase, NormRect, ToneCurve,
+};
 use inverso_detect::{DetectParams, FrameGeometry, RollMedians};
 use serde::{Deserialize, Serialize};
 
@@ -79,9 +81,15 @@ pub struct FrameOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tint: Option<f32>,
     /// Manual film base of this frame (linear camera RGB at the reference
-    /// exposure of the roll). It replaces the roll film base.
+    /// exposure of the roll). It replaces the automatic film base of the
+    /// roll analysis. The film base has no roll value: "Apply to roll" gives
+    /// all frames the same override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub film_base: Option<FilmBase>,
+    /// Manual density start and end point of each channel of this frame.
+    /// It replaces the roll end points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_points: Option<[DensityRange; CHANNELS]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dust_removal: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,6 +131,12 @@ pub struct Frame {
     /// A new detection clears it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reviewed: bool,
+    /// Automatic density end points of this frame: percentiles of its own
+    /// densities inside its crop, with the automatic film base. `None` until
+    /// the analysis finds them (projects analyzed before use the roll end
+    /// points of `c41`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_end_points: Option<[DensityRange; CHANNELS]>,
 }
 
 impl Frame {
@@ -134,6 +148,7 @@ impl Frame {
             overrides: FrameOverrides::default(),
             geometry: None,
             reviewed: false,
+            auto_end_points: None,
         }
     }
 }
@@ -171,11 +186,10 @@ pub struct Roll {
     /// percentile of each frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub film_base_rect: Option<NormRect>,
-    /// Manual film base of all frames (linear camera RGB at the reference
-    /// exposure of the roll). It replaces the automatic film base of `c41`;
-    /// the density end points stay as the analysis found them.
+    /// Manual density start and end point of each channel of all frames.
+    /// It replaces the automatic end points of `c41`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub film_base: Option<FilmBase>,
+    pub end_points: Option<[DensityRange; CHANNELS]>,
     #[serde(default)]
     pub end_point_percentiles: EndPointPercentiles,
     #[serde(default)]
@@ -208,7 +222,7 @@ impl Roll {
             temperature: 0.0,
             tint: 0.0,
             film_base_rect: None,
-            film_base: None,
+            end_points: None,
             end_point_percentiles: EndPointPercentiles::default(),
             curve: ToneCurve::default(),
             detect_params: DetectParams::default(),

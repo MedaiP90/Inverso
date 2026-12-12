@@ -1,7 +1,7 @@
 //! The parameters of one frame: roll parameters, detection results, and
 //! frame overrides merged into one value.
 
-use inverso_core::{FilmBase, NormRect};
+use inverso_core::{C41Params, CHANNELS, DensityRange, FilmBase, NormRect};
 use inverso_project::{CropOffset, Frame, Orientation, Roll};
 
 /// The whole scan as a crop.
@@ -26,6 +26,9 @@ pub struct FrameParams {
     /// Manual film base; `None` means the automatic film base of the roll
     /// analysis.
     pub film_base: Option<FilmBase>,
+    /// Manual density end points; `None` means the automatic end points of
+    /// the roll analysis.
+    pub end_points: Option<[DensityRange; CHANNELS]>,
 }
 
 /// Merges the parameters of `frame` in this order, the first that is set
@@ -53,8 +56,28 @@ pub fn effective_params(roll: &Roll, frame: &Frame) -> FrameParams {
         exposure: overrides.exposure.unwrap_or(roll.exposure),
         temperature: overrides.temperature.unwrap_or(roll.temperature),
         tint: overrides.tint.unwrap_or(roll.tint),
-        film_base: overrides.film_base.or(roll.film_base),
+        film_base: overrides.film_base,
+        end_points: overrides.end_points.or(roll.end_points),
     }
+}
+
+/// Density end points of the conversion of `frame`: the manual ones of the
+/// frame, else the manual ones of the roll, else the automatic ones of the
+/// frame. With a manual film base, the automatic end points found with that
+/// base win over the manual roll end points; see
+/// [`C41Params::rebase_end_points`]. A frame from a project analyzed before
+/// per-frame end points uses the automatic roll end points of `params`.
+pub fn frame_end_points(
+    roll: &Roll,
+    frame: &Frame,
+    params: &C41Params,
+) -> [DensityRange; CHANNELS] {
+    let overrides = &frame.overrides;
+    let roll_points = roll.end_points.filter(|_| overrides.film_base.is_none());
+    overrides.end_points.or(roll_points).unwrap_or_else(|| {
+        let automatic = frame.auto_end_points.unwrap_or(params.end_points);
+        params.rebase_end_points(automatic, overrides.film_base)
+    })
 }
 
 /// The difference from the `detected` crop to the `edited` crop, both with
@@ -174,22 +197,22 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_film_base_wins_over_the_roll_film_base() {
+    fn the_frame_end_points_win_over_the_roll_end_points() {
         let mut roll = roll();
-        let roll_base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
-        let frame_base = FilmBase::try_new([0.7, 0.4, 0.2]).unwrap();
-        assert_eq!(effective_params(&roll, &roll.frames[0]).film_base, None);
+        let roll_points = [DensityRange::new(0.1, 2.0); CHANNELS];
+        let frame_points = [DensityRange::new(0.2, 1.5); CHANNELS];
+        assert_eq!(effective_params(&roll, &roll.frames[0]).end_points, None);
 
-        roll.film_base = Some(roll_base);
-        roll.frames[0].overrides.film_base = Some(frame_base);
+        roll.end_points = Some(roll_points);
+        roll.frames[0].overrides.end_points = Some(frame_points);
 
         assert_eq!(
-            effective_params(&roll, &roll.frames[0]).film_base,
-            Some(frame_base)
+            effective_params(&roll, &roll.frames[0]).end_points,
+            Some(frame_points)
         );
         assert_eq!(
-            effective_params(&roll, &roll.frames[1]).film_base,
-            Some(roll_base)
+            effective_params(&roll, &roll.frames[1]).end_points,
+            Some(roll_points)
         );
     }
 

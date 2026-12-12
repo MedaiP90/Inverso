@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use inverso_core::FilmBase;
+use inverso_core::{CHANNELS, DensityRange, FilmBase};
 use inverso_engine::{crop_offset, effective_params};
 use inverso_project::{CropOffset, FrameOverrides, NormRect, Roll};
 
@@ -24,7 +24,7 @@ struct RollValues {
     exposure: f32,
     temperature: f32,
     tint: f32,
-    film_base: Option<FilmBase>,
+    end_points: Option<[DensityRange; CHANNELS]>,
 }
 
 impl RollValues {
@@ -36,7 +36,7 @@ impl RollValues {
             exposure: roll.exposure,
             temperature: roll.temperature,
             tint: roll.tint,
-            film_base: roll.film_base,
+            end_points: roll.end_points,
         }
     }
 
@@ -47,7 +47,7 @@ impl RollValues {
         mem::swap(&mut self.exposure, &mut roll.exposure);
         mem::swap(&mut self.temperature, &mut roll.temperature);
         mem::swap(&mut self.tint, &mut roll.tint);
-        mem::swap(&mut self.film_base, &mut roll.film_base);
+        mem::swap(&mut self.end_points, &mut roll.end_points);
     }
 }
 
@@ -97,6 +97,15 @@ impl Change {
     }
 }
 
+/// A copy of the overrides of the frame at `index`; empty if there is no
+/// such frame.
+fn overrides_of(roll: &Roll, index: usize) -> FrameOverrides {
+    roll.frames
+        .get(index)
+        .map(|frame| frame.overrides.clone())
+        .unwrap_or_default()
+}
+
 /// One undoable change of the roll parameters. Each change in it writes to
 /// a different target (the roll or one frame).
 #[derive(Clone, Debug, PartialEq)]
@@ -134,22 +143,62 @@ impl Command {
         }
     }
 
-    /// Sets the manual film base of the frame at `frame`, or of the roll
-    /// with `None`. A `base` of `None` goes back to the automatic film base
-    /// (for a frame: to the roll film base).
-    pub fn set_film_base(roll: &Roll, frame: Option<usize>, base: Option<FilmBase>) -> Self {
+    /// Sets the manual film base of the frame at `index`. A `base` of `None`
+    /// goes back to the automatic film base.
+    /// A new manual base also clears the manual end points of the frame:
+    /// the end points found with the base replace them.
+    pub fn set_film_base(roll: &Roll, index: usize, base: Option<FilmBase>) -> Self {
+        let mut overrides = overrides_of(roll, index);
+        if base.is_some() {
+            overrides.end_points = None;
+        }
+        overrides.film_base = base;
+        Self {
+            changes: vec![Change::Frame { index, overrides }],
+        }
+    }
+
+    /// Gives all frames the film base of the frame at `index`: its manual
+    /// value, or the automatic film base if it has none. Only the frames
+    /// with another value change; `None` if all frames have the same value.
+    pub fn apply_film_base_to_roll(roll: &Roll, index: usize) -> Option<Self> {
+        let base = roll
+            .frames
+            .get(index)
+            .and_then(|frame| frame.overrides.film_base);
+        let changes: Vec<Change> = roll
+            .frames
+            .iter()
+            .enumerate()
+            .filter(|(_, frame)| frame.overrides.film_base != base)
+            .map(|(index, frame)| {
+                let mut overrides = frame.overrides.clone();
+                if base.is_some() {
+                    overrides.end_points = None;
+                }
+                overrides.film_base = base;
+                Change::Frame { index, overrides }
+            })
+            .collect();
+        (!changes.is_empty()).then_some(Self { changes })
+    }
+
+    /// Sets the manual density end points of the frame at `frame`, or of
+    /// the roll with `None`. `points` of `None` go back to the automatic end
+    /// points (for a frame: to the roll end points).
+    pub fn set_end_points(
+        roll: &Roll,
+        frame: Option<usize>,
+        points: Option<[DensityRange; CHANNELS]>,
+    ) -> Self {
         let change = match frame {
             Some(index) => {
-                let mut overrides = roll
-                    .frames
-                    .get(index)
-                    .map(|frame| frame.overrides.clone())
-                    .unwrap_or_default();
-                overrides.film_base = base;
+                let mut overrides = overrides_of(roll, index);
+                overrides.end_points = points;
                 Change::Frame { index, overrides }
             }
             None => Change::Roll(RollValues {
-                film_base: base,
+                end_points: points,
                 ..RollValues::of(roll)
             }),
         };
@@ -165,8 +214,9 @@ impl Command {
     }
 
     /// Moves the overridden values of the frame at `index` to the roll and
-    /// clears these overrides on all frames. `None` if the frame has no
-    /// value that the roll can take.
+    /// clears these overrides on all frames. The film base has no roll
+    /// value, so all frames get the film base of the frame instead. `None`
+    /// if the frame has no value that the roll can take.
     ///
     /// The crop and the rotation go together. If the frame has a detected
     /// crop and the roll does not use a manual crop for all frames, the roll
@@ -201,9 +251,11 @@ impl Command {
             values.tint = tint;
             clear.tint = Some(tint);
         }
-        if let Some(film_base) = source.film_base {
-            values.film_base = Some(film_base);
-            clear.film_base = Some(film_base);
+        // The film base has no roll value: all frames get the same override.
+        clear.film_base = source.film_base;
+        if let Some(end_points) = source.end_points {
+            values.end_points = Some(end_points);
+            clear.end_points = Some(end_points);
         }
         if clear.is_empty() {
             return None;
@@ -225,7 +277,10 @@ impl Command {
                 overrides.tint = None;
             }
             if clear.film_base.is_some() {
-                overrides.film_base = None;
+                overrides.film_base = source.film_base;
+            }
+            if clear.end_points.is_some() {
+                overrides.end_points = None;
             }
             if overrides != frame.overrides {
                 changes.push(Change::Frame { index, overrides });
@@ -544,37 +599,66 @@ mod tests {
     }
 
     #[test]
-    fn roll_film_base_changes_all_frames_and_undo_restores_it() {
+    fn apply_film_base_to_roll_copies_the_frame_value_and_undo_restores_it() {
         let mut roll = roll(3);
         let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
         let mut history = History::default();
+        history.apply(&mut roll, exposure(1, 0.5));
+        roll.frames[0].overrides.end_points = Some([DensityRange::new(0.2, 1.5); CHANNELS]);
+        roll.frames[1].overrides.end_points = Some([DensityRange::new(0.2, 1.5); CHANNELS]);
+        let command = Command::set_film_base(&roll, 1, Some(base));
+        assert_eq!(history.apply(&mut roll, command), [1]);
+        assert_eq!(roll.frames[1].overrides.exposure, Some(0.5));
+        // The end points found with the picked base replace the manual ones.
+        assert_eq!(roll.frames[1].overrides.end_points, None);
+        let before = roll.clone();
 
-        let command = Command::set_film_base(&roll, None, Some(base));
-        let affected = history.apply(&mut roll, command);
-        assert_eq!(affected, [0, 1, 2]);
-        assert_eq!(roll.film_base, Some(base));
-
+        let command = Command::apply_film_base_to_roll(&roll, 1).unwrap();
+        assert_eq!(history.apply(&mut roll, command), [0, 2]);
+        assert!(
+            roll.frames
+                .iter()
+                .all(|frame| frame.overrides.film_base == Some(base)
+                    && frame.overrides.end_points.is_none())
+        );
         history.undo(&mut roll);
-        assert_eq!(roll.film_base, None);
+        assert_eq!(roll, before);
+
+        // From a frame without a manual value, all frames go back to automatic.
+        let command = Command::apply_film_base_to_roll(&roll, 0).unwrap();
+        history.apply(&mut roll, command);
+        assert!(
+            roll.frames
+                .iter()
+                .all(|frame| frame.overrides.film_base.is_none())
+        );
     }
 
     #[test]
-    fn frame_film_base_keeps_the_other_overrides_and_moves_to_the_roll() {
+    fn end_point_drag_is_one_undo_step_and_moves_to_the_roll() {
         let mut roll = roll(2);
-        let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
         let mut history = History::default();
-        history.apply(&mut roll, exposure(1, 0.5));
+        let points = |end: f32| Some([DensityRange::new(0.1, end); CHANNELS]);
 
-        let command = Command::set_film_base(&roll, Some(1), Some(base));
-        let affected = history.apply(&mut roll, command);
-        assert_eq!(affected, [1]);
-        assert_eq!(roll.frames[1].overrides.exposure, Some(0.5));
-        assert_eq!(roll.frames[1].overrides.film_base, Some(base));
+        for end in [1.8, 1.7, 1.6] {
+            let command = Command::set_end_points(&roll, Some(1), points(end));
+            let affected = history.drag(&mut roll, command);
+            assert_eq!(affected, [1]);
+        }
+        history.end_drag();
+        assert_eq!(roll.frames[1].overrides.end_points, points(1.6));
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[1].overrides.end_points, None);
+        history.redo(&mut roll);
 
         let command = Command::apply_to_roll(&roll, 1).unwrap();
         history.apply(&mut roll, command);
-        assert_eq!(roll.film_base, Some(base));
-        assert_eq!(roll.frames[1].overrides.film_base, None);
+        assert_eq!(roll.end_points, points(1.6));
+        assert_eq!(roll.frames[1].overrides.end_points, None);
+
+        let command = Command::set_end_points(&roll, None, None);
+        history.apply(&mut roll, command);
+        assert_eq!(roll.end_points, None);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use iced::widget::{column, container, row, stack, text};
 use iced::{Color, Element, Length};
 use inverso_app::widgets::curve_editor::CurveEvent;
-use inverso_app::widgets::histogram::{CHANNELS, MarkerMoved};
+use inverso_app::widgets::histogram::{CHANNELS, HistogramEvent};
 use inverso_app::widgets::{CropEvent, CropOverlay, CurveEditor, Histogram};
 
 const BINS: usize = 256;
@@ -24,7 +24,7 @@ struct Demo {
 
 #[derive(Debug, Clone)]
 enum Message {
-    Histogram(MarkerMoved),
+    Histogram(HistogramEvent),
     Curve(CurveEvent),
     Crop(CropEvent),
 }
@@ -40,7 +40,8 @@ impl Demo {
 
     fn update(&mut self, message: Message) {
         match message {
-            Message::Histogram(event) => self.histogram.apply(event),
+            Message::Histogram(HistogramEvent::Moved(event)) => self.histogram.apply(event),
+            Message::Histogram(HistogramEvent::Released) => {}
             Message::Curve(event) => self.curve.apply(event),
             Message::Crop(CropEvent::Changed(crop)) => self.crop.set_crop(crop),
             Message::Crop(CropEvent::Released) => {}

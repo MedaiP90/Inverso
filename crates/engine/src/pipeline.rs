@@ -4,14 +4,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use inverso_core::{
-    C41Params, DEFAULT_BASE_PERCENTILE, FilmBase, FlatField, LinearImage, Matrix3, NormRect,
-    OutputColorSpace, OutputTransform, ToneLut, crop_rotate, density, downscale,
+    C41Params, DEFAULT_BASE_PERCENTILE, DensityHistogram, FlatField, LinearImage, Matrix3,
+    NormRect, OutputColorSpace, OutputTransform, ToneLut, crop_rotate, density, downscale,
     frame_sample_in_rect, frame_sample_percentile, normalize, rotate_cw90,
 };
 use inverso_project::{Frame, Roll};
 
 use crate::error::{EngineError, FrameError};
-use crate::params::effective_params;
+use crate::params::{effective_params, frame_end_points};
 
 /// Size of a rendered image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,23 +154,33 @@ pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> Line
     }
 }
 
-/// Film base of the conversion of `frame`: the manual film base of the
-/// frame or of the roll, else the automatic one of `params`.
-pub(crate) fn frame_film_base(roll: &Roll, frame: &Frame, params: &C41Params) -> FilmBase {
-    effective_params(roll, frame)
-        .film_base
-        .unwrap_or(params.film_base)
+/// C-41 values of the conversion of `frame`: the manual film base of the
+/// frame, else the automatic one of `params`, and the end points of
+/// [`frame_end_points`].
+pub(crate) fn frame_c41(roll: &Roll, frame: &Frame, params: &C41Params) -> C41Params {
+    let effective = effective_params(roll, frame);
+    C41Params {
+        film_base: effective.film_base.unwrap_or(params.film_base),
+        end_points: frame_end_points(roll, frame, params),
+        ..*params
+    }
 }
 
 /// Converts a flat-fielded, cropped, and resized scan to the final image:
-/// encoded output values in 0.0–1.0.
+/// encoded output values in 0.0–1.0. With `histogram`, the densities of the
+/// scan are also added to it.
 pub(crate) fn convert(
     params: &C41Params,
     curve: &ToneLut,
     image: &LinearImage,
     camera_to_xyz: Matrix3,
+    histogram: Option<&mut DensityHistogram>,
 ) -> LinearImage {
-    let normalized = normalize(&density(image, &params.film_base), &params.end_points);
+    let density = density(image, &params.film_base);
+    if let Some(histogram) = histogram {
+        histogram.add(&density);
+    }
+    let normalized = normalize(&density, &params.end_points);
     OutputTransform::new(camera_to_xyz, OUTPUT_SPACE).render(&normalized, curve)
 }
 
@@ -200,8 +210,14 @@ impl<'a> Pipeline<'a> {
     }
 
     /// Converts one frame to the final image: encoded output values in
-    /// 0.0–1.0, ready for the export.
-    pub fn develop(&self, frame: &Frame, size: RenderSize) -> Result<Rendered, FrameError> {
+    /// 0.0–1.0, ready for the export. With `histogram`, the densities of the
+    /// rendered frame are also added to it.
+    pub fn develop(
+        &self,
+        frame: &Frame,
+        size: RenderSize,
+        histogram: Option<&mut DensityHistogram>,
+    ) -> Result<Rendered, FrameError> {
         let decoded = inverso_io::decode(&frame.source)?;
         let camera_to_xyz = decoded.camera_image.camera_to_xyz;
         let gain = exposure_gain(self.params.reference_exposure, decoded.source_info.exposure);
@@ -212,11 +228,18 @@ impl<'a> Pipeline<'a> {
         let mut rendered = Rendered::new(crop_frame(self.roll, frame, image), size);
         // A film base with 1 / gain the light is the same as the image with
         // gain times the light, without a copy of the image.
+        let frame_params = frame_c41(self.roll, frame, &self.params);
         let params = C41Params {
-            film_base: frame_film_base(self.roll, frame, &self.params).scaled(1.0 / gain),
-            ..self.params
+            film_base: frame_params.film_base.scaled(1.0 / gain),
+            ..frame_params
         };
-        rendered.image = convert(&params, &self.curve, &rendered.image, camera_to_xyz);
+        rendered.image = convert(
+            &params,
+            &self.curve,
+            &rendered.image,
+            camera_to_xyz,
+            histogram,
+        );
         Ok(rendered)
     }
 
@@ -230,7 +253,59 @@ impl<'a> Pipeline<'a> {
 
 #[cfg(test)]
 mod tests {
+    use inverso_core::{DensityRange, FilmBase};
+    use inverso_project::{FilmFormat, FilmType};
+
     use super::*;
+
+    #[test]
+    fn frame_end_points_prefer_manual_then_the_frame_then_the_roll() {
+        let params = C41Params {
+            film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
+            end_points: [DensityRange::new(0.1, 2.0); 3],
+            reference_exposure: None,
+        };
+        let mut roll = Roll::new(
+            FilmType::C41,
+            FilmFormat::Mm35,
+            vec![Frame::new(1, "1.raf"), Frame::new(2, "2.raf")],
+        );
+        let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
+        let manual = [DensityRange::new(0.2, 1.5); 3];
+        roll.frames[0].overrides.film_base = Some(base);
+        roll.frames[1].overrides.film_base = Some(base);
+        roll.frames[1].overrides.end_points = Some(manual);
+
+        let rebased = frame_c41(&roll, &roll.frames[0], &params);
+        let kept = frame_c41(&roll, &roll.frames[1], &params);
+
+        assert_eq!(rebased.end_points, [DensityRange::new(0.0, 2.0); 3]);
+        // The end points found with a manual base win over manual roll ones.
+        roll.end_points = Some(manual);
+        assert_eq!(
+            frame_c41(&roll, &roll.frames[0], &params).end_points,
+            rebased.end_points
+        );
+        roll.end_points = None;
+        assert_eq!(kept.end_points, manual);
+        roll.frames[0].overrides.film_base = None;
+        assert_eq!(
+            frame_c41(&roll, &roll.frames[0], &params).end_points,
+            params.end_points
+        );
+        // The frame's own automatic end points replace the roll ones and
+        // follow its film base too.
+        roll.frames[0].auto_end_points = Some([DensityRange::new(0.05, 1.2); 3]);
+        assert_eq!(
+            frame_c41(&roll, &roll.frames[0], &params).end_points,
+            [DensityRange::new(0.05, 1.2); 3]
+        );
+        roll.frames[0].overrides.film_base = Some(base);
+        assert_eq!(
+            frame_c41(&roll, &roll.frames[0], &params).end_points,
+            [DensityRange::new(0.0, 1.2); 3]
+        );
+    }
 
     fn stats(exposure: Option<f32>, level: f32) -> FrameStats {
         FrameStats {
