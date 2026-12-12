@@ -248,6 +248,11 @@ pub fn menu_style(_theme: &Theme) -> container::Style {
         })
 }
 
+/// A color sample, such as the film base, with a thin outline.
+pub fn swatch(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| solid(color).border(Border::default().color(DIVIDER).width(1).rounded(3))
+}
+
 /// The outline of a selected frame.
 pub fn selected_frame(_theme: &Theme) -> container::Style {
     container::Style::default().border(Border::default().color(AMBER).width(3))

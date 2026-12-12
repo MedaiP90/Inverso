@@ -1,7 +1,8 @@
 //! Single-frame view: one frame of the analyzed roll, large, with zoom and
 //! pan. "After" shows the positive. "Before" shows the negative after the
 //! flat field, not cropped, with the crop overlay: there the user edits the
-//! crop and the rotation. The full scan shows what the crop can include.
+//! crop and the rotation, and picks the film base with the eyedropper. The
+//! full scan shows what the crop can include.
 
 use std::collections::HashMap;
 use std::thread;
@@ -13,16 +14,17 @@ use iced::widget::{
     toggler,
 };
 use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Size, Task, Theme, border};
+use inverso_core::FilmBase;
 use inverso_engine::{Engine, RenderSize, effective_params, format_aspect_ratio};
 use inverso_project::{Frame, NormRect, Roll};
 
 use super::roll_grid::check_reason;
 use super::{Action, Destination, error_text};
 use crate::edit::Command;
-use crate::preview::{encoded_to_rgba, to_rgba_preview};
+use crate::preview::{encoded_to_rgba, to_display_rgb, to_rgba_preview};
 use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, menu_item, readout, section_label};
 use crate::widgets::{
-    Crop, CropEvent, CropOverlay, ImageView, Viewport, rotate_inside, sprocket_band,
+    Crop, CropEvent, CropOverlay, ImageView, SampleOverlay, Viewport, rotate_inside, sprocket_band,
 };
 
 /// Long side of the preview render in pixels: sharp on a large screen and
@@ -43,6 +45,8 @@ const ROTATION_STEP: f32 = 0.05;
 const MARGIN_STEP: f32 = 0.001;
 /// Largest margin on each side, as in the roll settings.
 const MAX_MARGIN: f32 = 0.2;
+/// Size of the film base swatch.
+const SWATCH: Size = Size::new(56.0, 40.0);
 
 /// The processing stage that the view shows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -99,6 +103,14 @@ pub struct State {
     thumbnails: HashMap<usize, image::Handle>,
     /// The settings menu of the top bar is open.
     menu_open: bool,
+    /// The eyedropper is on: a drag on the negative picks the film base.
+    eyedropper: bool,
+    eyedropper_overlay: SampleOverlay,
+    /// A film base measurement runs.
+    sampling: bool,
+    /// The eyedropper and the reset change the film base of this frame
+    /// only, not of the roll.
+    base_for_frame: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -133,6 +145,13 @@ pub enum Message {
     GoTo(usize),
     /// Opens or closes the settings menu of the top bar.
     MenuToggled(bool),
+    EyedropperToggled(bool),
+    /// The user picked this area of the negative with the eyedropper.
+    BaseAreaPicked(NormRect),
+    /// The measured film base and the frame that gets it (`None`: the roll).
+    BaseSampled(Option<usize>, Result<FilmBase, String>),
+    BaseForFrameToggled(bool),
+    ResetFilmBase,
 }
 
 impl State {
@@ -167,6 +186,10 @@ impl State {
             can_paste: false,
             thumbnails,
             menu_open: false,
+            eyedropper: false,
+            eyedropper_overlay: SampleOverlay::default(),
+            sampling: false,
+            base_for_frame: false,
         };
         let task = state.ask(wanted);
         (state, task)
@@ -186,6 +209,7 @@ impl State {
                 Task::none()
             }
             Message::BeforeToggled(before) => {
+                self.eyedropper = false;
                 let stage = if before { Stage::Before } else { Stage::After };
                 self.ask(Request {
                     stage,
@@ -249,6 +273,41 @@ impl State {
             }
             Message::AcceptDetection => {
                 return Action::Edit(Command::accept_detection(self.wanted.frame));
+            }
+            Message::EyedropperToggled(on) => {
+                self.eyedropper = on && self.can_sample();
+                Task::none()
+            }
+            Message::BaseAreaPicked(rect) => {
+                self.eyedropper = false;
+                self.sampling = true;
+                let target = self.base_target();
+                let (engine, roll, frame) =
+                    (self.engine.clone(), self.roll.clone(), self.wanted.frame);
+                Task::perform(
+                    on_thread(move || {
+                        engine
+                            .sample_film_base(&roll, frame, rect)
+                            .map_err(error_text)
+                    }),
+                    move |result| Message::BaseSampled(target, result),
+                )
+            }
+            Message::BaseSampled(target, result) => {
+                self.sampling = false;
+                return match result {
+                    Ok(base) => {
+                        Action::Edit(Command::set_film_base(&self.roll, target, Some(base)))
+                    }
+                    Err(error) => Action::Error(error),
+                };
+            }
+            Message::BaseForFrameToggled(for_frame) => {
+                self.base_for_frame = for_frame;
+                Task::none()
+            }
+            Message::ResetFilmBase => {
+                return Action::Edit(Command::set_film_base(&self.roll, self.base_target(), None));
             }
         };
         Action::Run(task)
@@ -315,7 +374,13 @@ impl State {
                 let image = ImageView::new(&shown.handle, shown.size, self.viewport)
                     .view()
                     .map(Message::ViewportChanged);
-                if self.shows_crop(shown) {
+                if self.eyedropper && self.shows_crop(shown) {
+                    stack![
+                        image,
+                        self.eyedropper_overlay.view().map(Message::BaseAreaPicked)
+                    ]
+                    .into()
+                } else if self.shows_crop(shown) {
                     stack![image, self.overlay.view().map(Message::Crop)].into()
                 } else {
                     image
@@ -492,6 +557,8 @@ impl State {
             section_label("Crop"),
             self.crop_controls(),
             self.detection_check(),
+            section_label("Film base"),
+            self.film_base_controls(),
         ]
         .spacing(14)
         .padding(16)
@@ -533,6 +600,99 @@ impl State {
         ]
         .spacing(8)
         .into()
+    }
+
+    /// The film base swatch and values, the eyedropper, and the reset. The
+    /// eyedropper works on the negative of the frame on screen.
+    fn film_base_controls(&self) -> Element<'_, Message> {
+        let Some(automatic) = self.roll.c41.map(|params| params.film_base) else {
+            return text("The roll is not analyzed.").size(12).into();
+        };
+        let frame_base = self
+            .current_frame()
+            .and_then(|frame| frame.overrides.film_base);
+        let (base, source) = match (frame_base, self.roll.film_base) {
+            (Some(base), _) => (base, "Manual, this frame"),
+            (None, Some(base)) => (base, "Manual, roll"),
+            (None, None) => (automatic, "Automatic"),
+        };
+        let [r, g, b] = base.rgb();
+        let [red, green, blue] = to_display_rgb(base.rgb());
+        let swatch = container(space())
+            .width(SWATCH.width)
+            .height(SWATCH.height)
+            .style(theme::swatch(Color::from_rgb8(red, green, blue)));
+        let values = column![
+            text(format!("R {r:.3}  G {g:.3}  B {b:.3}"))
+                .font(MONO)
+                .size(12),
+            text(source).size(12).color(MUTED),
+        ]
+        .spacing(4);
+        let has_manual = if self.base_for_frame {
+            frame_base.is_some()
+        } else {
+            self.roll.film_base.is_some()
+        };
+        let (pick_label, pick) = if self.eyedropper {
+            ("Cancel", Message::EyedropperToggled(false))
+        } else {
+            ("Pick", Message::EyedropperToggled(true))
+        };
+        let hint = if self.sampling {
+            "Measuring the film base…"
+        } else if self.eyedropper {
+            "Drag a rectangle on clear film base, for example between the frames."
+        } else if self.can_sample() {
+            "Pick a new film base on the negative."
+        } else {
+            "Turn on \"Negative\" to pick the film base."
+        };
+        let mut controls = column![
+            row![swatch, values].spacing(12).align_y(iced::Center),
+            toggler(self.base_for_frame)
+                .label("This frame only")
+                .on_toggle(Message::BaseForFrameToggled),
+            row![
+                icon_button(
+                    Icon::Pipette,
+                    pick_label,
+                    (self.eyedropper || self.can_sample()).then_some(pick)
+                ),
+                icon_button(
+                    Icon::RotateCcw,
+                    "Reset to automatic",
+                    has_manual.then_some(Message::ResetFilmBase)
+                ),
+            ]
+            .spacing(8),
+            text(hint).size(12),
+        ]
+        .spacing(8);
+        let manual = frame_base.or(self.roll.film_base).is_some();
+        if manual && base.is_far_from(&automatic) {
+            controls = controls.push(
+                container(
+                    text("Far from the automatic film base. Make sure that the area has only film base.")
+                        .size(12),
+                )
+                .padding([4, 6])
+                .style(container::warning),
+            );
+        }
+        controls.into()
+    }
+
+    /// The eyedropper needs the negative of the frame on screen and the
+    /// reference exposure of an analyzed roll.
+    fn can_sample(&self) -> bool {
+        !self.sampling && self.roll.c41.is_some() && self.scan_size().is_some()
+    }
+
+    /// The frame whose film base the eyedropper and the reset change;
+    /// `None` for the roll.
+    fn base_target(&self) -> Option<usize> {
+        self.base_for_frame.then_some(self.wanted.frame)
     }
 
     /// The reason of the "Check" badge and the "Accept" button; empty if
@@ -692,6 +852,7 @@ impl State {
         self.viewport = viewport;
         if let Some(shown) = &self.shown {
             self.overlay.set_viewport(viewport, shown.size);
+            self.eyedropper_overlay.set_viewport(viewport, shown.size);
         }
         // shortcut: renders the full frame, not only the visible part; render tiles if the full render is too slow.
         let actual_size = viewport.chosen_scale().is_some_and(|scale| scale >= 1.0);
@@ -751,6 +912,8 @@ impl State {
             self.viewport = Viewport::fit();
         }
         self.overlay.set_viewport(self.viewport, shown.size);
+        self.eyedropper_overlay
+            .set_viewport(self.viewport, shown.size);
         self.shown = Some(shown);
         if let Some(crop) = self.current_crop() {
             self.overlay.set_crop(crop);
@@ -768,6 +931,7 @@ impl State {
         };
         match named {
             Named::Escape if self.menu_open => self.update(Message::MenuToggled(false)),
+            Named::Escape if self.eyedropper => self.update(Message::EyedropperToggled(false)),
             Named::ArrowLeft => self.update(Message::Previous),
             Named::ArrowRight => self.update(Message::Next),
             Named::Escape => self.update(Message::BackToGrid),
@@ -776,19 +940,24 @@ impl State {
     }
 }
 
-/// Renders the image of `request` on its own thread, because the CPU work
-/// must not block the async executor of the window.
+/// Renders the image of `request` in the background.
 fn render(engine: Engine, roll: Roll, request: Request) -> Task<Message> {
     Task::perform(
-        async move {
-            let (sender, receiver) = oneshot::channel();
-            thread::spawn(move || _ = sender.send(render_image(&engine, &roll, request)));
-            receiver
-                .await
-                .unwrap_or_else(|_| Err("the render stopped unexpectedly".to_owned()))
-        },
+        on_thread(move || render_image(&engine, &roll, request)),
         move |result| Message::Rendered(request, result),
     )
+}
+
+/// Runs `work` on its own thread, because the CPU work must not block the
+/// async executor of the window.
+async fn on_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (sender, receiver) = oneshot::channel();
+    thread::spawn(move || _ = sender.send(work()));
+    receiver
+        .await
+        .unwrap_or_else(|_| Err("the background work stopped unexpectedly".to_owned()))
 }
 
 fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown, String> {
@@ -1043,5 +1212,28 @@ mod tests {
             Action::CopySettings(0)
         ));
         assert!(!state.menu_open);
+    }
+
+    #[test]
+    fn a_sampled_film_base_goes_to_the_chosen_scope() {
+        let (mut state, _) = State::open(roll(2), 1, HashMap::new());
+        let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
+        let _ = state.update(Message::BaseForFrameToggled(true));
+        assert_eq!(state.base_target(), Some(1));
+
+        let Action::Edit(mut command) = state.update(Message::BaseSampled(None, Ok(base))) else {
+            panic!("a measured film base is an edit");
+        };
+        command.apply(&mut state.roll);
+
+        assert_eq!(state.roll.film_base, Some(base));
+        assert!(!state.sampling);
+    }
+
+    #[test]
+    fn the_eyedropper_needs_the_negative_on_screen() {
+        let (mut state, _) = State::open(roll(1), 0, HashMap::new());
+        let _ = state.update(Message::EyedropperToggled(true));
+        assert!(!state.eyedropper);
     }
 }

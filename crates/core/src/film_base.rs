@@ -22,6 +22,11 @@ const MAD_TO_SIGMA: f32 = 1.4826;
 /// of nearly equal frames has a MAD near zero and loses good frames.
 const MIN_RELATIVE_TOLERANCE: f32 = 1e-3;
 
+/// Largest density difference in one channel between a manual film base and
+/// the automatic one before the app shows a warning. Film base samples of
+/// one roll are much nearer than this; an image area is usually farther.
+pub const FAR_BASE_DENSITY: f32 = 0.15;
+
 /// Error of the film base estimate.
 #[derive(Debug, PartialEq, thiserror::Error)]
 pub enum FilmBaseError {
@@ -104,6 +109,16 @@ impl FilmBase {
     /// Linear RGB value of the film base.
     pub fn rgb(&self) -> [f32; CHANNELS] {
         self.rgb
+    }
+
+    /// Returns `true` if a channel of `other` differs from this base by
+    /// more than [`FAR_BASE_DENSITY`]. Then a manual sample probably
+    /// contains image content and not only film base.
+    pub fn is_far_from(&self, other: &Self) -> bool {
+        self.rgb
+            .iter()
+            .zip(other.rgb)
+            .any(|(a, b)| (a / b).log10().abs() > FAR_BASE_DENSITY)
     }
 }
 
@@ -211,6 +226,19 @@ mod tests {
         };
 
         assert_close(frame_sample_in_rect(&negative, strip), TRUE_BASE, 0.01);
+    }
+
+    #[test]
+    fn far_base_warning_needs_more_than_the_threshold_in_one_channel() {
+        let base = FilmBase::try_new(TRUE_BASE).unwrap();
+        // 10^0.1 is about 1.26: a 26% brighter red is still near.
+        let near = FilmBase::try_new([TRUE_BASE[0] * 1.26, TRUE_BASE[1], TRUE_BASE[2]]).unwrap();
+        // 10^0.15 is about 1.41: a blue at 70% is 0.155 density away.
+        let far = FilmBase::try_new([TRUE_BASE[0], TRUE_BASE[1], TRUE_BASE[2] * 0.7]).unwrap();
+
+        assert!(!base.is_far_from(&base));
+        assert!(!base.is_far_from(&near));
+        assert!(base.is_far_from(&far) && far.is_far_from(&base));
     }
 
     #[test]

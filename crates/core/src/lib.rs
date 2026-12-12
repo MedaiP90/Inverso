@@ -18,7 +18,8 @@ pub use density::{
     DensityError, DensityHistogram, DensityRange, EndPointPercentiles, density, normalize,
 };
 pub use film_base::{
-    DEFAULT_BASE_PERCENTILE, FilmBase, FilmBaseError, frame_sample_in_rect, frame_sample_percentile,
+    DEFAULT_BASE_PERCENTILE, FAR_BASE_DENSITY, FilmBase, FilmBaseError, frame_sample_in_rect,
+    frame_sample_percentile,
 };
 pub use flat_field::{FlatField, FlatFieldError};
 pub use image::{CameraImage, ImageError, LinearImage};

@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use inverso_core::{
-    C41Params, DensityHistogram, FilmBase, FlatField, LinearImage, Matrix3, density, downscale,
+    C41Params, DensityHistogram, FilmBase, FlatField, LinearImage, Matrix3, NormRect, density,
+    downscale,
 };
 use inverso_detect::{DetectParams, FrameFormat, FrameMasks, Polarity, RollDetection};
 use inverso_io::TiffOptions;
@@ -16,7 +17,7 @@ use rayon::prelude::*;
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::pipeline::{
     FrameStats, OUTPUT_SPACE, Pipeline, RenderSize, Rendered, convert, crop_frame, frame_at,
-    frame_stats, load_flat_field, reference_exposure,
+    frame_film_base, frame_stats, load_flat_field, reference_exposure,
 };
 
 /// Long side of the frame copies that the analysis keeps for the roll
@@ -178,7 +179,7 @@ impl Engine {
         let shared: &Roll = roll;
         let results = self.run_frames(Step::Decode, &indices, &progress, cancel, |index| {
             frame_stats(
-                shared,
+                shared.film_base_rect,
                 flat.as_deref(),
                 &shared.frames[index],
                 ANALYSIS_LONG_SIDE,
@@ -291,6 +292,28 @@ impl Engine {
             rendered.image = flat.apply(&rendered.image).map_err(FrameError::from)?;
         }
         Ok(rendered)
+    }
+
+    /// Measures the film base in `rect` (normalized scan coordinates) of
+    /// one frame, as the analysis measures it: the median of the area on the
+    /// flat-fielded analysis copy, scaled to the reference exposure of the
+    /// roll.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index is out of range, if the frame or the
+    /// flat field cannot be used, or if the area gives no positive film base.
+    pub fn sample_film_base(
+        &self,
+        roll: &Roll,
+        frame_index: usize,
+        rect: NormRect,
+    ) -> Result<FilmBase, EngineError> {
+        let frame = frame_at(roll, frame_index)?;
+        let flat = self.flat_field(roll)?;
+        let mut stats = frame_stats(Some(rect), flat.as_deref(), frame, ANALYSIS_LONG_SIDE)?;
+        stats.normalize_exposure(roll.c41.and_then(|params| params.reference_exposure));
+        Ok(FilmBase::from_frame_samples(&[stats.base_sample])?)
     }
 
     /// Exports the frames at `frames` (indices in the roll) at full
@@ -467,7 +490,11 @@ fn render_thumbnails(
         .into_par_iter()
         .map(|(index, image, camera_to_xyz)| {
             let small = downscale(&image, long_side);
-            let thumbnail = convert(params, &curve, &small, camera_to_xyz);
+            let params = C41Params {
+                film_base: frame_film_base(roll, &roll.frames[index], params),
+                ..*params
+            };
+            let thumbnail = convert(&params, &curve, &small, camera_to_xyz);
             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
             progress(Progress {
                 step: Step::Thumbnails,

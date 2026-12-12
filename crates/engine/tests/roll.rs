@@ -172,6 +172,55 @@ fn analyze_then_export_restores_the_positives_without_a_manual_crop() {
 }
 
 #[test]
+fn a_sampled_film_base_changes_only_the_frames_that_use_it() {
+    let dir = test_dir("sample-base");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    let automatic = roll.c41.unwrap().film_base;
+    // A strip of rebate between the holder opening and the image area.
+    let rebate = NormRect {
+        x: 55.0 / SCAN.0 as f32,
+        y: 0.3,
+        width: 30.0 / SCAN.0 as f32,
+        height: 0.4,
+    };
+    let image_area = NormRect {
+        x: 0.4,
+        y: 0.4,
+        width: 0.2,
+        height: 0.2,
+    };
+
+    let sampled = engine.sample_film_base(&roll, 0, rebate).unwrap();
+    let in_image = engine.sample_film_base(&roll, 0, image_area).unwrap();
+
+    for (found, expected) in sampled.rgb().iter().zip([0.8, 0.5, 0.3]) {
+        assert!(
+            (found / expected).log10().abs() < 0.01,
+            "sampled {sampled:?}"
+        );
+    }
+    assert!(!sampled.is_far_from(&automatic));
+    assert!(in_image.is_far_from(&automatic), "{in_image:?}");
+
+    let pixel = |roll: &Roll, index: usize| {
+        let rendered = engine
+            .render(roll, index, RenderSize::LongSide(100))
+            .unwrap();
+        rendered.image.pixel(30, 30).unwrap()
+    };
+    let before = [pixel(&roll, 0), pixel(&roll, 1)];
+    roll.frames[0].overrides.film_base = Some(in_image);
+
+    assert_ne!(pixel(&roll, 0), before[0]);
+    assert_eq!(pixel(&roll, 1), before[1]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn render_gives_the_requested_size() {
     let dir = test_dir("render");
     let mut roll = negative_roll(&dir);

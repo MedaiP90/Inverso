@@ -23,6 +23,12 @@ pub fn encoded_to_rgba(image: &LinearImage) -> RgbaPreview {
     to_rgba(image, quantize)
 }
 
+/// Makes the 8-bit display color of one linear value, such as the film
+/// base, the same way as [`to_rgba_preview`], so it looks as on the negative.
+pub fn to_display_rgb(linear: [f32; 3]) -> [u8; 3] {
+    linear.map(encode)
+}
+
 fn to_rgba(image: &LinearImage, encode: fn(f32) -> u8) -> RgbaPreview {
     let mut pixels = Vec::with_capacity(image.width() * image.height() * 4);
     for rgb in image.rows().flat_map(|row| row.as_chunks::<3>().0) {
@@ -56,6 +62,13 @@ mod tests {
         let preview = to_rgba_preview(&image);
         assert_eq!((preview.width, preview.height), (2, 1));
         assert_eq!(preview.pixels, vec![0, 255, 255, 255, 186, 0, 136, 255]);
+    }
+
+    #[test]
+    fn display_color_matches_the_preview_pixel() {
+        let rgb = [0.5, 0.25, 2.0];
+        let image = LinearImage::try_new(1, 1, rgb.to_vec()).unwrap();
+        assert_eq!(to_display_rgb(rgb), to_rgba_preview(&image).pixels[..3]);
     }
 
     #[test]

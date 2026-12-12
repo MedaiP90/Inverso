@@ -4,9 +4,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use inverso_core::{
-    C41Params, DEFAULT_BASE_PERCENTILE, FlatField, LinearImage, Matrix3, OutputColorSpace,
-    OutputTransform, ToneLut, crop_rotate, density, downscale, frame_sample_in_rect,
-    frame_sample_percentile, normalize, rotate_cw90,
+    C41Params, DEFAULT_BASE_PERCENTILE, FilmBase, FlatField, LinearImage, Matrix3, NormRect,
+    OutputColorSpace, OutputTransform, ToneLut, crop_rotate, density, downscale,
+    frame_sample_in_rect, frame_sample_percentile, normalize, rotate_cw90,
 };
 use inverso_project::{Frame, Roll};
 
@@ -112,7 +112,7 @@ pub(crate) fn reference_exposure<'a>(stats: impl Iterator<Item = &'a FrameStats>
 /// Decodes a frame and keeps only a small corrected copy and its film
 /// base sample, so the full-size data is freed at once.
 pub(crate) fn frame_stats(
-    roll: &Roll,
+    base_rect: Option<NormRect>,
     flat: Option<&FlatField>,
     frame: &Frame,
     proxy_long_side: usize,
@@ -127,7 +127,7 @@ pub(crate) fn frame_stats(
     if let Some(flat) = flat {
         proxy = flat.apply(&proxy)?;
     }
-    let base_sample = match roll.film_base_rect {
+    let base_sample = match base_rect {
         Some(rect) => frame_sample_in_rect(&proxy, rect),
         None => frame_sample_percentile(&proxy, DEFAULT_BASE_PERCENTILE),
     };
@@ -152,6 +152,14 @@ pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> Line
     } else {
         image
     }
+}
+
+/// Film base of the conversion of `frame`: the manual film base of the
+/// frame or of the roll, else the automatic one of `params`.
+pub(crate) fn frame_film_base(roll: &Roll, frame: &Frame, params: &C41Params) -> FilmBase {
+    effective_params(roll, frame)
+        .film_base
+        .unwrap_or(params.film_base)
 }
 
 /// Converts a flat-fielded, cropped, and resized scan to the final image:
@@ -205,7 +213,7 @@ impl<'a> Pipeline<'a> {
         // A film base with 1 / gain the light is the same as the image with
         // gain times the light, without a copy of the image.
         let params = C41Params {
-            film_base: self.params.film_base.scaled(1.0 / gain),
+            film_base: frame_film_base(self.roll, frame, &self.params).scaled(1.0 / gain),
             ..self.params
         };
         rendered.image = convert(&params, &self.curve, &rendered.image, camera_to_xyz);

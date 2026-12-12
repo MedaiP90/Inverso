@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::mem;
 
+use inverso_core::FilmBase;
 use inverso_engine::{crop_offset, effective_params};
 use inverso_project::{CropOffset, FrameOverrides, NormRect, Roll};
 
@@ -23,6 +24,7 @@ struct RollValues {
     exposure: f32,
     temperature: f32,
     tint: f32,
+    film_base: Option<FilmBase>,
 }
 
 impl RollValues {
@@ -34,6 +36,7 @@ impl RollValues {
             exposure: roll.exposure,
             temperature: roll.temperature,
             tint: roll.tint,
+            film_base: roll.film_base,
         }
     }
 
@@ -44,6 +47,7 @@ impl RollValues {
         mem::swap(&mut self.exposure, &mut roll.exposure);
         mem::swap(&mut self.temperature, &mut roll.temperature);
         mem::swap(&mut self.tint, &mut roll.tint);
+        mem::swap(&mut self.film_base, &mut roll.film_base);
     }
 }
 
@@ -130,6 +134,30 @@ impl Command {
         }
     }
 
+    /// Sets the manual film base of the frame at `frame`, or of the roll
+    /// with `None`. A `base` of `None` goes back to the automatic film base
+    /// (for a frame: to the roll film base).
+    pub fn set_film_base(roll: &Roll, frame: Option<usize>, base: Option<FilmBase>) -> Self {
+        let change = match frame {
+            Some(index) => {
+                let mut overrides = roll
+                    .frames
+                    .get(index)
+                    .map(|frame| frame.overrides.clone())
+                    .unwrap_or_default();
+                overrides.film_base = base;
+                Change::Frame { index, overrides }
+            }
+            None => Change::Roll(RollValues {
+                film_base: base,
+                ..RollValues::of(roll)
+            }),
+        };
+        Self {
+            changes: vec![change],
+        }
+    }
+
     /// Clears the overrides of `frames`, so they use the roll values and the
     /// detection again.
     pub fn reset(frames: impl IntoIterator<Item = usize>) -> Self {
@@ -173,6 +201,10 @@ impl Command {
             values.tint = tint;
             clear.tint = Some(tint);
         }
+        if let Some(film_base) = source.film_base {
+            values.film_base = Some(film_base);
+            clear.film_base = Some(film_base);
+        }
         if clear.is_empty() {
             return None;
         }
@@ -191,6 +223,9 @@ impl Command {
             }
             if clear.tint.is_some() {
                 overrides.tint = None;
+            }
+            if clear.film_base.is_some() {
+                overrides.film_base = None;
             }
             if overrides != frame.overrides {
                 changes.push(Change::Frame { index, overrides });
@@ -506,6 +541,40 @@ mod tests {
 
         assert_eq!(undone, MAX_HISTORY);
         assert_eq!(roll.frames[0].overrides.exposure, Some(4.0));
+    }
+
+    #[test]
+    fn roll_film_base_changes_all_frames_and_undo_restores_it() {
+        let mut roll = roll(3);
+        let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
+        let mut history = History::default();
+
+        let command = Command::set_film_base(&roll, None, Some(base));
+        let affected = history.apply(&mut roll, command);
+        assert_eq!(affected, [0, 1, 2]);
+        assert_eq!(roll.film_base, Some(base));
+
+        history.undo(&mut roll);
+        assert_eq!(roll.film_base, None);
+    }
+
+    #[test]
+    fn frame_film_base_keeps_the_other_overrides_and_moves_to_the_roll() {
+        let mut roll = roll(2);
+        let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
+        let mut history = History::default();
+        history.apply(&mut roll, exposure(1, 0.5));
+
+        let command = Command::set_film_base(&roll, Some(1), Some(base));
+        let affected = history.apply(&mut roll, command);
+        assert_eq!(affected, [1]);
+        assert_eq!(roll.frames[1].overrides.exposure, Some(0.5));
+        assert_eq!(roll.frames[1].overrides.film_base, Some(base));
+
+        let command = Command::apply_to_roll(&roll, 1).unwrap();
+        history.apply(&mut roll, command);
+        assert_eq!(roll.film_base, Some(base));
+        assert_eq!(roll.frames[1].overrides.film_base, None);
     }
 
     #[test]

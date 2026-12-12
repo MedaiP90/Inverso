@@ -1,7 +1,7 @@
 //! The parameters of one frame: roll parameters, detection results, and
 //! frame overrides merged into one value.
 
-use inverso_core::NormRect;
+use inverso_core::{FilmBase, NormRect};
 use inverso_project::{CropOffset, Frame, Orientation, Roll};
 
 /// The whole scan as a crop.
@@ -23,6 +23,9 @@ pub struct FrameParams {
     pub exposure: f32,
     pub temperature: f32,
     pub tint: f32,
+    /// Manual film base; `None` means the automatic film base of the roll
+    /// analysis.
+    pub film_base: Option<FilmBase>,
 }
 
 /// Merges the parameters of `frame` in this order, the first that is set
@@ -50,6 +53,7 @@ pub fn effective_params(roll: &Roll, frame: &Frame) -> FrameParams {
         exposure: overrides.exposure.unwrap_or(roll.exposure),
         temperature: overrides.temperature.unwrap_or(roll.temperature),
         tint: overrides.tint.unwrap_or(roll.tint),
+        film_base: overrides.film_base.or(roll.film_base),
     }
 }
 
@@ -167,6 +171,26 @@ mod tests {
         assert_eq!(params.exposure, -1.0);
         assert_eq!(params.tint, 0.2);
         assert_eq!(params.orientation, Orientation::Cw90);
+    }
+
+    #[test]
+    fn the_frame_film_base_wins_over_the_roll_film_base() {
+        let mut roll = roll();
+        let roll_base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
+        let frame_base = FilmBase::try_new([0.7, 0.4, 0.2]).unwrap();
+        assert_eq!(effective_params(&roll, &roll.frames[0]).film_base, None);
+
+        roll.film_base = Some(roll_base);
+        roll.frames[0].overrides.film_base = Some(frame_base);
+
+        assert_eq!(
+            effective_params(&roll, &roll.frames[0]).film_base,
+            Some(frame_base)
+        );
+        assert_eq!(
+            effective_params(&roll, &roll.frames[1]).film_base,
+            Some(roll_base)
+        );
     }
 
     #[test]
