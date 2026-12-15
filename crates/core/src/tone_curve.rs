@@ -35,11 +35,12 @@ pub struct FilmicCurve {
 }
 
 impl Default for FilmicCurve {
+    /// The identity: the conversion adds no contrast until the user asks.
     fn default() -> Self {
         Self {
-            contrast: 1.5,
-            toe: 0.5,
-            shoulder: 0.5,
+            contrast: 1.0,
+            toe: 1.0,
+            shoulder: 1.0,
             pivot: 0.5,
         }
     }
@@ -274,7 +275,12 @@ mod tests {
 
     #[test]
     fn filmic_curve_keeps_pivot_and_contrast() {
-        let filmic = FilmicCurve::default();
+        let filmic = FilmicCurve {
+            contrast: 1.5,
+            toe: 0.5,
+            shoulder: 0.5,
+            pivot: 0.5,
+        };
         assert!((filmic.eval(filmic.pivot) - filmic.pivot).abs() < 1e-6);
         let h = 1e-3;
         let slope = (filmic.eval(filmic.pivot + h) - filmic.eval(filmic.pivot - h)) / (2.0 * h);
@@ -285,6 +291,12 @@ mod tests {
     fn identity_parameters_give_identity_curve() {
         let curve = &curves()[2];
         let lut = curve.lut();
+        assert!(sample_inputs().all(|x| (lut.apply(x) - x).abs() < 1e-5));
+    }
+
+    #[test]
+    fn default_curve_is_the_identity() {
+        let lut = ToneCurve::default().lut();
         assert!(sample_inputs().all(|x| (lut.apply(x) - x).abs() < 1e-5));
     }
 
