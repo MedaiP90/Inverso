@@ -11,7 +11,7 @@ use inverso_core::{
 use inverso_project::{Frame, Roll};
 
 use crate::error::{EngineError, FrameError};
-use crate::params::{effective_params, frame_end_points};
+use crate::params::{effective_params, frame_curve, frame_end_points};
 
 /// Size of a rendered image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,19 +189,13 @@ pub(crate) struct Pipeline<'a> {
     roll: &'a Roll,
     params: C41Params,
     flat: Option<Arc<FlatField>>,
-    curve: ToneLut,
 }
 
 impl<'a> Pipeline<'a> {
     /// Prepares the conversion with the flat field of the roll.
     pub fn new(roll: &'a Roll, flat: Option<Arc<FlatField>>) -> Result<Self, EngineError> {
         let params = roll.c41.ok_or(EngineError::NotAnalyzed)?;
-        Ok(Self {
-            roll,
-            params,
-            flat,
-            curve: roll.curve.lut(),
-        })
+        Ok(Self { roll, params, flat })
     }
 
     /// Returns the frame at `index`, or an error if there is none.
@@ -235,7 +229,7 @@ impl<'a> Pipeline<'a> {
         };
         rendered.image = convert(
             &params,
-            &self.curve,
+            &frame_curve(self.roll, frame).lut(),
             &rendered.image,
             camera_to_xyz,
             histogram,

@@ -1,7 +1,7 @@
 //! The parameters of one frame: roll parameters, detection results, and
 //! frame overrides merged into one value.
 
-use inverso_core::{C41Params, CHANNELS, DensityRange, FilmBase, NormRect};
+use inverso_core::{C41Params, CHANNELS, DensityRange, FilmBase, NormRect, ToneCurve};
 use inverso_project::{CropOffset, Frame, Orientation, Roll};
 
 /// The whole scan as a crop.
@@ -78,6 +78,11 @@ pub fn frame_end_points(
         let automatic = frame.auto_end_points.unwrap_or(params.end_points);
         params.rebase_end_points(automatic, overrides.film_base)
     })
+}
+
+/// Tone curve of `frame`: its own curve, else the roll curve.
+pub fn frame_curve<'a>(roll: &'a Roll, frame: &'a Frame) -> &'a ToneCurve {
+    frame.overrides.curve.as_ref().unwrap_or(&roll.curve)
 }
 
 /// The difference from the `detected` crop to the `edited` crop, both with
@@ -194,6 +199,18 @@ mod tests {
         assert_eq!(params.exposure, -1.0);
         assert_eq!(params.tint, 0.2);
         assert_eq!(params.orientation, Orientation::Cw90);
+    }
+
+    #[test]
+    fn the_frame_curve_wins_over_the_roll_curve() {
+        let mut roll = roll();
+        roll.curve.filmic.contrast = 2.0;
+        let mut frame_curve_value = ToneCurve::default();
+        frame_curve_value.filmic.contrast = 3.0;
+        roll.frames[1].overrides.curve = Some(frame_curve_value.clone());
+
+        assert_eq!(frame_curve(&roll, &roll.frames[0]), &roll.curve);
+        assert_eq!(frame_curve(&roll, &roll.frames[1]), &frame_curve_value);
     }
 
     #[test]

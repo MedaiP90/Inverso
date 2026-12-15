@@ -3,7 +3,8 @@
 //! flat field, not cropped, with the crop overlay: there the user edits the
 //! crop and the rotation, and picks the film base with the eyedropper. The
 //! full scan shows what the crop can include. The density histogram of the
-//! positive has markers for the channel end points.
+//! positive has markers for the channel end points. The tone curve editor
+//! shows the final curve of the frame with its filmic sliders.
 
 use std::collections::HashMap;
 use std::thread;
@@ -11,12 +12,14 @@ use std::thread;
 use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    button, center, column, container, image, row, scrollable, space, stack, text, text_input,
-    toggler,
+    button, center, column, container, image, row, scrollable, slider, space, stack, text,
+    text_input, toggler,
 };
 use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Size, Task, Theme, border};
-use inverso_core::{CHANNELS, DensityHistogram, DensityRange, FilmBase};
-use inverso_engine::{Engine, RenderSize, effective_params, format_aspect_ratio, frame_end_points};
+use inverso_core::{CHANNELS, DensityHistogram, DensityRange, FilmBase, FilmicCurve, ToneCurve};
+use inverso_engine::{
+    Engine, RenderSize, effective_params, format_aspect_ratio, frame_curve, frame_end_points,
+};
 use inverso_project::{Frame, NormRect, Roll};
 
 use super::roll_grid::check_reason;
@@ -27,10 +30,11 @@ use crate::theme::{
     self, Icon, MONO, MUTED, icon, icon_button, menu_item, readout, section_label, tool_button,
     wide_icon_button,
 };
+use crate::widgets::curve_editor::{CurveEvent, luminance_bins};
 use crate::widgets::histogram::{Axis, HistogramEvent, Marker, Markers, Scale};
 use crate::widgets::{
-    Crop, CropEvent, CropOverlay, Histogram, ImageView, SampleOverlay, Viewport, rotate_inside,
-    sprocket_band,
+    Crop, CropEvent, CropOverlay, CurveEditor, Histogram, ImageView, SampleOverlay, Viewport,
+    rotate_inside, sprocket_band,
 };
 
 /// Long side of the preview render in pixels: sharp on a large screen and
@@ -63,6 +67,10 @@ const HISTOGRAM_TAIL: f64 = 0.0005;
 const HISTOGRAM_PADDING: f32 = 0.05;
 /// Smallest density span of the histogram axis.
 const MIN_HISTOGRAM_SPAN: f32 = 0.1;
+/// Height of the tone curve graph: about square in the panel.
+const CURVE_HEIGHT: f32 = 280.0;
+/// Step of the filmic sliders.
+const FILMIC_STEP: f32 = 0.01;
 
 /// The processing stage that the view shows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -90,6 +98,8 @@ pub struct Shown {
     size: Size,
     /// Density histogram of the positive; `None` for the negative.
     histogram: Option<Box<DensityHistogram>>,
+    /// Luminance histogram of the positive; `None` for the negative.
+    luminance: Option<Vec<u32>>,
 }
 
 #[derive(Debug)]
@@ -137,6 +147,8 @@ pub struct State {
     axis_frame: Option<usize>,
     dragging_marker: bool,
     log_scale: bool,
+    /// The tone curve of the frame on screen.
+    curve_editor: CurveEditor,
 }
 
 #[derive(Debug, Clone)]
@@ -183,6 +195,13 @@ pub enum Message {
     LogScaleToggled(bool),
     /// Gives the end points of the frame on screen to all frames.
     ResetEndPoints,
+    Curve(CurveEvent),
+    /// A filmic slider moved to this value.
+    FilmicChanged(FilmicCurve),
+    FilmicReleased,
+    /// Gives all frames the tone curve of the frame on screen.
+    ApplyCurveToRoll,
+    ResetCurve,
 }
 
 impl State {
@@ -226,6 +245,7 @@ impl State {
             axis_frame: None,
             dragging_marker: false,
             log_scale: false,
+            curve_editor: CurveEditor::default(),
         };
         let task = state.ask(wanted);
         (state, task)
@@ -388,6 +408,40 @@ impl State {
                     None => Action::None,
                 };
             }
+            Message::Curve(CurveEvent::Released) | Message::FilmicReleased => {
+                return Action::DragEnd;
+            }
+            Message::Curve(event) => {
+                let Some(curve) = self.curve_editor.curve_after(event) else {
+                    return Action::None;
+                };
+                let command = Command::set_curve(&self.roll, Some(self.wanted.frame), Some(curve));
+                return match event {
+                    CurveEvent::PointRemoved(_) => Action::Edit(command),
+                    _ => Action::Drag(command),
+                };
+            }
+            Message::FilmicChanged(filmic) => {
+                let curve = ToneCurve {
+                    filmic,
+                    points: self.curve_editor.curve().points.clone(),
+                };
+                let frame = Some(self.wanted.frame);
+                return Action::Drag(Command::set_curve(&self.roll, frame, Some(curve)));
+            }
+            Message::ApplyCurveToRoll => {
+                return Action::ApplyToRoll {
+                    frame: self.wanted.frame,
+                    build: Command::apply_curve_to_roll,
+                    question: "All frames of the roll get the tone curve of this frame. Continue?",
+                };
+            }
+            Message::ResetCurve => {
+                return match self.curve_reset() {
+                    Some((target, _)) => Action::Edit(Command::set_curve(&self.roll, target, None)),
+                    None => Action::None,
+                };
+            }
         };
         Action::Run(task)
     }
@@ -435,6 +489,7 @@ impl State {
         }
         self.sync_fields();
         self.refresh_histogram();
+        self.refresh_curve();
         // The negative does not change with the edits, so a crop drag does
         // not wait for renders.
         if self.wanted.stage == Stage::Before {
@@ -655,6 +710,9 @@ impl State {
             theme::rule(),
             section_label("End points"),
             self.end_point_controls(),
+            theme::rule(),
+            section_label("Tone curve"),
+            self.curve_controls(),
         ]
         .spacing(14)
         .padding(16)
@@ -914,6 +972,90 @@ impl State {
         }
     }
 
+    /// The tone curve graph of the frame on screen, the filmic sliders, and
+    /// the "Apply to roll" and reset buttons.
+    fn curve_controls(&self) -> Element<'_, Message> {
+        let filmic = self.curve_editor.curve().filmic;
+        let has_own = self
+            .current_frame()
+            .is_some_and(|frame| frame.overrides.curve.is_some());
+        let any_own = self
+            .roll
+            .frames
+            .iter()
+            .any(|frame| frame.overrides.curve.is_some());
+        let reset = self.curve_reset();
+        column![
+            container(self.curve_editor.view().map(Message::Curve))
+                .width(Length::Fill)
+                .height(CURVE_HEIGHT),
+            filmic_slider("Contrast", 1.0..=8.0, filmic.contrast, move |contrast| {
+                FilmicCurve { contrast, ..filmic }
+            }),
+            filmic_slider("Toe", 0.0..=1.0, filmic.toe, move |toe| FilmicCurve {
+                toe,
+                ..filmic
+            }),
+            filmic_slider("Shoulder", 0.0..=1.0, filmic.shoulder, move |shoulder| {
+                FilmicCurve { shoulder, ..filmic }
+            }),
+            filmic_slider("Pivot", 0.01..=0.99, filmic.pivot, move |pivot| {
+                FilmicCurve { pivot, ..filmic }
+            }),
+            text(if has_own { "This frame" } else { "Roll" })
+                .size(12)
+                .color(MUTED),
+            row![
+                tool_button(
+                    Icon::Film,
+                    "Apply to roll: all frames get this curve",
+                    any_own.then_some(Message::ApplyCurveToRoll),
+                ),
+                tool_button(
+                    Icon::RotateCcw,
+                    reset.map_or("Reset curve", |(_, tip)| tip),
+                    reset.map(|_| Message::ResetCurve),
+                ),
+            ]
+            .spacing(8),
+            text("Click to add a point, drag to move it, right click to remove it.").size(12),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    /// What "Reset curve" changes, with its tooltip: the curve of the frame
+    /// on screen if it has its own (back to the roll curve), else the roll
+    /// curve (`None`: back to the default curve). `None` if both are the
+    /// default.
+    fn curve_reset(&self) -> Option<(Option<usize>, &'static str)> {
+        let frame = self.current_frame()?;
+        if frame.overrides.curve.is_some() {
+            Some((Some(self.wanted.frame), "Reset to the curve of the roll"))
+        } else if self.roll.curve != ToneCurve::default() {
+            Some((None, "Reset the roll to the default curve"))
+        } else {
+            None
+        }
+    }
+
+    /// Shows the curve of the frame on screen and the luminance histogram
+    /// of its positive, if it is on screen.
+    fn refresh_curve(&mut self) {
+        if let Some(frame) = self.current_frame() {
+            let curve = frame_curve(&self.roll, frame).clone();
+            if *self.curve_editor.curve() != curve {
+                self.curve_editor.set_curve(curve);
+            }
+        }
+        let luminance = self
+            .shown
+            .as_ref()
+            .filter(|shown| shown.request.frame == self.wanted.frame)
+            .and_then(|shown| shown.luminance.clone());
+        self.curve_editor.set_luminance(luminance);
+    }
+
     /// The reason of the "Check" badge and the "Accept" button; empty if
     /// the frame has no badge.
     fn detection_check(&self) -> Element<'_, Message> {
@@ -1090,6 +1232,7 @@ impl State {
     /// running render; an older waiting request is dropped.
     fn ask(&mut self, request: Request) -> Task<Message> {
         self.wanted = request;
+        self.refresh_curve();
         self.queued = (self.running != Some(request)).then_some(request);
         self.start_queued()
     }
@@ -1144,6 +1287,7 @@ impl State {
         }
         self.sync_fields();
         self.refresh_histogram();
+        self.refresh_curve();
     }
 
     fn key(&mut self, event: keyboard::Event) -> Action<Message> {
@@ -1192,20 +1336,21 @@ fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown,
         RenderSize::LongSide(PREVIEW_LONG_SIDE)
     };
     tracing::info!(?request, "rendering frame");
-    let (rendered, rgba, histogram) = match request.stage {
+    let (rendered, rgba, histogram, luminance) = match request.stage {
         Stage::Before => {
             let rendered = engine
                 .render_negative(roll, request.frame, size)
                 .map_err(error_text)?;
             let rgba = to_rgba_preview(&rendered.image);
-            (rendered, rgba, None)
+            (rendered, rgba, None, None)
         }
         Stage::After => {
             let (rendered, histogram) = engine
                 .render_with_histogram(roll, request.frame, size)
                 .map_err(error_text)?;
             let rgba = encoded_to_rgba(&rendered.image);
-            (rendered, rgba, Some(Box::new(histogram)))
+            let luminance = luminance_bins(&rendered.image);
+            (rendered, rgba, Some(Box::new(histogram)), Some(luminance))
         }
     };
     Ok(Shown {
@@ -1213,6 +1358,7 @@ fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown,
         handle: image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels),
         size: Size::new(rendered.full_width as f32, rendered.full_height as f32),
         histogram,
+        luminance,
     })
 }
 
@@ -1272,6 +1418,30 @@ fn number_field<'a>(
         .spacing(4),
     ]
     .spacing(4)
+    .into()
+}
+
+/// A labeled slider of one filmic parameter with its value. Each move
+/// sends the curve that `with` makes from the new value.
+fn filmic_slider<'a>(
+    label: &'a str,
+    range: std::ops::RangeInclusive<f32>,
+    value: f32,
+    with: impl Fn(f32) -> FilmicCurve + 'a,
+) -> Element<'a, Message> {
+    column![
+        row![
+            text(label).size(12),
+            space::horizontal(),
+            text(format!("{value:.2}")).font(MONO).size(12),
+        ],
+        slider(range, value, move |value| Message::FilmicChanged(with(
+            value
+        )))
+        .step(FILMIC_STEP)
+        .on_release(Message::FilmicReleased),
+    ]
+    .spacing(2)
     .into()
 }
 
@@ -1351,6 +1521,7 @@ mod tests {
             handle: image::Handle::from_rgba(1, 1, vec![0; 4]),
             size: Size::new(3000.0, 2000.0),
             histogram: (request.stage == Stage::After).then(Box::default),
+            luminance: None,
         };
         Message::Rendered(request, Ok(shown))
     }
@@ -1628,6 +1799,54 @@ mod tests {
             state.update(Message::ResetEndPoints),
             Action::None
         ));
+    }
+
+    #[test]
+    fn a_curve_point_drag_edits_the_frame_curve_and_shows_it() {
+        let (mut state, _) = State::open(analyzed_roll(2), 1, HashMap::new());
+        let _ = state.update(rendered(request(1, Stage::After, false)));
+        assert!(state.curve_editor.curve().points.is_empty());
+
+        let added = Message::Curve(CurveEvent::PointAdded(Point::new(0.4, 0.3)));
+        let Action::Drag(mut command) = state.update(added) else {
+            panic!("a new point starts a drag edit");
+        };
+        let mut roll = state.roll.clone();
+        command.apply(&mut roll);
+        let _ = state.set_roll(roll, &[1]);
+
+        let frame_curve = state.roll.frames[1].overrides.curve.clone().unwrap();
+        assert_eq!(frame_curve.points.len(), 1);
+        assert_eq!(state.curve_editor.curve(), &frame_curve);
+        assert_eq!(state.roll.frames[0].overrides.curve, None);
+        assert!(matches!(
+            state.update(Message::Curve(CurveEvent::Released)),
+            Action::DragEnd
+        ));
+        assert!(matches!(
+            state.update(Message::Curve(CurveEvent::PointRemoved(1))),
+            Action::Edit(_)
+        ));
+    }
+
+    #[test]
+    fn reset_curve_clears_the_frame_first_then_the_roll() {
+        let mut roll = analyzed_roll(2);
+        let mut curve = ToneCurve::default();
+        curve.filmic.contrast = 3.0;
+        roll.curve = curve.clone();
+        roll.frames[0].overrides.curve = Some(curve.clone());
+        let (mut state, _) = State::open(roll, 0, HashMap::new());
+
+        for (roll_curve, frame_curve) in [(curve, None), (ToneCurve::default(), None)] {
+            let Action::Edit(mut command) = state.update(Message::ResetCurve) else {
+                panic!("the reset is an edit");
+            };
+            command.apply(&mut state.roll);
+            assert_eq!(state.roll.curve, roll_curve);
+            assert_eq!(state.roll.frames[0].overrides.curve, frame_curve);
+        }
+        assert!(matches!(state.update(Message::ResetCurve), Action::None));
     }
 
     #[test]

@@ -8,8 +8,8 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use inverso_core::{CHANNELS, DensityRange, FilmBase};
-use inverso_engine::{crop_offset, effective_params};
+use inverso_core::{CHANNELS, DensityRange, FilmBase, ToneCurve};
+use inverso_engine::{crop_offset, effective_params, frame_curve};
 use inverso_project::{CropOffset, FrameOverrides, NormRect, Roll};
 
 /// Largest number of commands that undo can go back.
@@ -25,6 +25,7 @@ struct RollValues {
     temperature: f32,
     tint: f32,
     end_points: Option<[DensityRange; CHANNELS]>,
+    curve: ToneCurve,
 }
 
 impl RollValues {
@@ -37,6 +38,7 @@ impl RollValues {
             temperature: roll.temperature,
             tint: roll.tint,
             end_points: roll.end_points,
+            curve: roll.curve.clone(),
         }
     }
 
@@ -48,6 +50,7 @@ impl RollValues {
         mem::swap(&mut self.temperature, &mut roll.temperature);
         mem::swap(&mut self.tint, &mut roll.tint);
         mem::swap(&mut self.end_points, &mut roll.end_points);
+        mem::swap(&mut self.curve, &mut roll.curve);
     }
 }
 
@@ -207,6 +210,57 @@ impl Command {
         }
     }
 
+    /// Sets the tone curve of the frame at `frame`, or of the roll with
+    /// `None`. A `curve` of `None` goes back to the roll curve for a frame,
+    /// and to the default curve for the roll.
+    pub fn set_curve(roll: &Roll, frame: Option<usize>, curve: Option<ToneCurve>) -> Self {
+        let change = match frame {
+            Some(index) => {
+                let mut overrides = overrides_of(roll, index);
+                overrides.curve = curve;
+                Change::Frame { index, overrides }
+            }
+            None => Change::Roll(RollValues {
+                curve: curve.unwrap_or_default(),
+                ..RollValues::of(roll)
+            }),
+        };
+        Self {
+            changes: vec![change],
+        }
+    }
+
+    /// Gives all frames the tone curve of the frame at `index`: it becomes
+    /// the roll curve and the curves of all frames are cleared. `None` if
+    /// no frame has its own curve.
+    pub fn apply_curve_to_roll(roll: &Roll, index: usize) -> Option<Self> {
+        let curve = frame_curve(roll, roll.frames.get(index)?).clone();
+        let mut changes: Vec<Change> = roll
+            .frames
+            .iter()
+            .enumerate()
+            .filter(|(_, frame)| frame.overrides.curve.is_some())
+            .map(|(index, frame)| Change::Frame {
+                index,
+                overrides: FrameOverrides {
+                    curve: None,
+                    ..frame.overrides.clone()
+                },
+            })
+            .collect();
+        if changes.is_empty() {
+            return None;
+        }
+        changes.insert(
+            0,
+            Change::Roll(RollValues {
+                curve,
+                ..RollValues::of(roll)
+            }),
+        );
+        Some(Self { changes })
+    }
+
     /// Clears the overrides of `frames`, so they use the roll values and the
     /// detection again.
     pub fn reset(frames: impl IntoIterator<Item = usize>) -> Self {
@@ -257,6 +311,10 @@ impl Command {
             values.end_points = Some(end_points);
             clear.end_points = Some(end_points);
         }
+        if let Some(curve) = &source.curve {
+            values.curve = curve.clone();
+            clear.curve = Some(curve.clone());
+        }
         if clear.is_empty() {
             return None;
         }
@@ -281,6 +339,9 @@ impl Command {
             }
             if clear.end_points.is_some() {
                 overrides.end_points = None;
+            }
+            if clear.curve.is_some() {
+                overrides.curve = None;
             }
             if overrides != frame.overrides {
                 changes.push(Change::Frame { index, overrides });
@@ -659,6 +720,58 @@ mod tests {
         let command = Command::set_end_points(&roll, None, None);
         history.apply(&mut roll, command);
         assert_eq!(roll.end_points, None);
+    }
+
+    fn contrast_curve(contrast: f32) -> ToneCurve {
+        let mut curve = ToneCurve::default();
+        curve.filmic.contrast = contrast;
+        curve
+    }
+
+    #[test]
+    fn curve_drag_is_one_undo_step_and_reset_goes_back_to_the_roll_curve() {
+        let mut roll = roll(2);
+        let mut history = History::default();
+        for contrast in [2.0, 2.5, 3.0] {
+            let command = Command::set_curve(&roll, Some(1), Some(contrast_curve(contrast)));
+            history.drag(&mut roll, command);
+        }
+        history.end_drag();
+        assert_eq!(roll.frames[1].overrides.curve, Some(contrast_curve(3.0)));
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[1].overrides.curve, None);
+        history.redo(&mut roll);
+
+        let reset = Command::set_curve(&roll, Some(1), None);
+        history.apply(&mut roll, reset);
+        assert_eq!(roll.frames[1].overrides.curve, None);
+        roll.curve = contrast_curve(4.0);
+        let reset = Command::set_curve(&roll, None, None);
+        history.apply(&mut roll, reset);
+        assert_eq!(roll.curve, ToneCurve::default());
+    }
+
+    #[test]
+    fn apply_curve_to_roll_moves_the_frame_curve_to_the_roll() {
+        let mut roll = roll(3);
+        roll.frames[0].overrides.curve = Some(contrast_curve(2.0));
+        roll.frames[1].overrides.curve = Some(contrast_curve(3.0));
+        let mut history = History::default();
+
+        let command = Command::apply_curve_to_roll(&roll, 1).unwrap();
+        let affected = history.apply(&mut roll, command);
+
+        assert_eq!(affected, vec![0, 1, 2]);
+        assert_eq!(roll.curve, contrast_curve(3.0));
+        assert!(
+            roll.frames
+                .iter()
+                .all(|frame| frame.overrides.curve.is_none())
+        );
+        assert_eq!(Command::apply_curve_to_roll(&roll, 1), None);
+        history.undo(&mut roll);
+        assert_eq!(roll.curve, ToneCurve::default());
+        assert_eq!(roll.frames[0].overrides.curve, Some(contrast_curve(2.0)));
     }
 
     #[test]

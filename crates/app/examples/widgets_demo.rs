@@ -42,7 +42,11 @@ impl Demo {
         match message {
             Message::Histogram(HistogramEvent::Moved(event)) => self.histogram.apply(event),
             Message::Histogram(HistogramEvent::Released) => {}
-            Message::Curve(event) => self.curve.apply(event),
+            Message::Curve(event) => {
+                if let Some(curve) = self.curve.curve_after(event) {
+                    self.curve.set_curve(curve);
+                }
+            }
             Message::Crop(CropEvent::Changed(crop)) => self.crop.set_crop(crop),
             Message::Crop(CropEvent::Released) => {}
         }

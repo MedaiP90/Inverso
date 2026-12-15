@@ -15,6 +15,7 @@ use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 use rayon::prelude::*;
 
 use crate::error::{EngineError, FrameError, FrameFailure};
+use crate::params::frame_curve;
 use crate::pipeline::{
     FrameStats, OUTPUT_SPACE, Pipeline, RenderSize, Rendered, convert, crop_frame, frame_at,
     frame_c41, frame_stats, load_flat_field, reference_exposure,
@@ -513,14 +514,15 @@ fn render_thumbnails(
     long_side: usize,
     progress: &(impl Fn(Progress) + Sync),
 ) -> Vec<(usize, LinearImage)> {
-    let curve = roll.curve.lut();
     let total = crops.len();
     let done = AtomicUsize::new(0);
     crops
         .into_par_iter()
         .map(|(index, image, camera_to_xyz)| {
             let small = downscale(&image, long_side);
-            let params = frame_c41(roll, &roll.frames[index], params);
+            let frame = &roll.frames[index];
+            let params = frame_c41(roll, frame, params);
+            let curve = frame_curve(roll, frame).lut();
             let thumbnail = convert(&params, &curve, &small, camera_to_xyz, None);
             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
             progress(Progress {

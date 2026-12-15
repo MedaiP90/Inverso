@@ -90,6 +90,9 @@ pub struct FrameOverrides {
     /// It replaces the roll end points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_points: Option<[DensityRange; CHANNELS]>,
+    /// Tone curve of this frame. It replaces the roll curve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<ToneCurve>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dust_removal: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

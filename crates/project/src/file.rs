@@ -281,6 +281,13 @@ mod tests {
             tint: Some(-0.1),
             film_base: Some(FilmBase::try_new([0.75, 0.5, 0.25]).unwrap()),
             end_points: Some([DensityRange::new(0.2, 2.0); 3]),
+            curve: Some(inverso_core::ToneCurve {
+                filmic: inverso_core::FilmicCurve {
+                    contrast: 2.5,
+                    ..Default::default()
+                },
+                points: vec![CurvePoint::new(0.6, 0.7)],
+            }),
             dust_removal: Some(false),
             dust_corrections: Some(DustCorrections::default()),
         };
