@@ -56,6 +56,8 @@ pub enum Action<M> {
     OpenFrame(usize),
     /// Open the project file at this path.
     OpenProject(PathBuf),
+    /// Remove the project file at this path from the recent projects.
+    ForgetRecentProject(PathBuf),
     /// Save the open project now.
     SaveProject,
     /// Close the open roll and show the welcome screen.
@@ -98,6 +100,7 @@ impl<M: Send + 'static> Action<M> {
             Self::Analyzed(analyzed) => Action::Analyzed(analyzed),
             Self::OpenFrame(frame) => Action::OpenFrame(frame),
             Self::OpenProject(file) => Action::OpenProject(file),
+            Self::ForgetRecentProject(file) => Action::ForgetRecentProject(file),
             Self::SaveProject => Action::SaveProject,
             Self::CloseRoll => Action::CloseRoll,
             Self::Edit(command) => Action::Edit(command),

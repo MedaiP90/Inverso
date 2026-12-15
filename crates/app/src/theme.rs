@@ -14,6 +14,8 @@ use iced::widget::{
 use iced::{Background, Border, Color, Element, Fill, Font, Shadow, Theme, Vector, color};
 pub use lucide_icons::{Icon, LUCIDE_FONT_BYTES as ICON_FONT_BYTES};
 
+use crate::widgets::sprocket_band;
+
 /// The bundled Lucide icon font. The app must load [`ICON_FONT_BYTES`].
 const ICON_FONT: Font = Font::with_name("lucide");
 
@@ -66,6 +68,8 @@ pub const SCRIM: Color = Color::from_rgba(0.04, 0.03, 0.03, 0.72);
 pub const TOP_BAR_HEIGHT: f32 = 52.0;
 /// Width of a drop-down menu.
 const MENU_WIDTH: f32 = 220.0;
+/// Height of the sprocket band on top of a dialog.
+const DIALOG_SPROCKETS: f32 = 14.0;
 
 /// The dark amber theme of the app.
 pub fn amber() -> Theme {
@@ -215,20 +219,60 @@ pub fn with_menu<'a, M: Clone + 'a>(
 }
 
 /// Shows `dialog` in the center, over a dark layer on `screen`. The screen
-/// gets no input; a click outside the dialog sends `close`.
+/// gets no input. A click outside the dialog sends `close`, or does nothing
+/// if `close` is `None`.
 pub fn modal<'a, M: Clone + 'a>(
     screen: Element<'a, M>,
     dialog: Element<'a, M>,
-    close: M,
+    close: Option<M>,
 ) -> Element<'a, M> {
-    let scrim = mouse_area(
+    let mut scrim = mouse_area(
         container(space())
             .width(Fill)
             .height(Fill)
             .style(|_theme| solid(SCRIM)),
-    )
-    .on_press(close);
-    stack![screen, opaque(scrim), center(opaque(dialog))].into()
+    );
+    if let Some(close) = close {
+        scrim = scrim.on_press(close);
+    }
+    stack![screen, opaque(scrim), center(opaque(dialog)).padding(24)].into()
+}
+
+/// The frame of a dialog: a film strip on top, `glyph` and `title` with a
+/// close button that sends `close`, the `body`, a line, and the `footer`.
+pub fn dialog<'a, M: Clone + 'a>(
+    glyph: Icon,
+    title: &'a str,
+    close: M,
+    width: f32,
+    body: impl Into<Element<'a, M>>,
+    footer: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    let title = row![
+        icon(glyph).color(AMBER),
+        text(title).size(20).font(SANS_SEMIBOLD),
+        space().width(Fill),
+        button(icon(Icon::X))
+            .style(button::secondary)
+            .on_press(close),
+    ]
+    .spacing(10)
+    .align_y(iced::Center);
+    let content = column![
+        container(sprocket_band(DIALOG_SPROCKETS, SPROCKET_HOLE))
+            .padding([0, 12])
+            .style(film_strip),
+        container(title).padding([16, 24]),
+        container(body).padding([0, 24]),
+        rule(),
+        container(footer).padding([14, 24]),
+    ]
+    .spacing(6);
+    container(content)
+        .width(width)
+        .style(menu_style)
+        .clip(true)
+        .into()
 }
 
 /// A 1 px horizontal line between the sections of a side panel.

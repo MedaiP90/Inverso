@@ -1,12 +1,12 @@
-//! Film decorations: the sprocket band of a film strip and a 35 mm film
-//! canister. They only draw; they publish no events.
+//! Film decorations: the sprocket band of a film strip, a 35 mm film
+//! canister, and a photo album. They only draw; they publish no events.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse::Cursor;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Text};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
-use crate::theme::{FILM_BASE, MONO};
+use crate::theme::{AMBER, FILM_BASE, MONO};
 
 /// Distance between two sprocket holes in pixels.
 const SPROCKET_PITCH: f32 = 16.0;
@@ -32,6 +32,14 @@ pub fn canister<'a, M: 'a>(band: Color, label: String) -> Element<'a, M> {
 
 /// Size of the canister drawing, the film leader included.
 pub const CANISTER_SIZE: Size = Size::new(110.0, 100.0);
+
+/// A closed photo album with a print on its cover, as large as a canister.
+pub fn album<'a, M: 'a>() -> Element<'a, M> {
+    canvas::Canvas::new(Album)
+        .width(CANISTER_SIZE.width)
+        .height(CANISTER_SIZE.height)
+        .into()
+}
 
 /// The positions of the sprocket holes in a band of `width`: centered, at
 /// a fixed pitch.
@@ -136,6 +144,93 @@ impl<M> canvas::Program<M> for Canister {
             align_y: Vertical::Center,
             ..Text::default()
         });
+        vec![frame.into_geometry()]
+    }
+}
+
+struct Album;
+
+impl<M> canvas::Program<M> for Album {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let cover = Rectangle::new(Point::new(18.0, 8.0), Size::new(74.0, 84.0));
+
+        // The edges of the pages show on the right and at the bottom.
+        let pages = Path::rounded_rectangle(
+            Point::new(cover.x + 4.0, cover.y + 4.0),
+            cover.size(),
+            3.0.into(),
+        );
+        frame.fill(&pages, Color::from_rgb8(0xe9, 0xe1, 0xd2));
+        frame.fill(
+            &Path::rounded_rectangle(cover.position(), cover.size(), 3.0.into()),
+            Color::from_rgb8(0x5a, 0x3b, 0x2a),
+        );
+        // The spine, with two gold bands.
+        frame.fill_rectangle(
+            cover.position(),
+            Size::new(12.0, cover.height),
+            Color::from_rgb8(0x43, 0x2b, 0x1e),
+        );
+        for y in [cover.y + 10.0, cover.y + cover.height - 14.0] {
+            frame.fill_rectangle(
+                Point::new(cover.x, y),
+                Size::new(12.0, 4.0),
+                Color::from_rgb8(0xc8, 0x9b, 0x52),
+            );
+        }
+
+        // A print with a white border: sky, sun, and a hill.
+        let print = Rectangle::new(
+            Point::new(cover.x + 22.0, cover.y + 16.0),
+            Size::new(44.0, 36.0),
+        );
+        frame.fill_rectangle(
+            print.position(),
+            print.size(),
+            Color::from_rgb8(0xf4, 0xee, 0xe2),
+        );
+        let picture = Rectangle::new(
+            Point::new(print.x + 3.0, print.y + 3.0),
+            Size::new(print.width - 6.0, print.height - 6.0),
+        );
+        frame.fill_rectangle(
+            picture.position(),
+            picture.size(),
+            Color::from_rgb8(0x7d, 0x9c, 0xa8),
+        );
+        frame.fill(
+            &Path::circle(Point::new(picture.x + 27.0, picture.y + 9.0), 4.5),
+            AMBER,
+        );
+        let hill = Path::new(|builder| {
+            builder.move_to(Point::new(picture.x, picture.y + picture.height));
+            builder.line_to(Point::new(picture.x + 13.0, picture.y + 13.0));
+            builder.line_to(Point::new(picture.x + 24.0, picture.y + 22.0));
+            builder.line_to(Point::new(picture.x + 30.0, picture.y + 18.0));
+            builder.line_to(Point::new(
+                picture.x + picture.width,
+                picture.y + picture.height,
+            ));
+            builder.close();
+        });
+        frame.fill(&hill, Color::from_rgb8(0x3f, 0x5a, 0x3c));
+
+        // A label under the print.
+        frame.fill_rectangle(
+            Point::new(print.x + 6.0, print.y + print.height + 10.0),
+            Size::new(print.width - 12.0, 8.0),
+            Color::from_rgb8(0xe9, 0xe1, 0xd2),
+        );
         vec![frame.into_geometry()]
     }
 }

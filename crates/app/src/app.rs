@@ -26,7 +26,8 @@ use crate::theme::{self, amber};
 #[derive(Debug)]
 enum Screen {
     Welcome(welcome::State),
-    RollSettings(roll_settings::State),
+    /// The new roll dialog over the welcome screen.
+    RollSettings(roll_settings::State, welcome::State),
     Analysis(analysis::State),
     RollGrid(roll_grid::State),
     FrameView(Box<frame_view::State>),
@@ -174,7 +175,7 @@ impl State {
     pub fn destination(&self) -> Destination {
         match self.screen {
             Screen::Welcome(_) => Destination::Welcome,
-            Screen::RollSettings(_) => Destination::RollSettings,
+            Screen::RollSettings(..) => Destination::RollSettings,
             Screen::Analysis(_) => Destination::Analysis,
             Screen::RollGrid(_) => Destination::RollGrid,
             Screen::FrameView(_) => Destination::FrameView,
@@ -213,7 +214,7 @@ impl State {
             (Screen::Welcome(screen), Message::Welcome(message)) => {
                 screen.update(message).map(Message::Welcome)
             }
-            (Screen::RollSettings(screen), Message::RollSettings(message)) => {
+            (Screen::RollSettings(screen, _), Message::RollSettings(message)) => {
                 screen.update(message).map(Message::RollSettings)
             }
             (Screen::Analysis(screen), Message::Analysis(message)) => {
@@ -298,7 +299,12 @@ impl State {
     pub fn view(&self) -> Element<'_, Message> {
         let screen = match &self.screen {
             Screen::Welcome(screen) => screen.view().map(Message::Welcome),
-            Screen::RollSettings(screen) => screen.view().map(Message::RollSettings),
+            // A click outside does not close the dialog, so the imported scans stay.
+            Screen::RollSettings(screen, welcome) => theme::modal(
+                welcome.view().map(Message::Welcome),
+                screen.view().map(Message::RollSettings),
+                None,
+            ),
             Screen::Analysis(screen) => screen.view().map(Message::Analysis),
             Screen::RollGrid(screen) => screen.view().map(Message::RollGrid),
             Screen::FrameView(screen) => screen.view().map(Message::FrameView),
@@ -314,7 +320,7 @@ impl State {
         theme::modal(
             screen,
             dialog.map(Message::Settings),
-            Message::Settings(settings::Message::Close),
+            Some(Message::Settings(settings::Message::Close)),
         )
     }
 
@@ -356,6 +362,9 @@ impl State {
                 .map(|event| Message::RollGrid(roll_grid::Message::Keyboard(event))),
             Screen::FrameView(_) => keyboard::listen()
                 .map(|event| Message::FrameView(frame_view::Message::Keyboard(event))),
+            Screen::RollSettings(..) => event::listen_with(|event, _status, _window| {
+                is_escape(&event).then_some(Message::RollSettings(roll_settings::Message::Back))
+            }),
             _ => Subscription::none(),
         }
     }
@@ -376,6 +385,11 @@ impl State {
             Action::Run(task) => return task,
             Action::Error(error) => self.error = Some(error),
             Action::SaveSettings(settings) => self.save_settings(settings),
+            Action::ForgetRecentProject(file) => {
+                let mut settings = self.settings.clone();
+                settings.recent_projects.retain(|recent| *recent != file);
+                self.save_settings(settings);
+            }
             Action::Analyze(project) => return self.leave(Leave::Analyze(project)),
             Action::CloseRoll => return self.leave(Leave::CloseRoll),
             Action::Analyzed(analyzed) => {
@@ -429,7 +443,7 @@ impl State {
         self.unsaved = false;
         let previous = std::mem::replace(&mut self.screen, Screen::Analysis(screen));
         self.before_analysis = match previous {
-            Screen::RollSettings(form) => Some(form),
+            Screen::RollSettings(form, _) => Some(form),
             _ => None,
         };
         task.map(Message::Analysis)
@@ -663,9 +677,10 @@ impl State {
             Destination::Welcome => {
                 Screen::Welcome(welcome::State::new(self.settings.recent_projects.clone()))
             }
-            Destination::RollSettings => {
-                Screen::RollSettings(self.before_analysis.take().unwrap_or_default())
-            }
+            Destination::RollSettings => Screen::RollSettings(
+                self.before_analysis.take().unwrap_or_default(),
+                welcome::State::new(self.settings.recent_projects.clone()),
+            ),
             Destination::Analysis => Screen::Analysis(analysis::State::default()),
             Destination::RollGrid => Screen::RollGrid(match self.before_frame_view.take() {
                 Some(mut grid) => {
@@ -854,13 +869,17 @@ fn edit_key(event: Event, status: event::Status, _window: window::Id) -> Option<
 
 /// Escape closes the settings dialog.
 fn dialog_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
-    match event {
+    is_escape(&event).then_some(Message::Settings(settings::Message::Close))
+}
+
+fn is_escape(event: &Event) -> bool {
+    matches!(
+        event,
         Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(keyboard::key::Named::Escape),
             ..
-        }) => Some(Message::Settings(settings::Message::Close)),
-        _ => None,
-    }
+        })
+    )
 }
 
 /// A project file has a name that ends with `.inverso.toml`, for example
@@ -1112,7 +1131,7 @@ mod tests {
         let _ = state.update(Message::Analysis(analysis::Message::Cancel));
 
         assert_eq!(state.destination(), Destination::RollSettings);
-        let Screen::RollSettings(form) = &state.screen else {
+        let Screen::RollSettings(form, _) = &state.screen else {
             unreachable!("the destination is the roll settings");
         };
         assert!(form.project().is_some());
