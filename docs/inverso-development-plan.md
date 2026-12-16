@@ -190,9 +190,9 @@ For E-6 slides, dust is dark in the scan and stays dark on the positive. The det
 
 The app does not guess the orientation of the picture content. Only the user knows it.
 
-1. **Long side horizontal.** After the detection, if the crop is taller than it is wide, the app turns the frame 90° clockwise. Then the long side of the frame is horizontal.
-2. **User control.** The user turns a frame by 90° with one click or one keyboard shortcut, frame by frame. A frame that is correct stays as it is.
-3. **Mirror.** If the user scanned the film with the emulsion side to the camera, all photos are mirrored. The user sets "Flip horizontally" one time at roll level.
+1. **No automatic turn.** A frame keeps the shape of its crop. The app does not turn portrait frames to landscape.
+2. **User control.** The user turns a frame by 90° with one click or one keyboard shortcut, frame by frame, or all selected frames in the roll grid. A frame that is correct stays as it is.
+3. **Mirror.** The user flips a frame horizontally or vertically, frame by frame (for example, a frame scanned with the emulsion side to the camera).
 
 ### 3.10 GPU processing (optional)
 
@@ -241,7 +241,7 @@ The app does not guess the orientation of the picture content. Only the user kno
   - **Histograms for the R, G, and B channels** in density space, with markers for the curve start and end. The user can drag the markers.
   - **Final tone curve graph** with control points.
   - **Dust section**: the "Show mask" switch first, a frame strength selector (Off / Low / Medium / High, "Off" turns dust removal off for the current frame only), and a brush to add or remove spots, with a size slider. The roll strength is not here: it is in the roll grid side panel. In the roll grid, a frame with dust removal off shows a small icon.
-  - **Orientation buttons** (rotate left, rotate right) and the roll-level "Flip horizontally" option.
+  - **Orientation section** (after the crop): rotate left, rotate right, flip horizontally, flip vertically, per frame. No automatic portrait / landscape turn.
   - Sliders for small corrections: exposure, fine temperature/tint, contrast.
   - Buttons: "Apply to roll", "Reset to automatic", "Copy / paste settings".
 
@@ -419,7 +419,7 @@ Each milestone gives a result that you can use.
 ### M6 — Dust removal and manual orientation
 - Dust and scratch detection, shape filter, inpainting.
 - Dust mask overlay, brush, and per-frame strength (with "Off") in the UI.
-- Orientation buttons and shortcuts (frame by frame), roll-level mirror option.
+- Orientation buttons and shortcuts (rotate and mirror, frame by frame).
 - Metrics on the test dataset: dust detection with few false positives on fine detail.
 
 ### M7 — Optional GPU processing
