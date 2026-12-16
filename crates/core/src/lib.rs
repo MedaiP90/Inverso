@@ -4,6 +4,7 @@ pub mod bw;
 pub mod channels;
 pub mod color;
 pub mod corrections;
+pub mod defects;
 pub mod density;
 pub mod film_base;
 pub mod flat_field;
@@ -20,6 +21,7 @@ pub use bw::BwSource;
 pub use channels::{EndPoints, PerChannel};
 pub use color::Matrix3;
 pub use corrections::{Corrections, EXPOSURE_RANGE, WHITE_BALANCE_RANGE};
+pub use defects::{ClassSettings, DefectSettings, Sensitivity};
 pub use density::{
     DensityError, DensityHistogram, DensityRange, EndPointPercentiles, density, normalize,
 };

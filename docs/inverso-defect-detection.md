@@ -214,6 +214,8 @@ Full resolution.
 
 Use the van Herk/Gil-Werman algorithm. It has constant cost per pixel for any line length. Build the octagon from four line kernels (0°, 45°, 90°, 135°).
 
+> **Changed (D-153, D-154).** The top-hat is by reconstruction from the erosion, lifted by the grain depth of the erosion, and only the largest octagon runs (it holds the smaller ones). `z_spot = min(top-hat / σ_w, z)` with the z-map of 6.4.
+
 ### 6.6 Line candidates (hairs and scratches)
 
 Half resolution, for speed.
@@ -225,6 +227,8 @@ Half resolution, for speed.
 5. Apply hysteresis (`z_high` = 5.0, `z_low` = 3.0).
 6. Make a skeleton of each component. Measure its length and curvature.
 7. Upscale the masks to full resolution.
+
+> **Changed (D-154).** The Frangi structure term is not used: the ridge strength `σ² |λ2|` times the blob factor is divided by its own noise, measured on the flat noise blocks for each scale. `z_line = min(ridge z, z)` with the z-map of 6.4.
 
 Thin scratches of 1 px may be weak at half resolution. This is a known limit. The parameter `line_full_res` (default off) runs this step at full resolution.
 
