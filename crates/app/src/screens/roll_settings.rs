@@ -15,11 +15,10 @@ use super::{Action, Destination, Project};
 use crate::import::{Import, import};
 use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, readout, rule, section_label};
 
-// Only the film types and formats that the processing supports.
+// Only the film types that the processing supports.
 const FILM_TYPES: [FilmType; 3] = [FilmType::C41, FilmType::Bw, FilmType::E6];
 const BW_SOURCES: [BwSource; 2] = [BwSource::Luminance, BwSource::Green];
 const BW_OUTPUTS: [BwOutput; 2] = [BwOutput::Gray, BwOutput::Rgb];
-const FILM_FORMATS: [FilmFormat; 1] = [FilmFormat::Mm35];
 
 /// Largest inner margin in percent. A larger margin removes too much of the image.
 const MAX_INNER_MARGIN_PERCENT: f32 = 20.0;
@@ -239,7 +238,7 @@ impl State {
         roll = roll.extend([
             field(
                 "Format",
-                pick_list(FILM_FORMATS, Some(self.format), Message::FormatSelected),
+                pick_list(FilmFormat::ALL, Some(self.format), Message::FormatSelected),
             ),
             field(
                 "Inner margin (%)",

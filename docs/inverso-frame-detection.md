@@ -270,12 +270,14 @@ Some holders cover the rebate on one or more sides, or leave only a rebate strip
 | Format | Expected ratio |
 |---|---|
 | 35mm | 1.50 |
-| 6x4.5 | 1.33 |
+| 6x4.5 | 1.35 |
 | 6x6 | 1.00 |
-| 6x7 | 1.17 |
+| 6x7 | 1.24 |
 | 6x9 | 1.50 |
 
-3. If the format is "automatic" (120 only), select the nearest expected ratio.
+The 120 ratios come from the real image areas (6x4.5 ≈ 56 × 41.5 mm, 6x7 ≈ 56 × 69.5 mm), not from the nominal names (D-138).
+
+3. If the format is "automatic" (120 only), select the nearest expected ratio. The roll format is the 120 format that most frames match (frames with a fallback side do not count). The second pass uses it, and a frame whose crop is not within the tolerance of the roll format gets `AspectRatioMismatch`. In the first pass a weak side does not get an expected size from the aspect ratio, because the format is not known yet.
 4. If the difference is more than 4%, add `DetectionFlag::AspectRatioMismatch`.
 
 Note: the inner margin and camera framing change the ratio a little. Thus the tolerance is 4%, not 0%.

@@ -244,7 +244,7 @@ impl State {
         thumbnails: HashMap<usize, image::Handle>,
     ) -> (Self, Task<Message>) {
         let mut overlay = CropOverlay::default();
-        overlay.set_aspect(format_aspect_ratio(roll.format), true);
+        overlay.set_aspect(format_aspect_ratio(&roll), true);
         let wanted = Request {
             frame,
             stage: Stage::After,
@@ -334,7 +334,7 @@ impl State {
             Message::AspectLockToggled(locked) => {
                 self.lock_aspect = locked;
                 self.overlay
-                    .set_aspect(format_aspect_ratio(self.roll.format), locked);
+                    .set_aspect(format_aspect_ratio(&self.roll), locked);
                 Task::none()
             }
             Message::RotationInput(value) => {

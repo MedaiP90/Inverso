@@ -42,19 +42,62 @@ pub enum Polarity {
 }
 
 /// Film format for the detection. It sets the expected aspect ratio.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+///
+/// The 120 ratios come from the real image areas of the cameras, not from
+/// the nominal names: for example a 6x7 frame is about 56 × 70 mm (1.24),
+/// not 6:7 (1.17).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FrameFormat {
     /// 35mm film, 36 × 24 mm frames.
     #[default]
     Mm35,
+    /// 120 film, 6x4.5 (about 56 × 41.5 mm).
+    Mm645,
+    /// 120 film, 6x6 (about 56 × 56 mm).
+    Mm66,
+    /// 120 film, 6x7 (about 56 × 69.5 mm).
+    Mm67,
+    /// 120 film, 6x9 (about 56 × 84 mm).
+    Mm69,
+    /// 120 film of an unknown format: the detection selects the 120 format
+    /// with the nearest aspect ratio.
+    Auto120,
 }
 
 impl FrameFormat {
+    /// The 120 formats that [`FrameFormat::Auto120`] selects from.
+    pub const MEDIUM: [Self; 4] = [Self::Mm645, Self::Mm66, Self::Mm67, Self::Mm69];
+
     /// Expected ratio of the long side to the short side of the image area.
-    pub fn aspect_ratio(self) -> f32 {
+    /// `None` for [`FrameFormat::Auto120`]: use [`FrameFormat::resolve`].
+    pub fn aspect_ratio(self) -> Option<f32> {
         match self {
-            FrameFormat::Mm35 => 1.5,
+            Self::Mm35 | Self::Mm69 => Some(1.5),
+            Self::Mm645 => Some(1.35),
+            Self::Mm66 => Some(1.0),
+            Self::Mm67 => Some(1.24),
+            Self::Auto120 => None,
         }
+    }
+
+    /// The format that a crop with `ratio` (long side / short side) has:
+    /// the 120 format with the nearest aspect ratio for
+    /// [`FrameFormat::Auto120`], else `self`.
+    pub fn resolve(self, ratio: f32) -> Self {
+        if self != Self::Auto120 {
+            return self;
+        }
+        let error = |format: &Self| format.ratio_error(ratio);
+        Self::MEDIUM
+            .into_iter()
+            .min_by(|a, b| error(a).total_cmp(&error(b)))
+            .unwrap_or(self)
+    }
+
+    /// Relative difference of `ratio` to the ratio of the resolved format.
+    pub(crate) fn ratio_error(self, ratio: f32) -> f32 {
+        let expected = self.resolve(ratio).aspect_ratio().unwrap_or(ratio);
+        (ratio / expected - 1.0).abs()
     }
 }
 
@@ -227,4 +270,20 @@ pub(crate) fn detect_proxy(
     #[cfg(not(feature = "debug-images"))]
     let _ = debug;
     (geometry, masks)
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::*;
+
+    #[test]
+    fn auto_120_resolves_to_the_nearest_ratio() {
+        let auto = FrameFormat::Auto120;
+        assert_eq!(auto.resolve(1.02), FrameFormat::Mm66);
+        assert_eq!(auto.resolve(1.25), FrameFormat::Mm67);
+        assert_eq!(auto.resolve(1.33), FrameFormat::Mm645);
+        assert_eq!(auto.resolve(1.48), FrameFormat::Mm69);
+        assert_eq!(FrameFormat::Mm35.resolve(1.0), FrameFormat::Mm35);
+        assert!(auto.ratio_error(1.25) < 0.01);
+    }
 }

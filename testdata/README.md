@@ -101,7 +101,7 @@ sidecars of TIFF sources have the identity matrix.
 ```
 
 - `process`: `c41`, `bw`, or `e6`.
-- `format`: free text, for example `35mm`, `120 6x6`, `120 6x7`.
+- `format`: one of `35mm`, `120 6x4.5`, `120 6x6`, `120 6x7`, `120 6x9`, or `120` (the detection selects the 120 format). `tools/metrics` refuses other text.
 - `notes`: optional. Write the hard cases of the roll here.
 
 ### `annotations.json`

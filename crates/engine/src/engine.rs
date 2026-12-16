@@ -218,6 +218,10 @@ impl Engine {
             frame.reviewed = false;
         }
         roll.detect_medians = detection.as_ref().and_then(|detection| detection.medians);
+        roll.detected_format = detection
+            .as_ref()
+            .and_then(|detection| film_format(detection.format))
+            .filter(|_| roll.format == FilmFormat::Auto120);
 
         let camera_to_xyz = stats[0].1.camera_to_xyz;
         let rebate = detection
@@ -435,6 +439,7 @@ impl Engine {
         &self,
         sources: &[PathBuf],
         polarity: Polarity,
+        format: FrameFormat,
         debug_dir: Option<&Path>,
         progress: impl Fn(Progress) + Sync,
     ) -> Result<RollDetection, EngineError> {
@@ -460,7 +465,7 @@ impl Engine {
                 sources.len(),
                 load,
                 polarity,
-                FrameFormat::Mm35,
+                format,
                 &DetectParams::default(),
                 debug_dir,
                 |done, total| {
@@ -612,14 +617,39 @@ fn detection_kind(roll: &Roll) -> (Polarity, FrameFormat) {
     (polarity, frame_format(roll.format))
 }
 
-fn frame_format(format: FilmFormat) -> FrameFormat {
+/// Detection format of a roll format.
+pub fn frame_format(format: FilmFormat) -> FrameFormat {
     match format {
         FilmFormat::Mm35 => FrameFormat::Mm35,
+        FilmFormat::Mm645 => FrameFormat::Mm645,
+        FilmFormat::Mm66 => FrameFormat::Mm66,
+        FilmFormat::Mm67 => FrameFormat::Mm67,
+        FilmFormat::Mm69 => FrameFormat::Mm69,
+        FilmFormat::Auto120 => FrameFormat::Auto120,
     }
 }
 
-/// Ratio of the long side to the short side of the image area of `format`.
-pub fn format_aspect_ratio(format: FilmFormat) -> f32 {
+/// Roll format of a detected format; `None` for [`FrameFormat::Auto120`],
+/// which means that the detection did not select a format.
+fn film_format(format: FrameFormat) -> Option<FilmFormat> {
+    match format {
+        FrameFormat::Mm35 => Some(FilmFormat::Mm35),
+        FrameFormat::Mm645 => Some(FilmFormat::Mm645),
+        FrameFormat::Mm66 => Some(FilmFormat::Mm66),
+        FrameFormat::Mm67 => Some(FilmFormat::Mm67),
+        FrameFormat::Mm69 => Some(FilmFormat::Mm69),
+        FrameFormat::Auto120 => None,
+    }
+}
+
+/// Ratio of the long side to the short side of the image area of the
+/// roll. For an automatic 120 roll it is the ratio of the detected format;
+/// `None` before the detection selects one.
+pub fn format_aspect_ratio(roll: &Roll) -> Option<f32> {
+    let format = match roll.format {
+        FilmFormat::Auto120 => roll.detected_format?,
+        format => format,
+    };
     frame_format(format).aspect_ratio()
 }
 

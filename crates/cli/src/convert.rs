@@ -9,7 +9,7 @@ use indicatif::ProgressBar;
 use inverso_engine::{Engine, EngineOptions, Progress, has_supported_extension};
 use inverso_project::{BwOutput, BwSource, FilmFormat, FilmType, Frame, Roll};
 
-use crate::args::{BwChannelArg, BwOutputArg, ConvertArgs, FilmTypeArg};
+use crate::args::{BwChannelArg, BwOutputArg, ConvertArgs, FilmTypeArg, FormatArg};
 use crate::detect::frame_line;
 
 /// How a conversion ended without a fatal error.
@@ -157,6 +157,7 @@ fn apply_settings(
     args: &ConvertArgs,
     film: Option<FilmType>,
 ) -> anyhow::Result<()> {
+    let format = args.format.map(FormatArg::film_format);
     let bw_source = args.bw_channel.map(|channel| match channel {
         BwChannelArg::Luminance => BwSource::Luminance,
         BwChannelArg::Green => BwSource::Green,
@@ -166,9 +167,13 @@ fn apply_settings(
         || args.crop.is_some()
         || args.rotate.is_some()
         || args.no_detect
-        || bw_source.is_some_and(|source| source != roll.bw_source);
+        || bw_source.is_some_and(|source| source != roll.bw_source)
+        || format.is_some_and(|format| format != roll.format);
     if let Some(film) = film {
         roll.set_film(film);
+    }
+    if let Some(format) = format {
+        roll.format = format;
     }
     if let Some(source) = bw_source {
         roll.bw_source = source;

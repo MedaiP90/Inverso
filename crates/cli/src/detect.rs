@@ -6,9 +6,9 @@ use std::path::Path;
 
 use anyhow::Context;
 use indicatif::ProgressBar;
-use inverso_engine::{Engine, EngineOptions, FrameGeometry, Polarity, Progress};
+use inverso_engine::{Engine, EngineOptions, FrameGeometry, Polarity, Progress, frame_format};
 
-use crate::args::{DetectArgs, FilmTypeArg};
+use crate::args::{DetectArgs, FilmTypeArg, FormatArg};
 use crate::convert::{Outcome, input_files};
 
 /// Runs the `detect` command: prints one line for each frame and writes
@@ -27,6 +27,7 @@ pub fn run(args: &DetectArgs, bar: &ProgressBar) -> anyhow::Result<Outcome> {
     let detection = Engine::new(EngineOptions::default()).detect_roll(
         &sources,
         polarity,
+        frame_format(args.format.film_format()),
         args.debug.as_deref(),
         show,
     )?;
@@ -34,6 +35,9 @@ pub fn run(args: &DetectArgs, bar: &ProgressBar) -> anyhow::Result<Outcome> {
 
     for (index, (source, geometry)) in sources.iter().zip(&detection.frames).enumerate() {
         println!("{}", frame_line(index, source, geometry.as_ref()));
+    }
+    if args.format == FormatArg::Auto120 {
+        println!("roll format: {:?}", detection.format);
     }
     if let Some(path) = &args.json {
         let file = File::create(path)

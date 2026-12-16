@@ -66,7 +66,25 @@ impl DatasetRoll {
             .zip(1..)
             .map(|(path, number)| Frame::new(number, path))
             .collect();
-        Ok(Roll::new(film, FilmFormat::Mm35, frames))
+        Ok(Roll::new(film, self.film_format()?, frames))
+    }
+
+    /// The project format of the free-text format of `roll.json`: `35mm`,
+    /// `120 6x4.5`, `120 6x6`, `120 6x7`, `120 6x9`, or `120` (automatic).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for another text.
+    pub fn film_format(&self) -> anyhow::Result<FilmFormat> {
+        Ok(match self.info.format.trim().to_lowercase().as_str() {
+            "35mm" => FilmFormat::Mm35,
+            "120 6x4.5" => FilmFormat::Mm645,
+            "120 6x6" => FilmFormat::Mm66,
+            "120 6x7" => FilmFormat::Mm67,
+            "120 6x9" => FilmFormat::Mm69,
+            "120" => FilmFormat::Auto120,
+            other => bail!("roll {}: unknown film format {other:?}", self.id),
+        })
     }
 
     /// Runs the roll detection of the engine analysis on the proxies. It

@@ -96,6 +96,7 @@ pub(crate) struct Scene {
     pub labels: Vec<Region>,
     pub rebate_color: [f32; CHANNELS],
     frame_angle_deg: f32,
+    image_half: (f32, f32),
 }
 
 impl Scene {
@@ -109,10 +110,10 @@ impl Scene {
     pub fn edge_distance(&self, side: Side, point: [f32; 2]) -> f32 {
         let (u, v) = to_local((point[0], point[1]), self.frame_angle_deg);
         match side {
-            Side::Left => -u - IMAGE_HALF.0,
-            Side::Right => u - IMAGE_HALF.0,
-            Side::Top => -v - IMAGE_HALF.1,
-            Side::Bottom => v - IMAGE_HALF.1,
+            Side::Left => -u - self.image_half.0,
+            Side::Right => u - self.image_half.0,
+            Side::Top => -v - self.image_half.1,
+            Side::Bottom => v - self.image_half.1,
         }
     }
 
@@ -151,6 +152,7 @@ pub(crate) struct SceneBuilder {
     base_strip: bool,
     soft_holder: bool,
     faint_image: bool,
+    image_half: (f32, f32),
 }
 
 impl SceneBuilder {
@@ -171,7 +173,14 @@ impl SceneBuilder {
             base_strip: false,
             soft_holder: false,
             faint_image: false,
+            image_half: IMAGE_HALF,
         }
+    }
+
+    /// Image area with `half` size, for other film formats.
+    pub fn image_area(mut self, half: (f32, f32)) -> Self {
+        self.image_half = half;
+        self
     }
 
     /// Rotation of the film, positive = clockwise.
@@ -304,6 +313,7 @@ impl SceneBuilder {
             labels,
             rebate_color: self.rebate_color(),
             frame_angle_deg: self.frame_angle_deg,
+            image_half: self.image_half,
         }
     }
 
@@ -322,7 +332,7 @@ impl SceneBuilder {
         };
         if v.abs() >= film_half_height || self.is_sprocket_hole(u, v) {
             Region::Backlight
-        } else if u.abs() < IMAGE_HALF.0 && v.abs() < IMAGE_HALF.1 {
+        } else if u.abs() < self.image_half.0 && v.abs() < self.image_half.1 {
             Region::Image
         } else if self.is_edge_print(u, v) {
             Region::EdgePrint
@@ -347,9 +357,9 @@ impl SceneBuilder {
     fn color(&self, region: Region, point: (f32, f32)) -> [f32; CHANNELS] {
         let (u, v) = to_local(point, self.frame_angle_deg);
         let in_shadow = self.dark_shadows
-            && u > IMAGE_HALF.0 - SHADOW_WIDTH
+            && u > self.image_half.0 - SHADOW_WIDTH
             && (SHADOW_ROWS.0..SHADOW_ROWS.1).contains(&v);
-        let in_sky = self.dense_sky && v < SKY_HEIGHT - IMAGE_HALF.1;
+        let in_sky = self.dense_sky && v < SKY_HEIGHT - self.image_half.1;
         let in_base_strip = self.base_strip
             && (BASE_STRIP_COLUMNS.0..BASE_STRIP_COLUMNS.1).contains(&u)
             && v.abs() < BASE_STRIP_HALF_HEIGHT;
@@ -362,7 +372,7 @@ impl SceneBuilder {
             (Polarity::Negative, Region::Image) if in_sky => negative(NEGATIVE_SKY_DENSITY),
             (Polarity::Negative, Region::Image) if in_base_strip => NEGATIVE_BASE,
             (Polarity::Negative, Region::Image) if self.faint_image => {
-                let inside = (IMAGE_HALF.0 - u.abs()).min(IMAGE_HALF.1 - v.abs());
+                let inside = (self.image_half.0 - u.abs()).min(self.image_half.1 - v.abs());
                 negative(FAINT_IMAGE_DENSITY * (inside / FAINT_EDGE_WIDTH).min(1.0))
             }
             (Polarity::Negative, Region::Image) => {

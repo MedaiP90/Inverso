@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
-use inverso_project::NormRect;
+use inverso_project::{FilmFormat, NormRect};
 
 /// Batch conversion of scanned film negatives without the GUI.
 #[derive(Debug, Parser)]
@@ -41,6 +41,10 @@ pub struct DetectArgs {
     #[arg(long, value_enum, default_value = "c41")]
     pub film: FilmTypeArg,
 
+    /// Film format of the roll. It sets the expected aspect ratio.
+    #[arg(long, value_enum, default_value = "35mm")]
+    pub format: FormatArg,
+
     /// Write PNG images of each detection step to this folder.
     #[arg(long, value_name = "DIR")]
     pub debug: Option<PathBuf>,
@@ -66,6 +70,11 @@ pub struct ConvertArgs {
     /// is analyzed again.
     #[arg(long = "type", value_enum, required_unless_present = "project")]
     pub film_type: Option<FilmTypeArg>,
+
+    /// Film format of the roll [default for a new roll: 35mm]. With a
+    /// project of another format, the roll is analyzed again.
+    #[arg(long, value_enum)]
+    pub format: Option<FormatArg>,
 
     /// Channels of the exported files of a B&W roll [default for a new
     /// roll: gray].
@@ -127,6 +136,43 @@ pub enum FilmTypeArg {
     Bw,
     /// Color slide.
     E6,
+}
+
+/// Film formats that the command line knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum FormatArg {
+    /// 35mm film.
+    #[value(name = "35mm")]
+    Mm35,
+    /// 120 film, 6x4.5.
+    #[value(name = "6x45")]
+    Mm645,
+    /// 120 film, 6x6.
+    #[value(name = "6x6")]
+    Mm66,
+    /// 120 film, 6x7.
+    #[value(name = "6x7")]
+    Mm67,
+    /// 120 film, 6x9.
+    #[value(name = "6x9")]
+    Mm69,
+    /// 120 film: select the format with the nearest aspect ratio.
+    #[value(name = "auto120")]
+    Auto120,
+}
+
+impl FormatArg {
+    /// The roll format.
+    pub fn film_format(self) -> FilmFormat {
+        match self {
+            Self::Mm35 => FilmFormat::Mm35,
+            Self::Mm645 => FilmFormat::Mm645,
+            Self::Mm66 => FilmFormat::Mm66,
+            Self::Mm67 => FilmFormat::Mm67,
+            Self::Mm69 => FilmFormat::Mm69,
+            Self::Auto120 => FilmFormat::Auto120,
+        }
+    }
 }
 
 /// Channels of the exported files of a B&W roll.
