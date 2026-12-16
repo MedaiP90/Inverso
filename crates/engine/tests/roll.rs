@@ -229,15 +229,19 @@ fn bw_roll_exports_gray_files_that_restore_the_positives() {
 const SLIDE_BLACK: [f32; 3] = [0.004, 0.006, 0.01];
 /// Linear value of a positive 1.0 on the synthetic slides.
 const SLIDE_WHITE: [f32; 3] = [0.7, 0.8, 0.6];
+/// Lowest positive value of the synthetic slides. Without it the unexposed
+/// border of the gradient has the color of the rebate, so the slide has no
+/// image edge on that side and the detection cannot find it.
+const SLIDE_FLOOR: f32 = 0.1;
 
 /// Writes one synthetic slide scan per exposure (the dark rebate plus each
-/// positive value times the span of its channel) and returns an E-6 roll
-/// of them with the identity curve.
+/// [`slide_positive`] value times the span of its channel) and returns an
+/// E-6 roll of them with the identity curve.
 fn slide_roll(dir: &Path) -> Roll {
     let black = FilmBase::try_new(SLIDE_BLACK).unwrap();
     let roll = roll_of(dir, FilmType::E6, [DensityRange::new(0.0, 1.0); 3]);
     for (frame, &exposure) in roll.frames.iter().zip(&EXPOSURES) {
-        let image = positive(exposure);
+        let image = slide_positive(exposure);
         let data = image
             .rows()
             .flatten()
@@ -260,43 +264,38 @@ fn slide_roll(dir: &Path) -> Roll {
     roll
 }
 
+/// The positive of a slide: [`positive`] above [`SLIDE_FLOOR`].
+fn slide_positive(exposure: f32) -> LinearImage {
+    map(&positive(exposure), |v| {
+        SLIDE_FLOOR + v * (1.0 - SLIDE_FLOOR)
+    })
+}
+
 /// The positive of a slide in the output encoding: unlike the normalized
 /// density of a negative, the slide levels are linear values.
 fn encoded_positive(exposure: f32) -> LinearImage {
-    map(&positive(exposure), srgb_encode)
+    map(&slide_positive(exposure), srgb_encode)
 }
 
 #[test]
 fn e6_roll_exports_the_slides_back() {
     let dir = test_dir("e6");
     let mut roll = slide_roll(&dir);
-    // shortcut: the frame detection does not find these synthetic slides yet, so
-    // the test uses a manual crop and a black point area; use the detection when
-    // it handles slides.
-    let (left, top) = ((SCAN.0 - IMAGE.0) / 2, (SCAN.1 - IMAGE.1) / 2);
-    let rebate_left = (SCAN.0 - OPENING.0) / 2;
-    roll.crop = Some(NormRect {
-        x: left as f32 / SCAN.0 as f32,
-        y: top as f32 / SCAN.1 as f32,
-        width: IMAGE.0 as f32 / SCAN.0 as f32,
-        height: IMAGE.1 as f32 / SCAN.1 as f32,
-    });
-    roll.film_base_rect = Some(NormRect {
-        x: (rebate_left + 5) as f32 / SCAN.0 as f32,
-        y: 0.3,
-        width: (left - rebate_left - 10) as f32 / SCAN.0 as f32,
-        height: 0.4,
-    });
-    let engine = Engine::new(EngineOptions {
-        detect_frames: false,
-        ..EngineOptions::default()
-    });
+    let engine = Engine::default();
 
     let failures = engine
         .analyze(&mut roll, None, |_| {}, &no_cancel())
         .unwrap()
         .failures;
     assert!(failures.is_empty(), "{failures:?}");
+    for frame in &roll.frames {
+        let geometry = frame.geometry.as_ref().unwrap();
+        // A confidence of 0.8 or more makes the rebate color the black point.
+        assert!(
+            geometry.flags.is_empty() && geometry.confidence >= 0.8,
+            "{geometry:?}"
+        );
+    }
     let params = roll.negative.unwrap();
     for (found, expected) in params.film_base.channels().iter().zip(SLIDE_BLACK) {
         assert!(

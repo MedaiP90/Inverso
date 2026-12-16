@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use inverso_core::NormRect;
 use inverso_engine::{ConfidenceFactors, DetectionFlag, FrameGeometry, FrameMasks};
-use inverso_testdata::{Annotations, FrameAnnotation, read_json};
+use inverso_testdata::{Annotations, FrameAnnotation, Process, read_json};
 use serde::Serialize;
 
 use crate::dataset::{DatasetRoll, load_rolls};
@@ -37,15 +37,19 @@ const MISSED_BAD_FRAMES_BELOW: f64 = 0.02;
 /// frame). The table shows them, but the targets do not count them.
 const UNRELIABLE_REFERENCES: &[&str] = &["c41-35mm-portra160-01/07"];
 
+/// Film types of the summaries, in the print order.
+const FILM_TYPES: [Process; 3] = [Process::C41, Process::BlackAndWhite, Process::E6];
+
 /// Frames whose reference crop the user cut smaller on purpose (an irregular
 /// frame edge). The rebate count skips them, because there it measures the
 /// cut of the user and not the detection. All other metrics count them.
 const CUT_ON_PURPOSE: &[&str] = &["c41-35mm-portra160-01/01", "c41-35mm-portra160-01/09"];
 
 /// Result of one frame.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct FrameResult {
     pub roll: String,
+    pub film: Process,
     pub frame: String,
     pub rotation_error_deg: f64,
     pub angle_deg: f32,
@@ -112,11 +116,19 @@ impl Metric {
     }
 }
 
+/// The summary of the frames of one film type.
+#[derive(Debug, Serialize)]
+pub struct FilmSummary {
+    pub film: Process,
+    pub metrics: Vec<Metric>,
+}
+
 /// The JSON report.
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub frames: Vec<FrameResult>,
     pub metrics: Vec<Metric>,
+    pub by_film: Vec<FilmSummary>,
     pub passed: bool,
 }
 
@@ -135,11 +147,16 @@ pub fn run(rolls_dirs: &[PathBuf], report_path: &Path) -> anyhow::Result<bool> {
         frames.extend(results);
     }
     let metrics = summary(&frames);
-    print_summary(&metrics, &frames);
-    let passed = metrics.iter().all(|metric| metric.passed);
+    print_summary("all film types", &metrics, &frames);
+    let by_film = film_summaries(&frames);
+    let passed = metrics
+        .iter()
+        .chain(by_film.iter().flat_map(|film| &film.metrics))
+        .all(|metric| metric.passed);
     let report = Report {
         frames,
         metrics,
+        by_film,
         passed,
     };
     write_report(report_path, &report)?;
@@ -168,6 +185,7 @@ fn measure_roll(roll: &DatasetRoll) -> anyhow::Result<Vec<FrameResult>> {
             };
             let mut result = measure_frame(reference, geometry, masks, params.inner_margin);
             result.roll.clone_from(&roll.id);
+            result.film = roll.info.process;
             result.check = geometry.needs_check();
             result.bad = result.rotation_error_deg > BAD_ROTATION_ERROR_DEG || result.iou < BAD_IOU;
             let key = format!("{}/{name}", roll.id);
@@ -210,6 +228,7 @@ fn measure_frame(
     );
     FrameResult {
         roll: String::new(),
+        film: Process::C41,
         frame: reference.frame.clone(),
         rotation_error_deg: f64::from((geometry.angle_deg - reference.rotation_deg).abs()),
         angle_deg: geometry.angle_deg,
@@ -312,6 +331,32 @@ fn summary(frames: &[FrameResult]) -> Vec<Metric> {
     ]
 }
 
+/// One summary per film type of `frames`, printed. The targets apply to
+/// each film type, so a small roll set cannot hide behind a large one.
+fn film_summaries(frames: &[FrameResult]) -> Vec<FilmSummary> {
+    FILM_TYPES
+        .into_iter()
+        .filter_map(|film| {
+            let frames: Vec<FrameResult> =
+                frames.iter().filter(|f| f.film == film).cloned().collect();
+            if frames.is_empty() {
+                return None;
+            }
+            let metrics = summary(&frames);
+            print_summary(film_name(film), &metrics, &frames);
+            Some(FilmSummary { film, metrics })
+        })
+        .collect()
+}
+
+fn film_name(film: Process) -> &'static str {
+    match film {
+        Process::C41 => "C-41",
+        Process::BlackAndWhite => "B&W",
+        Process::E6 => "E-6",
+    }
+}
+
 /// Nearest-rank percentile (`fraction` in 0–1). Sorts `values`. 0 if empty.
 fn percentile(values: &mut [f64], fraction: f64) -> f64 {
     if values.is_empty() {
@@ -350,9 +395,9 @@ fn print_roll(id: &str, frames: &[FrameResult]) {
     }
 }
 
-fn print_summary(metrics: &[Metric], frames: &[FrameResult]) {
+fn print_summary(title: &str, metrics: &[Metric], frames: &[FrameResult]) {
     let counted = frames.iter().filter(|f| f.reliable_reference).count();
-    println!("\nsummary ({counted} of {} frames)", frames.len());
+    println!("\nsummary, {title} ({counted} of {} frames)", frames.len());
     for metric in metrics {
         let sign = match metric.comparison {
             Comparison::Below => "<",
@@ -388,6 +433,7 @@ mod tests {
     fn frame(rotation_error_deg: f64, iou: f64, check: bool) -> FrameResult {
         FrameResult {
             roll: "roll".into(),
+            film: Process::C41,
             frame: "01".into(),
             rotation_error_deg,
             angle_deg: 0.0,
@@ -474,5 +520,20 @@ mod tests {
         assert!(Metric::new("a", 0.0, Comparison::AtMost, 0.0).passed);
         assert!(!Metric::new("b", 0.1, Comparison::Below, 0.1).passed);
         assert!(Metric::new("c", 0.99, Comparison::Above, 0.98).passed);
+    }
+
+    #[test]
+    fn summaries_split_the_frames_by_film_type() {
+        let mut slide = frame(0.5, 0.9, false);
+        slide.film = Process::E6;
+        let summaries = film_summaries(&[frame(0.05, 0.99, false), slide]);
+
+        let films: Vec<Process> = summaries.iter().map(|s| s.film).collect();
+        assert_eq!(films, [Process::C41, Process::E6]);
+        assert!(summaries[0].metrics.iter().all(|m| m.passed));
+        assert_eq!(
+            value(&summaries[1].metrics, "rotation error median (deg)"),
+            0.5
+        );
     }
 }
