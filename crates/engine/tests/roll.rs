@@ -151,6 +151,9 @@ fn analyze_then_export_restores_the_positives_without_a_manual_crop() {
             "film base {base:?}"
         );
     }
+    // Each frame has its own automatic end points, which level out the
+    // exposure differences. One set of end points for all frames keeps them.
+    roll.end_points = Some(roll.c41.unwrap().end_points);
     let out_dir = dir.join("out");
     let report = engine
         .export(&roll, &[0, 1, 2], &out_dir, |_| {}, &AtomicBool::new(false))
@@ -168,6 +171,122 @@ fn analyze_then_export_restores_the_positives_without_a_manual_crop() {
         let error = mean_error(&exported, &positive(exposure));
         assert!(error < 0.02, "{}: mean error {error}", path.display());
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_sampled_film_base_changes_only_the_frames_that_use_it() {
+    let dir = test_dir("sample-base");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    let automatic = roll.c41.unwrap().film_base;
+    // A strip of rebate between the holder opening and the image area.
+    let rebate = NormRect {
+        x: 55.0 / SCAN.0 as f32,
+        y: 0.3,
+        width: 30.0 / SCAN.0 as f32,
+        height: 0.4,
+    };
+    let image_area = NormRect {
+        x: 0.4,
+        y: 0.4,
+        width: 0.2,
+        height: 0.2,
+    };
+
+    let sampled = engine.sample_film_base(&roll, 0, rebate).unwrap();
+    let in_image = engine.sample_film_base(&roll, 0, image_area).unwrap();
+
+    for (found, expected) in sampled.rgb().iter().zip([0.8, 0.5, 0.3]) {
+        assert!(
+            (found / expected).log10().abs() < 0.01,
+            "sampled {sampled:?}"
+        );
+    }
+    assert!(!sampled.is_far_from(&automatic));
+    assert!(in_image.is_far_from(&automatic), "{in_image:?}");
+
+    let pixel = |roll: &Roll, index: usize| {
+        let rendered = engine
+            .render(roll, index, RenderSize::LongSide(100))
+            .unwrap();
+        rendered.image.pixel(30, 30).unwrap()
+    };
+    let before = [pixel(&roll, 0), pixel(&roll, 1)];
+    roll.frames[0].overrides.film_base = Some(in_image);
+
+    assert_ne!(pixel(&roll, 0), before[0]);
+    assert_eq!(pixel(&roll, 1), before[1]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn manual_end_points_change_only_the_frames_that_use_them() {
+    let dir = test_dir("end-points");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    let automatic = roll.c41.unwrap().end_points;
+    let render = |roll: &Roll, index: usize| {
+        engine
+            .render_with_histogram(roll, index, RenderSize::LongSide(100))
+            .unwrap()
+    };
+    let (before, histogram) = render(&roll, 0);
+    let other = render(&roll, 1).0.image.pixel(30, 30);
+    // The frame histogram has the scale of the end points.
+    let median = histogram.percentile(1, 0.5).unwrap();
+    assert!(
+        (automatic[1].start..automatic[1].end).contains(&median),
+        "{median} {automatic:?}"
+    );
+
+    let mut points = automatic;
+    points[0].end -= 0.3;
+    roll.frames[0].overrides.end_points = Some(points);
+
+    assert_ne!(
+        render(&roll, 0).0.image.pixel(30, 30),
+        before.image.pixel(30, 30)
+    );
+    assert_eq!(render(&roll, 1).0.image.pixel(30, 30), other);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn each_frame_gets_end_points_at_the_ends_of_its_own_histogram() {
+    let dir = test_dir("frame-end-points");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    let percentiles = roll.end_point_percentiles;
+
+    for index in 0..roll.frames.len() {
+        let points = roll.frames[index].auto_end_points.unwrap();
+        let (_, histogram) = engine
+            .render_with_histogram(&roll, index, RenderSize::LongSide(200))
+            .unwrap();
+        for (channel, range) in points.iter().enumerate() {
+            let low = histogram.percentile(channel, percentiles.low).unwrap();
+            let high = histogram.percentile(channel, percentiles.high).unwrap();
+            assert!(
+                (range.start - low).abs() < 0.05 && (range.end - high).abs() < 0.05,
+                "frame {index} channel {channel}: {range:?} vs {low}..{high}"
+            );
+        }
+    }
+    // Frames with other exposures get other end points.
+    assert_ne!(
+        roll.frames[0].auto_end_points,
+        roll.frames[1].auto_end_points
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -367,5 +486,10 @@ fn cancel_stops_the_analysis_after_the_current_frame() {
     assert!(matches!(result, Err(EngineError::Cancelled)));
     assert_eq!(decoded.into_inner().unwrap(), 1);
     assert!(roll.c41.is_none());
+    assert!(
+        roll.frames
+            .iter()
+            .all(|frame| frame.auto_end_points.is_none())
+    );
     fs::remove_dir_all(dir).unwrap();
 }

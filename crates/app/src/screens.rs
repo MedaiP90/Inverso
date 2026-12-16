@@ -56,6 +56,8 @@ pub enum Action<M> {
     OpenFrame(usize),
     /// Open the project file at this path.
     OpenProject(PathBuf),
+    /// Remove the project file at this path from the recent projects.
+    ForgetRecentProject(PathBuf),
     /// Save the open project now.
     SaveProject,
     /// Close the open roll and show the welcome screen.
@@ -70,10 +72,19 @@ pub enum Action<M> {
     CopySettings(usize),
     /// Paste the copied overrides to the frames at these indices.
     PasteSettings(Vec<usize>),
-    /// Ask the user, then move the overrides of the frame at this index to
-    /// the roll.
-    ApplyToRoll(usize),
+    /// Ask the user `question`, then apply the command that `build` makes
+    /// from the roll and the frame at `frame`. The command is made after the
+    /// answer, so it starts from the current roll.
+    ApplyToRoll {
+        frame: usize,
+        build: BuildCommand,
+        question: &'static str,
+    },
 }
+
+/// Makes an "Apply to roll" command from the roll and a frame index;
+/// `None` if there is nothing to apply.
+pub type BuildCommand = fn(&Roll, usize) -> Option<Command>;
 
 impl<M: Send + 'static> Action<M> {
     /// Converts the messages of a `Run` task with `wrap`.
@@ -89,6 +100,7 @@ impl<M: Send + 'static> Action<M> {
             Self::Analyzed(analyzed) => Action::Analyzed(analyzed),
             Self::OpenFrame(frame) => Action::OpenFrame(frame),
             Self::OpenProject(file) => Action::OpenProject(file),
+            Self::ForgetRecentProject(file) => Action::ForgetRecentProject(file),
             Self::SaveProject => Action::SaveProject,
             Self::CloseRoll => Action::CloseRoll,
             Self::Edit(command) => Action::Edit(command),
@@ -96,7 +108,15 @@ impl<M: Send + 'static> Action<M> {
             Self::DragEnd => Action::DragEnd,
             Self::CopySettings(frame) => Action::CopySettings(frame),
             Self::PasteSettings(frames) => Action::PasteSettings(frames),
-            Self::ApplyToRoll(frame) => Action::ApplyToRoll(frame),
+            Self::ApplyToRoll {
+                frame,
+                build,
+                question,
+            } => Action::ApplyToRoll {
+                frame,
+                build,
+                question,
+            },
         }
     }
 }

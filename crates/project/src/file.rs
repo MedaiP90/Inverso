@@ -269,7 +269,8 @@ mod tests {
             rotation: 0.1,
             ..CropOffset::default()
         });
-        roll.exposure = 0.5;
+        roll.frames[0].auto_end_points = Some([DensityRange::new(0.05, 1.7); 3]);
+        roll.end_points = Some([DensityRange::new(0.12, 1.8); 3]);
         roll.frames[1].overrides = FrameOverrides {
             rotation: Some(0.3),
             crop: Some(crop),
@@ -277,6 +278,15 @@ mod tests {
             exposure: Some(-0.25),
             temperature: Some(0.1),
             tint: Some(-0.1),
+            film_base: Some(FilmBase::try_new([0.75, 0.5, 0.25]).unwrap()),
+            end_points: Some([DensityRange::new(0.2, 2.0); 3]),
+            curve: Some(inverso_core::ToneCurve {
+                filmic: inverso_core::FilmicCurve {
+                    contrast: 2.5,
+                    ..Default::default()
+                },
+                points: vec![CurvePoint::new(0.6, 0.7)],
+            }),
             dust_removal: Some(false),
             dust_corrections: Some(DustCorrections::default()),
         };
@@ -354,7 +364,7 @@ mod tests {
         let roll = load(&path).unwrap();
 
         assert!(roll.frames[0].overrides.is_empty());
-        assert_eq!((roll.crop_offset, roll.exposure), (None, 0.0));
+        assert_eq!(roll.crop_offset, None);
         save(&roll, &path).unwrap();
         assert!(
             fs::read_to_string(&path)

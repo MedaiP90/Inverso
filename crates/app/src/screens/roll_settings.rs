@@ -1,16 +1,19 @@
-//! New roll: import of the scan files and the roll settings (film type,
-//! format, flat field, inner margin).
+//! New roll dialog: import of the scan files and the roll settings (film
+//! type, format, flat field, inner margin).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use iced::widget::{button, column, pick_list, row, scrollable, text, text_input};
-use iced::{Element, Length, Task};
+use iced::widget::{
+    button, column, container, pick_list, row, scrollable, space, text, text_input,
+};
+use iced::{Center, Element, Fill, Task};
 use inverso_engine::{DecodeWarning, DetectParams, SourceKind};
 use inverso_project::{FilmFormat, FilmType, Frame, PROJECT_FILE_NAME, Roll};
 
 use super::{Action, Destination, Project};
 use crate::import::{Import, import};
+use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, readout, rule, section_label};
 
 // Only the film types and formats that the processing supports.
 const FILM_TYPES: [FilmType; 1] = [FilmType::C41];
@@ -18,6 +21,13 @@ const FILM_FORMATS: [FilmFormat; 1] = [FilmFormat::Mm35];
 
 /// Largest inner margin in percent. A larger margin removes too much of the image.
 const MAX_INNER_MARGIN_PERCENT: f32 = 20.0;
+
+/// Width of the dialog.
+const WIDTH: f32 = 640.0;
+/// Largest height of the dialog body; a longer body scrolls.
+const MAX_BODY_HEIGHT: f32 = 460.0;
+/// Width of the labels in front of the settings.
+const LABEL_WIDTH: f32 = 150.0;
 
 #[derive(Debug)]
 pub struct State {
@@ -189,105 +199,150 @@ impl State {
         Some(Project { roll, file })
     }
 
+    /// The new roll dialog.
     pub fn view(&self) -> Element<'_, Message> {
-        let mut form = column![
-            text("New roll").size(24),
-            self.scans_view(),
-            row![
-                text("Film type").width(120),
-                pick_list(FILM_TYPES, Some(self.film), Message::FilmSelected),
-            ]
-            .spacing(8),
-            row![
-                text("Format").width(120),
-                pick_list(FILM_FORMATS, Some(self.format), Message::FormatSelected),
-            ]
-            .spacing(8),
-            self.flat_field_view(),
-            row![
-                text("Inner margin (%)").width(120),
+        let mut roll = column![
+            field(
+                "Film type",
+                pick_list(FILM_TYPES, Some(self.film), Message::FilmSelected)
+            ),
+            field(
+                "Format",
+                pick_list(FILM_FORMATS, Some(self.format), Message::FormatSelected)
+            ),
+            field(
+                "Inner margin (%)",
                 text_input("1.5", &self.inner_margin)
                     .on_input(Message::InnerMarginChanged)
-                    .width(80),
-            ]
-            .spacing(8),
+                    .width(80)
+            ),
         ]
-        .spacing(12);
+        .spacing(10);
         if self.inner_margin_fraction().is_none() {
-            form = form.push(text(format!(
-                "The inner margin must be a number from 0 to {MAX_INNER_MARGIN_PERCENT}."
-            )));
-        }
-        let folders = self.scan_folders();
-        if folders.len() > 1 {
-            form = form.push(
-                row![
-                    text("Save the project in").width(120),
-                    pick_list(
-                        folders,
-                        self.project_folder.clone(),
-                        Message::ProjectFolderSelected
-                    )
-                    .placeholder("Select a scan folder"),
-                ]
-                .spacing(8),
-            );
-        }
-        // The project is saved after the analysis, so an existing file is replaced.
-        if let Some(file) = self.project_file().filter(|file| file.exists()) {
-            form = form.push(
+            roll = roll.push(
                 text(format!(
-                    "{} already exists: \"Analyze\" replaces it. To keep it, use \"Open project…\" on the start screen.",
-                    file.display()
+                    "The inner margin must be a number from 0 to {MAX_INNER_MARGIN_PERCENT}."
                 ))
+                .size(12)
                 .style(text::warning),
             );
         }
-        let analyze = button("Analyze").on_press_maybe(self.project().map(|_| Message::Analyze));
-        form = form.push(row![button("Back").on_press(Message::Back), analyze].spacing(12));
-        scrollable(form.padding(16).width(Length::Fill)).into()
+        let folders = self.scan_folders();
+        if folders.len() > 1 {
+            roll = roll.push(field(
+                "Save the project in",
+                pick_list(
+                    folders,
+                    self.project_folder.clone(),
+                    Message::ProjectFolderSelected,
+                )
+                .placeholder("Select a scan folder"),
+            ));
+        }
+        let body = scrollable(
+            column![
+                section_label("Scans"),
+                self.scans_view(),
+                rule(),
+                section_label("Roll"),
+                roll,
+                rule(),
+                section_label("Flat field"),
+                self.flat_field_view(),
+            ]
+            .spacing(12)
+            .padding(iced::Padding::ZERO.bottom(12)),
+        );
+        let body = container(body).max_height(MAX_BODY_HEIGHT);
+        theme::dialog(Icon::Film, "New roll", WIDTH, body, self.footer())
+    }
+
+    /// The project file and the buttons that close the dialog.
+    fn footer(&self) -> Element<'_, Message> {
+        let file = self.project_file();
+        // The project is saved after the analysis, so an existing file is replaced.
+        let note = match &file {
+            None => text("Add scans to make the roll").color(MUTED),
+            Some(file) if file.exists() => text(format!(
+                "{} exists: \"Analyze\" replaces it. To keep it, open it from the start screen.",
+                file.display()
+            ))
+            .style(text::warning),
+            Some(file) => text(file.display().to_string()).font(MONO).color(MUTED),
+        };
+        let analyze = button(
+            row![icon(Icon::ScanLine), text("Analyze")]
+                .spacing(6)
+                .align_y(Center),
+        )
+        .style(button::primary)
+        .on_press_maybe(self.project().map(|_| Message::Analyze));
+        row![
+            note.size(12).width(Fill),
+            button("Cancel")
+                .style(button::secondary)
+                .on_press(Message::Back),
+            analyze,
+        ]
+        .spacing(12)
+        .align_y(Center)
+        .into()
     }
 
     fn scans_view(&self) -> Element<'_, Message> {
         let mut section = column![
-            text(format!("Scans: {}", self.scans.len())),
             row![
-                button("Add folder…").on_press(Message::AddFolder),
-                button("Add files…").on_press(Message::AddFiles),
-                button("Clear").on_press_maybe(
+                readout(self.scans.len().to_string(), 32.0),
+                text("scans").color(MUTED),
+                space().width(Fill),
+                icon_button(Icon::FolderPlus, "Add folder…", Some(Message::AddFolder)),
+                icon_button(Icon::Files, "Add files…", Some(Message::AddFiles)),
+                icon_button(
+                    Icon::Eraser,
+                    "Clear",
                     (!self.scans.is_empty() || !self.skipped.is_empty())
                         .then_some(Message::ClearScans)
                 ),
             ]
-            .spacing(8),
-            text("You can also drop files or folders into the window.").size(12),
+            .spacing(8)
+            .align_y(Center),
+            text("You can also drop files or folders on the window.")
+                .size(12)
+                .color(MUTED),
         ]
         .spacing(8);
         if let Some(warning) = self.jpeg_warning() {
-            section = section.push(text(warning).style(text::warning));
+            section = section.push(text(warning).size(12).style(text::warning));
         }
         if !self.skipped.is_empty() {
-            section = section.push(text(format!("Skipped {} file(s):", self.skipped.len())));
+            section = section.push(
+                text(format!("Skipped {} file(s):", self.skipped.len()))
+                    .size(12)
+                    .style(text::warning),
+            );
             for reason in &self.skipped {
-                section = section.push(text(reason).size(12));
+                section = section.push(text(reason).font(MONO).size(11).color(MUTED));
             }
         }
         section.into()
     }
 
     fn flat_field_view(&self) -> Element<'_, Message> {
-        let name = self
-            .flat_field
-            .as_deref()
-            .map_or_else(|| "None".to_owned(), |file| file.display().to_string());
+        let name = self.flat_field.as_deref().map_or_else(
+            || "None: the frames are not corrected".to_owned(),
+            |file| file.display().to_string(),
+        );
         row![
-            text("Flat field").width(120),
-            text(name),
-            button("Select…").on_press(Message::PickFlatField),
-            button("Clear")
-                .on_press_maybe(self.flat_field.is_some().then_some(Message::ClearFlatField)),
+            text(name).font(MONO).size(12).color(MUTED).width(Fill),
+            icon_button(Icon::FolderOpen, "Select…", Some(Message::PickFlatField)),
+            icon_button(
+                Icon::Eraser,
+                "Clear",
+                self.flat_field.is_some().then_some(Message::ClearFlatField)
+            ),
         ]
         .spacing(8)
+        .align_y(Center)
         .into()
     }
 
@@ -332,6 +387,14 @@ impl State {
             .contains(&percent)
             .then_some(percent / 100.0)
     }
+}
+
+/// A setting with its label on the left.
+fn field<'a>(label: &'a str, input: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    row![text(label).size(14).width(LABEL_WIDTH), input.into()]
+        .spacing(8)
+        .align_y(Center)
+        .into()
 }
 
 fn dialog_paths(handles: Option<Vec<rfd::FileHandle>>) -> Vec<PathBuf> {

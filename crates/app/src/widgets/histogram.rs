@@ -1,7 +1,8 @@
 //! Histogram of the R, G, and B channels with draggable start and end markers.
 //!
 //! Each channel has its own row. The markers are normalized positions
-//! (0.0–1.0) along the bin axis.
+//! (0.0–1.0) along the bin axis; [`Axis`] maps them to values such as
+//! densities.
 
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{self, Action, Cache, Event, Frame, Geometry, Path, Stroke};
@@ -12,6 +13,9 @@ pub const CHANNELS: usize = 3;
 
 /// Horizontal distance in pixels in which a press catches a marker.
 const MARKER_GRAB_DISTANCE: f32 = 6.0;
+/// Smallest distance between the start and the end marker of a channel, as
+/// a share of the width, so the range never becomes empty.
+pub const MIN_MARKER_GAP: f32 = 0.02;
 const ROW_GAP: f32 = 4.0;
 const CHANNEL_COLORS: [Color; CHANNELS] = [
     Color::from_rgb(0.9, 0.3, 0.3),
@@ -56,17 +60,66 @@ impl Markers {
         (distance <= tolerance).then_some(marker)
     }
 
-    /// Limits `position` so that the marker stays in 0.0–1.0 and does not
-    /// pass the other marker.
+    /// Limits `position` so that the marker stays in 0.0–1.0 and stays at
+    /// least [`MIN_MARKER_GAP`] away from the other marker.
     pub fn clamp(&self, marker: Marker, position: f32) -> f32 {
+        // min before max: a range that is already too narrow gives 0 or 1
+        // and no panic.
         match marker {
-            Marker::Start => position.clamp(0.0, self.end),
-            Marker::End => position.clamp(self.start, 1.0),
+            Marker::Start => position.min(self.end - MIN_MARKER_GAP).max(0.0),
+            Marker::End => position.max(self.start + MIN_MARKER_GAP).min(1.0),
+        }
+    }
+}
+
+/// Linear map between the values of the horizontal axis and the normalized
+/// marker positions: `min` is at 0.0, `max` at 1.0.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Axis {
+    pub min: f32,
+    pub max: f32,
+}
+
+impl Axis {
+    /// The normalized position of `value`; not clamped.
+    pub fn position(&self, value: f32) -> f32 {
+        (value - self.min) / (self.max - self.min)
+    }
+
+    /// The value at the normalized `position`.
+    pub fn value(&self, position: f32) -> f32 {
+        self.min + position * (self.max - self.min)
+    }
+}
+
+/// Vertical scale of the bars. Both make small counts visible next to a
+/// high peak.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Scale {
+    #[default]
+    Sqrt,
+    Log,
+}
+
+impl Scale {
+    fn apply(self, count: u32) -> f32 {
+        let count = count as f32;
+        match self {
+            Self::Sqrt => count.sqrt(),
+            Self::Log => count.ln_1p(),
         }
     }
 }
 
 /// Event that the histogram publishes while the user drags a marker.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum HistogramEvent {
+    Moved(MarkerMoved),
+    /// The user released the dragged marker.
+    Released,
+}
+
+/// A new position of the dragged marker.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct MarkerMoved {
     pub channel: usize,
@@ -80,6 +133,7 @@ pub struct MarkerMoved {
 pub struct Histogram<const N: usize> {
     bins: [[u32; N]; CHANNELS],
     markers: [Markers; CHANNELS],
+    scale: Scale,
     /// The bars change rarely; the markers change on each drag step.
     bars_cache: Cache,
     markers_cache: Cache,
@@ -90,6 +144,7 @@ impl<const N: usize> Histogram<N> {
         Self {
             bins,
             markers: [Markers::default(); CHANNELS],
+            scale: Scale::default(),
             bars_cache: Cache::new(),
             markers_cache: Cache::new(),
         }
@@ -104,6 +159,20 @@ impl<const N: usize> Histogram<N> {
         self.bars_cache.clear();
     }
 
+    pub fn set_markers(&mut self, markers: [Markers; CHANNELS]) {
+        if self.markers != markers {
+            self.markers = markers;
+            self.markers_cache.clear();
+        }
+    }
+
+    pub fn set_scale(&mut self, scale: Scale) {
+        if self.scale != scale {
+            self.scale = scale;
+            self.bars_cache.clear();
+        }
+    }
+
     /// Applies a marker event. The position is clamped again, because the
     /// markers can change between the event and this call.
     pub fn apply(&mut self, event: MarkerMoved) {
@@ -116,7 +185,7 @@ impl<const N: usize> Histogram<N> {
         self.markers_cache.clear();
     }
 
-    pub fn view(&self) -> Element<'_, MarkerMoved> {
+    pub fn view(&self) -> Element<'_, HistogramEvent> {
         canvas::Canvas::new(self)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -126,11 +195,13 @@ impl<const N: usize> Histogram<N> {
     fn draw_bars(&self, frame: &mut Frame) {
         for (channel, bins) in self.bins.iter().enumerate() {
             let row = row_bounds(channel, frame.size());
-            let peak = bins.iter().copied().max().unwrap_or(0).max(1) as f32;
+            let peak = self
+                .scale
+                .apply(bins.iter().copied().max().unwrap_or(0).max(1));
             let bar_width = row.width / N as f32;
             let color = CHANNEL_COLORS[channel].scale_alpha(0.6);
             for (index, &count) in bins.iter().enumerate() {
-                let height = row.height * count as f32 / peak;
+                let height = row.height * self.scale.apply(count) / peak;
                 let top_left = Point::new(
                     row.x + index as f32 * bar_width,
                     row.y + row.height - height,
@@ -161,7 +232,7 @@ pub struct DragState {
     dragged: Option<(usize, Marker)>,
 }
 
-impl<const N: usize> canvas::Program<MarkerMoved> for Histogram<N> {
+impl<const N: usize> canvas::Program<HistogramEvent> for Histogram<N> {
     type State = DragState;
 
     fn update(
@@ -170,7 +241,7 @@ impl<const N: usize> canvas::Program<MarkerMoved> for Histogram<N> {
         event: &Event,
         bounds: Rectangle,
         cursor: Cursor,
-    ) -> Option<Action<MarkerMoved>> {
+    ) -> Option<Action<HistogramEvent>> {
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
@@ -189,11 +260,12 @@ impl<const N: usize> canvas::Program<MarkerMoved> for Histogram<N> {
                     marker,
                     position: self.markers[channel].clamp(marker, x),
                 };
-                Some(Action::publish(moved).and_capture())
+                Some(Action::publish(HistogramEvent::Moved(moved)).and_capture())
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.dragged.take().map(|_| Action::capture())
-            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => state
+                .dragged
+                .take()
+                .map(|_| Action::publish(HistogramEvent::Released).and_capture()),
             _ => None,
         }
     }
@@ -277,11 +349,30 @@ mod tests {
     }
 
     #[test]
-    fn clamp_keeps_markers_ordered_and_in_range() {
+    fn clamp_keeps_markers_ordered_with_a_gap_and_in_range() {
         assert_eq!(MARKERS.clamp(Marker::Start, -0.5), 0.0);
-        assert_eq!(MARKERS.clamp(Marker::Start, 0.9), 0.8);
-        assert_eq!(MARKERS.clamp(Marker::End, 0.1), 0.2);
+        assert_eq!(MARKERS.clamp(Marker::Start, 0.9), 0.8 - MIN_MARKER_GAP);
+        assert_eq!(MARKERS.clamp(Marker::End, 0.1), 0.2 + MIN_MARKER_GAP);
         assert_eq!(MARKERS.clamp(Marker::End, 1.5), 1.0);
+        let narrow = Markers {
+            start: 0.0,
+            end: 0.01,
+        };
+        assert_eq!(narrow.clamp(Marker::Start, 0.5), 0.0);
+    }
+
+    #[test]
+    fn axis_maps_values_to_positions_and_back() {
+        let axis = Axis {
+            min: -0.2,
+            max: 2.8,
+        };
+        assert_eq!(axis.position(-0.2), 0.0);
+        assert_eq!(axis.position(2.8), 1.0);
+        assert!((axis.position(1.3) - 0.5).abs() < 1e-6);
+        for value in [-0.5, 0.0, 0.7, 3.0] {
+            assert!((axis.value(axis.position(value)) - value).abs() < 1e-5);
+        }
     }
 
     #[test]
@@ -302,7 +393,7 @@ mod tests {
             marker: Marker::Start,
             position: 2.0,
         });
-        assert_eq!(histogram.markers()[1].start, 1.0);
+        assert_eq!(histogram.markers()[1].start, 1.0 - MIN_MARKER_GAP);
         assert_eq!(histogram.markers()[0], Markers::default());
     }
 }

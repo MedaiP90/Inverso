@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, container, row, scrollable, space, text};
+use iced::widget::text::Wrapping;
+use iced::widget::{
+    button, column, container, responsive, row, scrollable, space, stack, text, tooltip,
+};
 use iced::{Background, Border, Center, Color, Element, Fill, Task, Theme, color};
 use inverso_project::{FilmType, PROJECT_FILE_NAME, Roll};
 
@@ -11,13 +14,19 @@ use super::{Action, Destination};
 use crate::theme::{
     self, AMBER, Icon, MONO, MUTED, SANS_SEMIBOLD, icon, icon_button, section_label,
 };
-use crate::widgets::canister;
+use crate::widgets::{album, canister};
 
 /// Number of recent rolls in one row of cards.
 const CARDS_PER_ROW: usize = 3;
 /// The paper of a box-end card.
 const CARD_PAPER: Color = color!(0xf1e8da);
 const CARD_INK: Color = color!(0x2a221c);
+/// Text size of the roll name on a box-end card.
+const TITLE_SIZE: f32 = 15.0;
+// shortcut: a fixed mean character width estimates where to cut a name; it
+// cuts a little early for narrow letters, measure the text if that matters.
+/// Mean width of a character of the title font, in em.
+const CHAR_WIDTH_EM: f32 = 0.6;
 /// The band of a canister whose project does not load.
 const MISSING_BAND: Color = color!(0x6b625a);
 
@@ -34,7 +43,9 @@ struct RecentRoll {
 #[derive(Debug)]
 struct RollDetails {
     film: FilmType,
-    summary: String,
+    /// Film and format.
+    film_format: String,
+    frames: String,
 }
 
 impl RecentRoll {
@@ -63,12 +74,8 @@ impl RollDetails {
     fn of(roll: &Roll) -> Self {
         Self {
             film: roll.film,
-            summary: format!(
-                "{} · {} · {} frames",
-                roll.film,
-                roll.format,
-                roll.frames.len()
-            ),
+            film_format: format!("{} · {}", roll.film, roll.format),
+            frames: format!("{} frames", roll.frames.len()),
         }
     }
 }
@@ -85,6 +92,8 @@ pub enum Message {
     OpenProject,
     /// The file that the user chose in the dialog, `None` on cancel.
     ProjectChosen(Option<PathBuf>),
+    /// Remove a project that does not load from the recent rolls.
+    Forget(PathBuf),
     OpenSettings,
 }
 
@@ -113,6 +122,10 @@ impl State {
             )),
             Message::ProjectChosen(None) => Action::None,
             Message::ProjectChosen(Some(file)) => Action::OpenProject(file),
+            Message::Forget(file) => {
+                self.recent.retain(|recent| recent.file != file);
+                Action::ForgetRecentProject(file)
+            }
             Message::OpenSettings => Action::Navigate(Destination::Settings),
         }
     }
@@ -136,26 +149,26 @@ impl State {
     }
 
     fn new_roll(&self) -> Element<'_, Message> {
-        let loader = container(
-            column![
-                canister(AMBER, "NEW".to_owned()),
-                text("Drop scans, a folder, or a project file on the window")
-                    .size(13)
-                    .color(MUTED),
-                button(
-                    row![icon(Icon::FolderPlus), text("New roll")]
-                        .spacing(6)
-                        .align_y(Center),
-                )
-                .style(button::primary)
-                .on_press(Message::NewRoll),
-            ]
-            .spacing(16)
-            .align_x(Center),
-        )
-        .padding(24)
-        .center_x(Fill)
-        .style(drop_zone);
+        let loader = section(
+            canister(AMBER, "NEW".to_owned()),
+            "Drop scans, a folder, or a project file on the window",
+            button(
+                row![icon(Icon::FolderPlus), text("New roll")]
+                    .spacing(6)
+                    .align_y(Center),
+            )
+            .style(button::primary)
+            .on_press(Message::NewRoll),
+        );
+        let opener = section(
+            album(),
+            "Continue a roll from its project file",
+            icon_button(
+                Icon::FolderOpen,
+                "Open project…",
+                Some(Message::OpenProject),
+            ),
+        );
         column![
             text("Load a new roll").font(SANS_SEMIBOLD).size(36),
             text(
@@ -165,11 +178,7 @@ impl State {
             .size(15)
             .color(MUTED),
             loader,
-            icon_button(
-                Icon::FolderOpen,
-                "Open project…",
-                Some(Message::OpenProject)
-            ),
+            opener,
         ]
         .spacing(20)
         .width(400)
@@ -195,36 +204,116 @@ impl State {
     }
 }
 
-/// A canister with the box-end card of a recent roll. A click opens it.
+/// A panel of the start screen: a picture, a hint, and the button that
+/// starts the action.
+fn section<'a>(
+    picture: Element<'a, Message>,
+    hint: &'a str,
+    action: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    container(
+        column![picture, text(hint).size(13).color(MUTED), action.into()]
+            .spacing(16)
+            .align_x(Center),
+    )
+    .padding(24)
+    .center_x(Fill)
+    .style(drop_zone)
+    .into()
+}
+
+/// A canister with the box-end card of a recent roll. A click opens it. A
+/// roll that does not load has a button that removes it from the list.
 fn recent_card(recent: &RecentRoll) -> Element<'_, Message> {
     let label = recent
         .details
         .as_ref()
         .map_or_else(|| "?".to_owned(), |details| details.film.to_string());
-    let summary = recent
+    // Each card has the same three lines of text that do not wrap, so the
+    // cards of one row have the same height. The blank line is a space,
+    // so it keeps its height.
+    let (first, second) = recent
         .details
         .as_ref()
-        .map_or("Not found", |details| details.summary.as_str());
+        .map_or(("Not found", " "), |details| {
+            (details.film_format.as_str(), details.frames.as_str())
+        });
     let band = recent.band();
     let box_end = container(
         column![
-            text(&recent.name)
-                .font(SANS_SEMIBOLD)
-                .size(15)
-                .color(CARD_INK),
-            text(summary).font(MONO).size(11).color(CARD_INK),
+            roll_title(&recent.name),
+            text(first)
+                .font(MONO)
+                .size(11)
+                .color(CARD_INK)
+                .wrapping(Wrapping::None),
+            text(second)
+                .font(MONO)
+                .size(11)
+                .color(CARD_INK)
+                .wrapping(Wrapping::None),
         ]
         .spacing(2),
     )
     .padding([10, 12])
     .width(Fill)
+    .clip(true)
     .style(move |_theme: &Theme| box_end_card(band));
-    button(column![canister(band, label), box_end].spacing(12))
+    let open = button(column![canister(band, label), box_end].spacing(12))
         .padding(16)
         .width(Fill)
         .style(card)
-        .on_press(Message::ProjectChosen(Some(recent.file.clone())))
+        .on_press(Message::ProjectChosen(Some(recent.file.clone())));
+    if recent.details.is_some() {
+        return open.into();
+    }
+    let forget = tooltip(
+        button(icon(Icon::Trash2))
+            .style(button::danger)
+            .on_press(Message::Forget(recent.file.clone())),
+        container(text("Remove from the list").size(12))
+            .padding([4, 8])
+            .style(container::rounded_box),
+        tooltip::Position::Left,
+    );
+    stack![open, container(forget).padding(8).align_right(Fill)].into()
+}
+
+/// The name of a roll on one line. A name that is too long ends in "…",
+/// and the full name shows on hover.
+fn roll_title(name: &str) -> Element<'_, Message> {
+    let line = responsive(move |size| {
+        let shown = ellipsize(name, size.width / (TITLE_SIZE * CHAR_WIDTH_EM));
+        let title = text(shown.clone())
+            .font(SANS_SEMIBOLD)
+            .size(TITLE_SIZE)
+            .color(CARD_INK)
+            .wrapping(Wrapping::None);
+        if shown == name {
+            return title.into();
+        }
+        tooltip(
+            title,
+            container(text(name).size(12))
+                .padding([4, 8])
+                .style(container::rounded_box),
+            tooltip::Position::Top,
+        )
         .into()
+    });
+    // A responsive line needs a fixed height inside the scrollable list.
+    container(line).height(TITLE_SIZE * 1.4).into()
+}
+
+/// `name`, cut to `max_chars` characters with "…" at the end if it is longer.
+fn ellipsize(name: &str, max_chars: f32) -> String {
+    let max = max_chars.floor().max(1.0) as usize;
+    if name.chars().count() <= max {
+        return name.to_owned();
+    }
+    let mut shown: String = name.chars().take(max - 1).collect();
+    shown.push('…');
+    shown
 }
 
 /// The name of a roll: the folder that holds its project file.
@@ -278,9 +367,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_names_end_in_an_ellipsis() {
+        assert_eq!(ellipsize("Trieste", 10.0), "Trieste");
+        assert_eq!(ellipsize("Trieste 2026", 8.5), "Trieste…");
+        assert_eq!(ellipsize("Trieste", 0.0), "…");
+    }
+
+    #[test]
     fn roll_name_is_the_folder_of_the_project_file() {
         let file = Path::new("/rolls/Trieste/inverso.toml");
         assert_eq!(roll_name(file), "Trieste");
+    }
+
+    #[test]
+    fn forget_removes_the_project_from_the_list() {
+        let file = PathBuf::from("/no/such/roll/inverso.toml");
+        let mut state = State::new(vec![file.clone()]);
+        let action = state.update(Message::Forget(file.clone()));
+        assert!(matches!(action, Action::ForgetRecentProject(forgotten) if forgotten == file));
+        assert!(state.recent.is_empty());
     }
 
     #[test]

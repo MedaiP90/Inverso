@@ -1,7 +1,10 @@
 //! Single-frame view: one frame of the analyzed roll, large, with zoom and
 //! pan. "After" shows the positive. "Before" shows the negative after the
 //! flat field, not cropped, with the crop overlay: there the user edits the
-//! crop and the rotation. The full scan shows what the crop can include.
+//! crop and the rotation, and picks the film base with the eyedropper. The
+//! full scan shows what the crop can include. The density histogram of the
+//! positive has markers for the channel end points. The tone curve editor
+//! shows the final curve of the frame with its filmic sliders.
 
 use std::collections::HashMap;
 use std::thread;
@@ -9,27 +12,39 @@ use std::thread;
 use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    button, center, column, container, image, row, scrollable, space, stack, text, text_input,
-    toggler,
+    button, center, column, container, image, row, scrollable, slider, space, stack, text,
+    text_input, toggler,
 };
 use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Size, Task, Theme, border};
-use inverso_engine::{Engine, RenderSize, effective_params, format_aspect_ratio};
+use inverso_core::{
+    CHANNELS, Corrections, DensityHistogram, DensityRange, EXPOSURE_RANGE, FilmBase, FilmicCurve,
+    ToneCurve,
+};
+use inverso_engine::{
+    Engine, RenderSize, effective_params, format_aspect_ratio, frame_curve, frame_end_points,
+};
 use inverso_project::{Frame, NormRect, Roll};
 
 use super::roll_grid::check_reason;
 use super::{Action, Destination, error_text};
 use crate::edit::Command;
-use crate::preview::{encoded_to_rgba, to_rgba_preview};
-use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, menu_item, readout, section_label};
+use crate::preview::{encoded_to_rgba, to_display_rgb, to_rgba_preview};
+use crate::theme::{
+    self, Icon, MONO, MUTED, icon, icon_button, menu_item, readout, section_label, tool_button,
+    wide_icon_button,
+};
+use crate::widgets::curve_editor::{CurveEvent, luminance_bins};
+use crate::widgets::histogram::{Axis, HistogramEvent, Marker, Markers, Scale};
 use crate::widgets::{
-    Crop, CropEvent, CropOverlay, ImageView, Viewport, rotate_inside, sprocket_band,
+    Crop, CropEvent, CropOverlay, CurveEditor, Histogram, ImageView, SampleOverlay, Viewport,
+    XyPad, XyPadEvent, on_double_click, rotate_inside, sprocket_band,
 };
 
 /// Long side of the preview render in pixels: sharp on a large screen and
 /// fast enough to render while the user waits.
 const PREVIEW_LONG_SIDE: usize = 1600;
 /// Width of the side panel in logical pixels.
-const PANEL_WIDTH: f32 = 300.0;
+const PANEL_WIDTH: f32 = 340.0;
 /// Width of the Negative / Print segmented control.
 const STAGE_WIDTH: f32 = 200.0;
 /// Size of a frame in the film-strip navigator.
@@ -43,6 +58,28 @@ const ROTATION_STEP: f32 = 0.05;
 const MARGIN_STEP: f32 = 0.001;
 /// Largest margin on each side, as in the roll settings.
 const MAX_MARGIN: f32 = 0.2;
+/// Size of the film base swatch.
+const SWATCH: Size = Size::new(56.0, 40.0);
+/// Number of bars of each channel of the density histogram.
+const HISTOGRAM_BINS: usize = 128;
+const HISTOGRAM_HEIGHT: f32 = 150.0;
+/// Share of the pixels in each tail of a channel that the histogram axis
+/// can leave out, so a few extreme pixels do not squeeze the bars.
+const HISTOGRAM_TAIL: f64 = 0.0005;
+/// Free space at each end of the histogram axis, as a share of its span.
+const HISTOGRAM_PADDING: f32 = 0.05;
+/// Smallest density span of the histogram axis.
+const MIN_HISTOGRAM_SPAN: f32 = 0.1;
+/// Height of the tone curve graph: about square in the panel.
+const CURVE_HEIGHT: f32 = 280.0;
+/// Step of the filmic sliders.
+const FILMIC_STEP: f32 = 0.01;
+/// Step of the exposure slider in EV.
+const EXPOSURE_STEP: f32 = 0.05;
+/// Height of the white balance pad.
+const WHITE_BALANCE_HEIGHT: f32 = 120.0;
+/// The white balance values show from -100 to 100.
+const WHITE_BALANCE_SCALE: f32 = 100.0;
 
 /// The processing stage that the view shows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -68,6 +105,10 @@ pub struct Shown {
     handle: image::Handle,
     /// Size of the image at full resolution, in scan pixels.
     size: Size,
+    /// Density histogram of the positive; `None` for the negative.
+    histogram: Option<Box<DensityHistogram>>,
+    /// Luminance histogram of the positive; `None` for the negative.
+    luminance: Option<Vec<u32>>,
 }
 
 #[derive(Debug)]
@@ -99,6 +140,27 @@ pub struct State {
     thumbnails: HashMap<usize, image::Handle>,
     /// The settings menu of the top bar is open.
     menu_open: bool,
+    /// The eyedropper is on: a drag on the negative picks the film base.
+    eyedropper: bool,
+    eyedropper_overlay: SampleOverlay,
+    /// A film base measurement runs.
+    sampling: bool,
+    /// The last density histogram and the index of its frame.
+    density: Option<(usize, Box<DensityHistogram>)>,
+    histogram: Histogram<HISTOGRAM_BINS>,
+    /// Map between the marker positions and the densities. It does not
+    /// change during a marker drag, so the marker stays under the pointer.
+    axis: Option<Axis>,
+    /// The frame of `axis`. On the same frame the axis only grows, so a
+    /// film base change moves the bars instead of the axis.
+    axis_frame: Option<usize>,
+    dragging_marker: bool,
+    log_scale: bool,
+    /// The tone curve of the frame on screen.
+    curve_editor: CurveEditor,
+    /// The frames selected in the roll grid; "Apply to selected" gives
+    /// them the corrections of the frame on screen.
+    selection: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -133,6 +195,39 @@ pub enum Message {
     GoTo(usize),
     /// Opens or closes the settings menu of the top bar.
     MenuToggled(bool),
+    EyedropperToggled(bool),
+    /// The user picked this area of the negative with the eyedropper.
+    BaseAreaPicked(NormRect),
+    /// The measured film base and the frame that gets it.
+    BaseSampled(usize, Result<FilmBase, String>),
+    /// Gives all frames the film base of the frame on screen.
+    ApplyFilmBaseToRoll,
+    ResetFilmBase,
+    Histogram(HistogramEvent),
+    LogScaleToggled(bool),
+    /// Gives the end points of the frame on screen to all frames.
+    ResetEndPoints,
+    Curve(CurveEvent),
+    /// A filmic slider moved to this value.
+    FilmicChanged(FilmicCurve),
+    FilmicReleased,
+    /// Gives all frames the tone curve of the frame on screen.
+    ApplyCurveToRoll,
+    ResetCurve,
+    /// The exposure slider moved to this value in EV.
+    ExposureChanged(f32),
+    /// The user released the exposure slider or the white balance pad.
+    CorrectionReleased,
+    ResetExposure,
+    /// Gives all frames the exposure of the frame on screen.
+    ApplyExposureToRoll,
+    WhiteBalance(XyPadEvent),
+    ResetWhiteBalance,
+    /// Gives all frames the white balance of the frame on screen.
+    ApplyWhiteBalanceToRoll,
+    /// Gives the frames selected in the grid the corrections of the frame
+    /// on screen.
+    ApplyCorrectionsToSelected,
 }
 
 impl State {
@@ -167,6 +262,17 @@ impl State {
             can_paste: false,
             thumbnails,
             menu_open: false,
+            eyedropper: false,
+            eyedropper_overlay: SampleOverlay::default(),
+            sampling: false,
+            density: None,
+            histogram: Histogram::new([[0; HISTOGRAM_BINS]; CHANNELS]),
+            axis: None,
+            axis_frame: None,
+            dragging_marker: false,
+            log_scale: false,
+            curve_editor: CurveEditor::default(),
+            selection: Vec::new(),
         };
         let task = state.ask(wanted);
         (state, task)
@@ -186,6 +292,7 @@ impl State {
                 Task::none()
             }
             Message::BeforeToggled(before) => {
+                self.eyedropper = false;
                 let stage = if before { Stage::Before } else { Stage::After };
                 self.ask(Request {
                     stage,
@@ -208,7 +315,14 @@ impl State {
             Message::ResetToAutomatic => {
                 return Action::Edit(Command::reset([self.wanted.frame]));
             }
-            Message::ApplyToRoll => return Action::ApplyToRoll(self.wanted.frame),
+            Message::ApplyToRoll => {
+                return Action::ApplyToRoll {
+                    frame: self.wanted.frame,
+                    build: Command::apply_to_roll,
+                    question: "The changed values of this frame become the values of the roll. \
+                               The same changes on the other frames are removed. Continue?",
+                };
+            }
             Message::Crop(CropEvent::Changed(crop)) => {
                 return Action::Drag(self.crop_command(crop));
             }
@@ -250,6 +364,150 @@ impl State {
             Message::AcceptDetection => {
                 return Action::Edit(Command::accept_detection(self.wanted.frame));
             }
+            Message::EyedropperToggled(on) => {
+                self.eyedropper = on && self.can_sample();
+                Task::none()
+            }
+            Message::BaseAreaPicked(rect) => {
+                self.eyedropper = false;
+                self.sampling = true;
+                let target = self.wanted.frame;
+                let (engine, roll, frame) =
+                    (self.engine.clone(), self.roll.clone(), self.wanted.frame);
+                Task::perform(
+                    on_thread(move || {
+                        engine
+                            .sample_film_base(&roll, frame, rect)
+                            .map_err(error_text)
+                    }),
+                    move |result| Message::BaseSampled(target, result),
+                )
+            }
+            Message::BaseSampled(target, result) => {
+                self.sampling = false;
+                return match result {
+                    Ok(base) => {
+                        Action::Edit(Command::set_film_base(&self.roll, target, Some(base)))
+                    }
+                    Err(error) => Action::Error(error),
+                };
+            }
+            Message::ApplyFilmBaseToRoll => {
+                return Action::ApplyToRoll {
+                    frame: self.wanted.frame,
+                    build: Command::apply_film_base_to_roll,
+                    question: "All frames of the roll get the film base of this frame. Continue?",
+                };
+            }
+            Message::ResetFilmBase => {
+                return Action::Edit(Command::set_film_base(&self.roll, self.wanted.frame, None));
+            }
+            Message::Histogram(HistogramEvent::Moved(moved)) => {
+                let (Some(axis), Some(mut points)) = (self.axis, self.end_points()) else {
+                    return Action::None;
+                };
+                self.dragging_marker = true;
+                let density = axis.value(moved.position);
+                let range = &mut points[moved.channel];
+                match moved.marker {
+                    Marker::Start => range.start = density,
+                    Marker::End => range.end = density,
+                }
+                let frame = Some(self.wanted.frame);
+                return Action::Drag(Command::set_end_points(&self.roll, frame, Some(points)));
+            }
+            Message::Histogram(HistogramEvent::Released) => {
+                self.dragging_marker = false;
+                self.refresh_histogram();
+                return Action::DragEnd;
+            }
+            Message::LogScaleToggled(log) => {
+                self.log_scale = log;
+                self.histogram
+                    .set_scale(if log { Scale::Log } else { Scale::Sqrt });
+                Task::none()
+            }
+            Message::ResetEndPoints => {
+                return match self.end_points_reset() {
+                    Some((target, _)) => {
+                        Action::Edit(Command::set_end_points(&self.roll, target, None))
+                    }
+                    None => Action::None,
+                };
+            }
+            Message::Curve(CurveEvent::Released) | Message::FilmicReleased => {
+                return Action::DragEnd;
+            }
+            Message::Curve(event) => {
+                let Some(curve) = self.curve_editor.curve_after(event) else {
+                    return Action::None;
+                };
+                let command = Command::set_curve(&self.roll, Some(self.wanted.frame), Some(curve));
+                return match event {
+                    CurveEvent::PointRemoved(_) => Action::Edit(command),
+                    _ => Action::Drag(command),
+                };
+            }
+            Message::FilmicChanged(filmic) => {
+                let curve = ToneCurve {
+                    filmic,
+                    points: self.curve_editor.curve().points.clone(),
+                };
+                let frame = Some(self.wanted.frame);
+                return Action::Drag(Command::set_curve(&self.roll, frame, Some(curve)));
+            }
+            Message::ApplyCurveToRoll => {
+                return Action::ApplyToRoll {
+                    frame: self.wanted.frame,
+                    build: Command::apply_curve_to_roll,
+                    question: "All frames of the roll get the tone curve of this frame. Continue?",
+                };
+            }
+            Message::ResetCurve => {
+                return match self.curve_reset() {
+                    Some((target, _)) => Action::Edit(Command::set_curve(&self.roll, target, None)),
+                    None => Action::None,
+                };
+            }
+            Message::ExposureChanged(exposure) => {
+                let frame = self.wanted.frame;
+                return Action::Drag(Command::set_exposure(&self.roll, frame, exposure));
+            }
+            Message::WhiteBalance(XyPadEvent::Moved(value)) => {
+                let frame = self.wanted.frame;
+                let command = Command::set_white_balance(&self.roll, frame, value.x, value.y);
+                return Action::Drag(command);
+            }
+            Message::CorrectionReleased | Message::WhiteBalance(XyPadEvent::Released) => {
+                return Action::DragEnd;
+            }
+            Message::ResetExposure => {
+                return Action::Edit(Command::set_exposure(&self.roll, self.wanted.frame, 0.0));
+            }
+            Message::ResetWhiteBalance => {
+                let frame = self.wanted.frame;
+                return Action::Edit(Command::set_white_balance(&self.roll, frame, 0.0, 0.0));
+            }
+            Message::ApplyExposureToRoll => {
+                return Action::ApplyToRoll {
+                    frame: self.wanted.frame,
+                    build: Command::apply_exposure_to_roll,
+                    question: "All frames of the roll get the exposure of this frame. Continue?",
+                };
+            }
+            Message::ApplyWhiteBalanceToRoll => {
+                return Action::ApplyToRoll {
+                    frame: self.wanted.frame,
+                    build: Command::apply_white_balance_to_roll,
+                    question: "All frames of the roll get the white balance of this frame. \
+                               Continue?",
+                };
+            }
+            Message::ApplyCorrectionsToSelected => {
+                let selection = self.selection.iter().copied();
+                return Command::apply_corrections_to(&self.roll, self.wanted.frame, selection)
+                    .map_or(Action::None, Action::Edit);
+            }
         };
         Action::Run(task)
     }
@@ -280,6 +538,11 @@ impl State {
         self.wanted.frame
     }
 
+    /// Keeps the frames selected in the roll grid.
+    pub fn set_selection(&mut self, frames: Vec<usize>) {
+        self.selection = frames;
+    }
+
     /// Turns the "Paste" button on or off.
     pub fn set_can_paste(&mut self, can_paste: bool) {
         self.can_paste = can_paste;
@@ -296,6 +559,8 @@ impl State {
             self.overlay.set_crop(crop);
         }
         self.sync_fields();
+        self.refresh_histogram();
+        self.refresh_curve();
         // The negative does not change with the edits, so a crop drag does
         // not wait for renders.
         if self.wanted.stage == Stage::Before {
@@ -315,11 +580,18 @@ impl State {
                 let image = ImageView::new(&shown.handle, shown.size, self.viewport)
                     .view()
                     .map(Message::ViewportChanged);
-                if self.shows_crop(shown) {
+                let image: Element<'_, Message> = if self.eyedropper && self.shows_crop(shown) {
+                    stack![
+                        image,
+                        self.eyedropper_overlay.view().map(Message::BaseAreaPicked)
+                    ]
+                    .into()
+                } else if self.shows_crop(shown) {
                     stack![image, self.overlay.view().map(Message::Crop)].into()
                 } else {
                     image
-                }
+                };
+                stack![image, self.zoom_badge()].into()
             }
         };
         let content = match self.loading_text() {
@@ -331,6 +603,22 @@ impl State {
             .height(Length::Fill)
             .clip(true)
             .style(theme::neutral_surround)
+            .into()
+    }
+
+    /// The zoom level in a small badge at the bottom left of the image area.
+    fn zoom_badge(&self) -> Element<'_, Message> {
+        let zoom = match self.viewport.chosen_scale() {
+            Some(scale) => format!("{:.0}%", scale * 100.0),
+            None => "Fit".to_owned(),
+        };
+        let badge = container(text(zoom).font(MONO).size(12))
+            .padding([2, 6])
+            .style(theme::badge);
+        container(badge)
+            .padding(8)
+            .align_left(Length::Fill)
+            .align_bottom(Length::Fill)
             .into()
     }
 
@@ -431,7 +719,7 @@ impl State {
         ]
         .spacing(4)
         .width(STAGE_WIDTH);
-        let menu = theme::menu_button(self.menu_open, Message::MenuToggled(!self.menu_open));
+        let menu = theme::menu_button(Message::MenuToggled(!self.menu_open));
         let bar = row![
             container(icon_button(
                 Icon::ArrowLeft,
@@ -472,26 +760,40 @@ impl State {
     /// The editing tools of the frame.
     fn panel(&self) -> Element<'_, Message> {
         let before = self.wanted.stage == Stage::Before;
-        let zoom = match self.viewport.chosen_scale() {
-            Some(scale) => format!("{:.0}%", scale * 100.0),
-            None => "Fit".to_owned(),
-        };
         let panel = column![
             section_label("View"),
             row![
-                icon_button(Icon::Scan, "Fit", Some(Message::Fit)),
-                icon_button(Icon::ZoomIn, "100%", Some(Message::ActualPixels)),
-                space().width(Length::Fill),
-                text(zoom).font(MONO).size(13),
+                wide_icon_button(Icon::Scan, "Fit", Some(Message::Fit)),
+                wide_icon_button(Icon::ZoomIn, "100%", Some(Message::ActualPixels)),
             ]
             .spacing(8)
             .align_y(iced::Center),
             toggler(self.grid)
                 .label("Grid")
                 .on_toggle_maybe(before.then_some(Message::GridToggled)),
+            theme::rule(),
             section_label("Crop"),
-            self.crop_controls(),
-            self.detection_check(),
+            negative_only(
+                before,
+                column![self.crop_controls(), self.detection_check()].spacing(14),
+                "The crop shows only on the negative.",
+            ),
+            theme::rule(),
+            section_label("Film base"),
+            negative_only(
+                before,
+                self.film_base_controls(),
+                "The film base is picked on the negative.",
+            ),
+            theme::rule(),
+            section_label("End points"),
+            self.end_point_controls(),
+            theme::rule(),
+            section_label("Corrections"),
+            self.correction_controls(),
+            theme::rule(),
+            section_label("Tone curve"),
+            self.curve_controls(),
         ]
         .spacing(14)
         .padding(16)
@@ -524,15 +826,399 @@ impl State {
                 Message::MarginStep(-MARGIN_STEP),
                 Message::MarginStep(MARGIN_STEP),
             ),
-            text(if editable {
-                "Drag the crop. Shift: change the aspect lock. Alt: from the center."
-            } else {
-                "Turn on \"Before\" to edit the crop."
-            })
-            .size(12),
+            text("Drag the crop. Shift: change the aspect lock. Alt: from the center.").size(12),
         ]
         .spacing(8)
         .into()
+    }
+
+    /// The film base swatch and values, the eyedropper, and the reset. The
+    /// eyedropper works on the negative of the frame on screen.
+    fn film_base_controls(&self) -> Element<'_, Message> {
+        let Some(automatic) = self.roll.c41.map(|params| params.film_base) else {
+            return text("The roll is not analyzed.").size(12).into();
+        };
+        let frame_base = self
+            .current_frame()
+            .and_then(|frame| frame.overrides.film_base);
+        let (base, source) = match frame_base {
+            Some(base) => (base, "Manual"),
+            None => (automatic, "Automatic"),
+        };
+        let [r, g, b] = base.rgb();
+        let [red, green, blue] = to_display_rgb(base.rgb());
+        let swatch = container(space())
+            .width(SWATCH.width)
+            .height(SWATCH.height)
+            .style(theme::swatch(Color::from_rgb8(red, green, blue)));
+        let values = column![
+            text(format!("R {r:.3}  G {g:.3}  B {b:.3}"))
+                .font(MONO)
+                .size(12),
+            text(source).size(12).color(MUTED),
+        ]
+        .spacing(4);
+        let roll_differs = self
+            .roll
+            .frames
+            .iter()
+            .any(|frame| frame.overrides.film_base != frame_base);
+        let hint = if self.sampling {
+            "Measuring the film base…"
+        } else if self.eyedropper {
+            "Drag a rectangle on clear film base, for example between the frames."
+        } else {
+            "Pick a new film base on the negative."
+        };
+        let buttons = row![
+            // While the eyedropper is on, the button stops it.
+            if self.eyedropper {
+                tool_button(
+                    Icon::X,
+                    "Stop picking",
+                    Some(Message::EyedropperToggled(false)),
+                )
+            } else {
+                tool_button(
+                    Icon::Pipette,
+                    "Pick the film base on the negative",
+                    self.can_sample()
+                        .then_some(Message::EyedropperToggled(true)),
+                )
+            },
+            tool_button(
+                Icon::Film,
+                "Apply to roll: all frames get this film base",
+                roll_differs.then_some(Message::ApplyFilmBaseToRoll),
+            ),
+            tool_button(
+                Icon::RotateCcw,
+                "Reset to automatic",
+                frame_base.is_some().then_some(Message::ResetFilmBase),
+            ),
+        ]
+        .spacing(8);
+        let mut controls = column![
+            row![swatch, values].spacing(12).align_y(iced::Center),
+            buttons,
+            text(hint).size(12),
+        ]
+        .spacing(8);
+        if frame_base.is_some() && base.is_far_from(&automatic) {
+            controls = controls.push(
+                container(
+                    text("Far from the automatic film base. Make sure that the area has only film base.")
+                        .size(12),
+                )
+                .padding([4, 6])
+                .style(container::warning),
+            );
+        }
+        controls.into()
+    }
+
+    /// The eyedropper needs the negative of the frame on screen and the
+    /// reference exposure of an analyzed roll.
+    fn can_sample(&self) -> bool {
+        !self.sampling && self.roll.c41.is_some() && self.scan_size().is_some()
+    }
+
+    /// The density histogram of the frame on screen with the end point
+    /// markers, the scale and scope switches, and the reset.
+    fn end_point_controls(&self) -> Element<'_, Message> {
+        let Some(points) = self.end_points() else {
+            return text("The roll is not analyzed.").size(12).into();
+        };
+        let overrides = self.current_frame().map(|frame| &frame.overrides);
+        let frame_points = overrides.and_then(|overrides| overrides.end_points);
+        let has_base = overrides.is_some_and(|overrides| overrides.film_base.is_some());
+        let measured = self
+            .current_frame()
+            .is_some_and(|frame| frame.auto_end_points.is_some());
+        let source = match (frame_points, self.roll.end_points) {
+            (Some(_), _) => "Manual, this frame",
+            (None, _) if has_base => "Automatic, from the film base",
+            (None, Some(_)) => "Manual, roll",
+            (None, None) if measured => "Automatic, this frame",
+            (None, None) => "Automatic, roll (analyze again for this frame)",
+        };
+        let reset = self.end_points_reset();
+        let histogram: Element<'_, Message> = if self.shows_histogram() {
+            self.histogram.view().map(Message::Histogram)
+        } else {
+            center(
+                text("Turn on \"Print\" to see the histogram.")
+                    .size(12)
+                    .color(MUTED),
+            )
+            .into()
+        };
+        let values = points
+            .iter()
+            .zip(["R", "G", "B"])
+            .map(|(range, name)| format!("{name} {:.2}–{:.2}", range.start, range.end))
+            .collect::<Vec<_>>()
+            .join("  ");
+        column![
+            container(histogram)
+                .width(Length::Fill)
+                .height(HISTOGRAM_HEIGHT),
+            column![
+                text(values).font(MONO).size(12),
+                text(source).size(12).color(MUTED),
+            ]
+            .spacing(4),
+            toggler(self.log_scale)
+                .label("Log scale")
+                .on_toggle(Message::LogScaleToggled),
+            tool_button(
+                Icon::RotateCcw,
+                reset.map_or("Reset end points", |(_, tip)| tip),
+                reset.map(|_| Message::ResetEndPoints),
+            ),
+            text("Drag a marker to move the start or the end of a channel of this frame.").size(12),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    /// The histogram shows only for the frame it was made from.
+    fn shows_histogram(&self) -> bool {
+        self.axis.is_some()
+            && self
+                .density
+                .as_ref()
+                .is_some_and(|(frame, _)| *frame == self.wanted.frame)
+    }
+
+    /// The end points that the frame on screen uses: its own, else the
+    /// roll ones, else the automatic ones.
+    fn end_points(&self) -> Option<[DensityRange; CHANNELS]> {
+        let params = self.roll.c41?;
+        Some(frame_end_points(&self.roll, self.current_frame()?, &params))
+    }
+
+    /// What "Reset end points" changes, with its tooltip: the end points of
+    /// the frame on screen if it has its own (back to the roll ones), else
+    /// the manual roll end points (`None`: back to the automatic ones).
+    /// `None` if nothing is manual.
+    fn end_points_reset(&self) -> Option<(Option<usize>, &'static str)> {
+        let frame = self.current_frame()?;
+        if frame.overrides.end_points.is_some() {
+            Some((
+                Some(self.wanted.frame),
+                "Reset to the end points of the roll",
+            ))
+        } else if self.roll.end_points.is_some() {
+            Some((None, "Reset the roll to the automatic end points"))
+        } else {
+            None
+        }
+    }
+
+    /// Shows the histogram of the frame on screen and its end points. The
+    /// axis and the bars stay as they are during a marker drag.
+    fn refresh_histogram(&mut self) {
+        let Some(points) = self.end_points() else {
+            return;
+        };
+        let density = self
+            .density
+            .as_ref()
+            .filter(|(frame, _)| *frame == self.wanted.frame);
+        if let Some((frame, histogram)) = density.filter(|_| !self.dragging_marker) {
+            let mut axis = density_axis(histogram, &points);
+            if let Some(old) = self.axis.filter(|_| self.axis_frame == Some(*frame)) {
+                axis = Axis {
+                    min: axis.min.min(old.min),
+                    max: axis.max.max(old.max),
+                };
+            }
+            self.histogram.set_bins(display_bins(histogram, axis));
+            self.axis = Some(axis);
+            self.axis_frame = Some(*frame);
+        }
+        if let Some(axis) = self.axis {
+            self.histogram.set_markers(points.map(|range| Markers {
+                start: axis.position(range.start),
+                end: axis.position(range.end),
+            }));
+        }
+    }
+
+    /// The exposure slider and the white balance pad of the frame on screen,
+    /// each with its "Apply to roll" and reset buttons, and "Apply to
+    /// selected" when more than one frame is selected in the roll grid.
+    fn correction_controls(&self) -> Element<'_, Message> {
+        let corrections = self.corrections();
+        let has_exposure = corrections.exposure != 0.0;
+        let has_white_balance = corrections.temperature != 0.0 || corrections.tint != 0.0;
+        let exposure = column![
+            value_row("Exposure (EV)", format!("{:+.2}", corrections.exposure)),
+            on_double_click(
+                slider(
+                    EXPOSURE_RANGE.0..=EXPOSURE_RANGE.1,
+                    corrections.exposure,
+                    Message::ExposureChanged
+                )
+                .step(EXPOSURE_STEP)
+                .on_release(Message::CorrectionReleased),
+                Message::ResetExposure,
+            ),
+            row![
+                tool_button(
+                    Icon::Film,
+                    "Apply to roll: all frames get this exposure",
+                    Some(Message::ApplyExposureToRoll),
+                ),
+                tool_button(
+                    Icon::RotateCcw,
+                    "Reset exposure to 0",
+                    has_exposure.then_some(Message::ResetExposure),
+                ),
+            ]
+            .spacing(8),
+        ]
+        .spacing(4);
+        let white_balance = column![
+            value_row(
+                "White balance",
+                format!(
+                    "T {:+.0}  M {:+.0}",
+                    corrections.temperature * WHITE_BALANCE_SCALE,
+                    corrections.tint * WHITE_BALANCE_SCALE
+                ),
+            ),
+            container(on_double_click(
+                XyPad::new(corrections.temperature, corrections.tint)
+                    .view()
+                    .map(Message::WhiteBalance),
+                Message::ResetWhiteBalance,
+            ))
+            .width(Length::Fill)
+            .height(WHITE_BALANCE_HEIGHT)
+            .style(theme::neutral_surround),
+            row![
+                tool_button(
+                    Icon::Film,
+                    "Apply to roll: all frames get this white balance",
+                    Some(Message::ApplyWhiteBalanceToRoll),
+                ),
+                tool_button(
+                    Icon::RotateCcw,
+                    "Reset white balance to 0",
+                    has_white_balance.then_some(Message::ResetWhiteBalance),
+                ),
+            ]
+            .spacing(8),
+        ]
+        .spacing(4);
+        let mut controls = column![
+            exposure,
+            white_balance,
+            text("Horizontal: blue to yellow. Vertical: green to magenta. Double click: reset.")
+                .size(12),
+        ]
+        .spacing(12);
+        if self.selection.len() > 1 {
+            controls = controls.push(wide_icon_button(
+                Icon::Copy,
+                "Apply to selected frames",
+                Some(Message::ApplyCorrectionsToSelected),
+            ));
+        }
+        controls.into()
+    }
+
+    /// The corrections of the frame on screen; zero without a frame.
+    fn corrections(&self) -> Corrections {
+        self.current_frame()
+            .map(|frame| effective_params(&self.roll, frame).corrections)
+            .unwrap_or_default()
+    }
+
+    /// The tone curve graph of the frame on screen, the filmic sliders, and
+    /// the "Apply to roll" and reset buttons.
+    fn curve_controls(&self) -> Element<'_, Message> {
+        let filmic = self.curve_editor.curve().filmic;
+        let has_own = self
+            .current_frame()
+            .is_some_and(|frame| frame.overrides.curve.is_some());
+        let any_own = self
+            .roll
+            .frames
+            .iter()
+            .any(|frame| frame.overrides.curve.is_some());
+        let reset = self.curve_reset();
+        column![
+            container(self.curve_editor.view().map(Message::Curve))
+                .width(Length::Fill)
+                .height(CURVE_HEIGHT),
+            filmic_slider("Contrast", 1.0..=8.0, filmic.contrast, move |contrast| {
+                FilmicCurve { contrast, ..filmic }
+            }),
+            filmic_slider("Toe", 0.0..=1.0, filmic.toe, move |toe| FilmicCurve {
+                toe,
+                ..filmic
+            }),
+            filmic_slider("Shoulder", 0.0..=1.0, filmic.shoulder, move |shoulder| {
+                FilmicCurve { shoulder, ..filmic }
+            }),
+            filmic_slider("Pivot", 0.01..=0.99, filmic.pivot, move |pivot| {
+                FilmicCurve { pivot, ..filmic }
+            }),
+            text(if has_own { "This frame" } else { "Roll" })
+                .size(12)
+                .color(MUTED),
+            row![
+                tool_button(
+                    Icon::Film,
+                    "Apply to roll: all frames get this curve",
+                    any_own.then_some(Message::ApplyCurveToRoll),
+                ),
+                tool_button(
+                    Icon::RotateCcw,
+                    reset.map_or("Reset curve", |(_, tip)| tip),
+                    reset.map(|_| Message::ResetCurve),
+                ),
+            ]
+            .spacing(8),
+            text("Click to add a point, drag to move it, right click to remove it.").size(12),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    /// What "Reset curve" changes, with its tooltip: the curve of the frame
+    /// on screen if it has its own (back to the roll curve), else the roll
+    /// curve (`None`: back to the default curve). `None` if both are the
+    /// default.
+    fn curve_reset(&self) -> Option<(Option<usize>, &'static str)> {
+        let frame = self.current_frame()?;
+        if frame.overrides.curve.is_some() {
+            Some((Some(self.wanted.frame), "Reset to the curve of the roll"))
+        } else if self.roll.curve != ToneCurve::default() {
+            Some((None, "Reset the roll to the default curve"))
+        } else {
+            None
+        }
+    }
+
+    /// Shows the curve of the frame on screen and the luminance histogram
+    /// of its positive, if it is on screen.
+    fn refresh_curve(&mut self) {
+        if let Some(frame) = self.current_frame() {
+            let curve = frame_curve(&self.roll, frame).clone();
+            if *self.curve_editor.curve() != curve {
+                self.curve_editor.set_curve(curve);
+            }
+        }
+        let luminance = self
+            .shown
+            .as_ref()
+            .filter(|shown| shown.request.frame == self.wanted.frame)
+            .and_then(|shown| shown.luminance.clone());
+        self.curve_editor.set_luminance(luminance);
     }
 
     /// The reason of the "Check" badge and the "Accept" button; empty if
@@ -546,7 +1232,9 @@ impl State {
                 .padding([2, 6])
                 .style(container::warning),
             text(reason).size(12),
-            button("Accept").on_press(Message::AcceptDetection),
+            button(text("Accept").center().width(Length::Fill))
+                .width(Length::Fill)
+                .on_press(Message::AcceptDetection),
         ]
         .spacing(8)
         .into()
@@ -692,6 +1380,7 @@ impl State {
         self.viewport = viewport;
         if let Some(shown) = &self.shown {
             self.overlay.set_viewport(viewport, shown.size);
+            self.eyedropper_overlay.set_viewport(viewport, shown.size);
         }
         // shortcut: renders the full frame, not only the visible part; render tiles if the full render is too slow.
         let actual_size = viewport.chosen_scale().is_some_and(|scale| scale >= 1.0);
@@ -708,6 +1397,7 @@ impl State {
     /// running render; an older waiting request is dropped.
     fn ask(&mut self, request: Request) -> Task<Message> {
         self.wanted = request;
+        self.refresh_curve();
         self.queued = (self.running != Some(request)).then_some(request);
         self.start_queued()
     }
@@ -751,11 +1441,18 @@ impl State {
             self.viewport = Viewport::fit();
         }
         self.overlay.set_viewport(self.viewport, shown.size);
+        self.eyedropper_overlay
+            .set_viewport(self.viewport, shown.size);
+        if let Some(histogram) = shown.histogram.clone() {
+            self.density = Some((shown.request.frame, histogram));
+        }
         self.shown = Some(shown);
         if let Some(crop) = self.current_crop() {
             self.overlay.set_crop(crop);
         }
         self.sync_fields();
+        self.refresh_histogram();
+        self.refresh_curve();
     }
 
     fn key(&mut self, event: keyboard::Event) -> Action<Message> {
@@ -768,6 +1465,7 @@ impl State {
         };
         match named {
             Named::Escape if self.menu_open => self.update(Message::MenuToggled(false)),
+            Named::Escape if self.eyedropper => self.update(Message::EyedropperToggled(false)),
             Named::ArrowLeft => self.update(Message::Previous),
             Named::ArrowRight => self.update(Message::Next),
             Named::Escape => self.update(Message::BackToGrid),
@@ -776,19 +1474,43 @@ impl State {
     }
 }
 
-/// Renders the image of `request` on its own thread, because the CPU work
-/// must not block the async executor of the window.
+/// Renders the image of `request` in the background.
 fn render(engine: Engine, roll: Roll, request: Request) -> Task<Message> {
     Task::perform(
-        async move {
-            let (sender, receiver) = oneshot::channel();
-            thread::spawn(move || _ = sender.send(render_image(&engine, &roll, request)));
-            receiver
-                .await
-                .unwrap_or_else(|_| Err("the render stopped unexpectedly".to_owned()))
-        },
+        on_thread(move || render_image(&engine, &roll, request)),
         move |result| Message::Rendered(request, result),
     )
+}
+
+/// Runs `work` on its own thread, because the CPU work must not block the
+/// async executor of the window.
+async fn on_thread<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (sender, receiver) = oneshot::channel();
+    thread::spawn(move || _ = sender.send(work()));
+    receiver
+        .await
+        .unwrap_or_else(|_| Err("the background work stopped unexpectedly".to_owned()))
+}
+
+/// A panel section that works only on the negative: on the print it is
+/// locked, with `reason` and a button that switches to the negative.
+fn negative_only<'a>(
+    before: bool,
+    section: impl Into<Element<'a, Message>>,
+    reason: &'a str,
+) -> Element<'a, Message> {
+    if before {
+        section.into()
+    } else {
+        theme::locked(
+            section,
+            reason,
+            "Switch to Negative",
+            Message::BeforeToggled(true),
+        )
+    }
 }
 
 fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown, String> {
@@ -798,27 +1520,61 @@ fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown,
         RenderSize::LongSide(PREVIEW_LONG_SIDE)
     };
     tracing::info!(?request, "rendering frame");
-    let (rendered, rgba) = match request.stage {
+    let (rendered, rgba, histogram, luminance) = match request.stage {
         Stage::Before => {
             let rendered = engine
                 .render_negative(roll, request.frame, size)
                 .map_err(error_text)?;
             let rgba = to_rgba_preview(&rendered.image);
-            (rendered, rgba)
+            (rendered, rgba, None, None)
         }
         Stage::After => {
-            let rendered = engine
-                .render(roll, request.frame, size)
+            let (rendered, histogram) = engine
+                .render_with_histogram(roll, request.frame, size)
                 .map_err(error_text)?;
             let rgba = encoded_to_rgba(&rendered.image);
-            (rendered, rgba)
+            let luminance = luminance_bins(&rendered.image);
+            (rendered, rgba, Some(Box::new(histogram)), Some(luminance))
         }
     };
     Ok(Shown {
         request,
         handle: image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels),
         size: Size::new(rendered.full_width as f32, rendered.full_height as f32),
+        histogram,
+        luminance,
     })
+}
+
+/// The density axis of the histogram: the densities of all channels
+/// without the extreme tails, and all `points`, with some free space.
+fn density_axis(histogram: &DensityHistogram, points: &[DensityRange; CHANNELS]) -> Axis {
+    let (mut min, mut max) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (channel, range) in points.iter().enumerate() {
+        let low = histogram.percentile(channel, HISTOGRAM_TAIL);
+        let high = histogram.percentile(channel, 1.0 - HISTOGRAM_TAIL);
+        for density in [low, high].into_iter().flatten() {
+            (min, max) = (min.min(density), max.max(density));
+        }
+        (min, max) = (min.min(range.start), max.max(range.end));
+    }
+    let padding = (max - min).max(MIN_HISTOGRAM_SPAN) * HISTOGRAM_PADDING;
+    Axis {
+        min: min - padding,
+        max: (max + padding).max(min + MIN_HISTOGRAM_SPAN),
+    }
+}
+
+/// The bars of the histogram along `axis`.
+fn display_bins(histogram: &DensityHistogram, axis: Axis) -> [[u32; HISTOGRAM_BINS]; CHANNELS] {
+    let mut bins = [[0; HISTOGRAM_BINS]; CHANNELS];
+    let resampled = histogram.resample(axis.min, axis.max, HISTOGRAM_BINS);
+    for (index, counts) in resampled.iter().enumerate() {
+        for (channel, &count) in counts.iter().enumerate() {
+            bins[channel][index] = u32::try_from(count).unwrap_or(u32::MAX);
+        }
+    }
+    bins
 }
 
 /// A number field with a "−" and a "+" button. Without `on_input`, all its
@@ -846,6 +1602,36 @@ fn number_field<'a>(
         .spacing(4),
     ]
     .spacing(4)
+    .into()
+}
+
+/// A labeled slider of one filmic parameter with its value. Each move
+/// sends the curve that `with` makes from the new value.
+/// A label with its value at the right.
+fn value_row<'a>(label: &'a str, value: String) -> Element<'a, Message> {
+    row![
+        text(label).size(12),
+        space::horizontal(),
+        text(value).font(MONO).size(12),
+    ]
+    .into()
+}
+
+fn filmic_slider<'a>(
+    label: &'a str,
+    range: std::ops::RangeInclusive<f32>,
+    value: f32,
+    with: impl Fn(f32) -> FilmicCurve + 'a,
+) -> Element<'a, Message> {
+    column![
+        value_row(label, format!("{value:.2}")),
+        slider(range, value, move |value| Message::FilmicChanged(with(
+            value
+        )))
+        .step(FILMIC_STEP)
+        .on_release(Message::FilmicReleased),
+    ]
+    .spacing(2)
     .into()
 }
 
@@ -890,8 +1676,10 @@ fn loading_badge<'a>(label: String) -> Element<'a, Message> {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::NormRect;
+    use inverso_core::{C41Params, FilmBase, LinearImage, NormRect};
     use inverso_project::{FilmFormat, FilmType, Frame};
+
+    use crate::widgets::histogram::MarkerMoved;
 
     use super::*;
 
@@ -922,8 +1710,20 @@ mod tests {
             request,
             handle: image::Handle::from_rgba(1, 1, vec![0; 4]),
             size: Size::new(3000.0, 2000.0),
+            histogram: (request.stage == Stage::After).then(Box::default),
+            luminance: None,
         };
         Message::Rendered(request, Ok(shown))
+    }
+
+    fn analyzed_roll(frames: u32) -> Roll {
+        let mut roll = roll(frames);
+        roll.c41 = Some(C41Params {
+            film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
+            end_points: [DensityRange::new(0.2, 2.0); CHANNELS],
+            reference_exposure: None,
+        });
+        roll
     }
 
     #[test]
@@ -1043,5 +1843,245 @@ mod tests {
             Action::CopySettings(0)
         ));
         assert!(!state.menu_open);
+    }
+
+    #[test]
+    fn a_sampled_film_base_goes_to_the_frame_it_was_picked_on() {
+        let (mut state, _) = State::open(roll(2), 1, HashMap::new());
+        let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
+
+        let Action::Edit(mut command) = state.update(Message::BaseSampled(1, Ok(base))) else {
+            panic!("a measured film base is an edit");
+        };
+        command.apply(&mut state.roll);
+
+        assert_eq!(state.roll.frames[1].overrides.film_base, Some(base));
+        assert_eq!(state.roll.frames[0].overrides.film_base, None);
+        assert!(!state.sampling);
+    }
+
+    #[test]
+    fn apply_film_base_to_roll_asks_first_and_builds_from_the_roll() {
+        let (mut state, _) = State::open(roll(3), 1, HashMap::new());
+        let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
+        state.roll.frames[1].overrides.film_base = Some(base);
+
+        let Action::ApplyToRoll { frame, build, .. } = state.update(Message::ApplyFilmBaseToRoll)
+        else {
+            panic!("apply to roll asks the user first");
+        };
+        assert_eq!(state.roll.frames[0].overrides.film_base, None);
+        build(&state.roll, frame).unwrap().apply(&mut state.roll);
+
+        assert!(
+            state
+                .roll
+                .frames
+                .iter()
+                .all(|frame| frame.overrides.film_base == Some(base))
+        );
+    }
+
+    #[test]
+    fn the_white_balance_pad_drags_and_a_double_click_resets() {
+        let (mut state, _) = State::open(roll(2), 1, HashMap::new());
+
+        let moved = Message::WhiteBalance(XyPadEvent::Moved(Point::new(0.5, -0.25)));
+        let Action::Drag(mut command) = state.update(moved) else {
+            panic!("the pad moves as a drag");
+        };
+        command.apply(&mut state.roll);
+        assert_eq!(state.corrections().temperature, 0.5);
+        assert_eq!(state.corrections().tint, -0.25);
+        let Action::Edit(mut reset) = state.update(Message::ResetWhiteBalance) else {
+            panic!("the reset is one undo step");
+        };
+        reset.apply(&mut state.roll);
+
+        assert!(state.roll.frames[1].overrides.is_empty());
+    }
+
+    #[test]
+    fn apply_to_selected_gives_the_selection_the_corrections_of_the_frame() {
+        let (mut state, _) = State::open(roll(4), 0, HashMap::new());
+        state.roll.frames[0].overrides.exposure = Some(0.75);
+        state.set_selection(vec![0, 2, 3]);
+
+        let Action::Edit(mut command) = state.update(Message::ApplyCorrectionsToSelected) else {
+            panic!("apply to selected is one undo step");
+        };
+        command.apply(&mut state.roll);
+
+        let exposures: Vec<_> = state
+            .roll
+            .frames
+            .iter()
+            .map(|f| f.overrides.exposure)
+            .collect();
+        assert_eq!(exposures, [Some(0.75), None, Some(0.75), Some(0.75)]);
+    }
+
+    #[test]
+    fn a_shifted_histogram_keeps_the_axis_of_the_same_frame() {
+        let histogram = |shift: f32| {
+            let data = [0.5, 1.0, 1.5]
+                .into_iter()
+                .flat_map(|density| [density + shift; CHANNELS])
+                .collect();
+            let mut histogram = DensityHistogram::default();
+            histogram.add(&LinearImage::try_new(3, 1, data).unwrap());
+            Box::new(histogram)
+        };
+        let (mut state, _) = State::open(analyzed_roll(2), 0, HashMap::new());
+        state.density = Some((0, histogram(0.0)));
+        state.refresh_histogram();
+        let first = state.axis.unwrap();
+
+        // A new film base shifts all densities: the axis must not follow.
+        state.density = Some((0, histogram(0.1)));
+        state.refresh_histogram();
+        let shifted = state.axis.unwrap();
+        assert!(
+            shifted.min <= first.min && shifted.max >= first.max,
+            "{first:?} {shifted:?}"
+        );
+
+        // Another frame starts with its own axis, fitted to its data.
+        state.density = Some((1, histogram(2.0)));
+        state.wanted.frame = 1;
+        state.refresh_histogram();
+        let fresh = density_axis(&histogram(2.0), &state.end_points().unwrap());
+        let axis = state.axis.unwrap();
+        assert_eq!((axis.min, axis.max), (fresh.min, fresh.max));
+    }
+
+    #[test]
+    fn density_axis_holds_the_data_and_the_end_points() {
+        let data = [0.5, 1.0, 1.5]
+            .into_iter()
+            .flat_map(|density| [density; CHANNELS])
+            .collect();
+        let mut histogram = DensityHistogram::default();
+        histogram.add(&LinearImage::try_new(3, 1, data).unwrap());
+        let mut points = [DensityRange::new(0.8, 1.2); CHANNELS];
+        points[2].end = 2.0;
+
+        let axis = density_axis(&histogram, &points);
+
+        assert!(axis.min < 0.5 && axis.position(0.5) > 0.0, "{axis:?}");
+        assert!(axis.max > 2.0 && axis.position(2.0) < 1.0, "{axis:?}");
+        let bins = display_bins(&histogram, axis);
+        assert_eq!(bins[0].iter().sum::<u32>(), 3);
+    }
+
+    #[test]
+    fn a_marker_drag_edits_the_frame_and_keeps_the_axis() {
+        let (mut state, _) = State::open(analyzed_roll(2), 1, HashMap::new());
+        let _ = state.update(rendered(request(1, Stage::After, false)));
+        let axis = state.axis.expect("the histogram shows after a render");
+
+        let moved = MarkerMoved {
+            channel: 0,
+            marker: Marker::End,
+            position: 0.9,
+        };
+        let Action::Drag(mut command) =
+            state.update(Message::Histogram(HistogramEvent::Moved(moved)))
+        else {
+            panic!("a marker drag is a drag edit");
+        };
+        let mut roll = state.roll.clone();
+        command.apply(&mut roll);
+        let _ = state.set_roll(roll, &[1]);
+        // A new render during the drag does not move the axis.
+        let _ = state.update(rendered(request(1, Stage::After, false)));
+
+        let points = state.roll.frames[1].overrides.end_points.unwrap();
+        assert!((points[0].end - axis.value(0.9)).abs() < 1e-5);
+        assert_eq!(points[1], DensityRange::new(0.2, 2.0));
+        assert_eq!(state.roll.end_points, None);
+        assert_eq!(state.axis, Some(axis));
+        assert!(matches!(
+            state.update(Message::Histogram(HistogramEvent::Released)),
+            Action::DragEnd
+        ));
+    }
+
+    #[test]
+    fn reset_end_points_clears_the_frame_first_then_the_roll() {
+        let mut roll = analyzed_roll(2);
+        let points = Some([DensityRange::new(0.3, 1.5); CHANNELS]);
+        roll.end_points = points;
+        roll.frames[0].overrides.end_points = points;
+        let (mut state, _) = State::open(roll, 0, HashMap::new());
+
+        // First back to the roll end points, then the roll back to automatic.
+        for (roll_points, frame_points) in [(points, None), (None, None)] {
+            let Action::Edit(mut command) = state.update(Message::ResetEndPoints) else {
+                panic!("the reset is an edit");
+            };
+            command.apply(&mut state.roll);
+            assert_eq!(state.roll.end_points, roll_points);
+            assert_eq!(state.roll.frames[0].overrides.end_points, frame_points);
+        }
+        assert!(matches!(
+            state.update(Message::ResetEndPoints),
+            Action::None
+        ));
+    }
+
+    #[test]
+    fn a_curve_point_drag_edits_the_frame_curve_and_shows_it() {
+        let (mut state, _) = State::open(analyzed_roll(2), 1, HashMap::new());
+        let _ = state.update(rendered(request(1, Stage::After, false)));
+        assert!(state.curve_editor.curve().points.is_empty());
+
+        let added = Message::Curve(CurveEvent::PointAdded(Point::new(0.4, 0.3)));
+        let Action::Drag(mut command) = state.update(added) else {
+            panic!("a new point starts a drag edit");
+        };
+        let mut roll = state.roll.clone();
+        command.apply(&mut roll);
+        let _ = state.set_roll(roll, &[1]);
+
+        let frame_curve = state.roll.frames[1].overrides.curve.clone().unwrap();
+        assert_eq!(frame_curve.points.len(), 1);
+        assert_eq!(state.curve_editor.curve(), &frame_curve);
+        assert_eq!(state.roll.frames[0].overrides.curve, None);
+        assert!(matches!(
+            state.update(Message::Curve(CurveEvent::Released)),
+            Action::DragEnd
+        ));
+        assert!(matches!(
+            state.update(Message::Curve(CurveEvent::PointRemoved(1))),
+            Action::Edit(_)
+        ));
+    }
+
+    #[test]
+    fn reset_curve_clears_the_frame_first_then_the_roll() {
+        let mut roll = analyzed_roll(2);
+        let mut curve = ToneCurve::default();
+        curve.filmic.contrast = 3.0;
+        roll.curve = curve.clone();
+        roll.frames[0].overrides.curve = Some(curve.clone());
+        let (mut state, _) = State::open(roll, 0, HashMap::new());
+
+        for (roll_curve, frame_curve) in [(curve, None), (ToneCurve::default(), None)] {
+            let Action::Edit(mut command) = state.update(Message::ResetCurve) else {
+                panic!("the reset is an edit");
+            };
+            command.apply(&mut state.roll);
+            assert_eq!(state.roll.curve, roll_curve);
+            assert_eq!(state.roll.frames[0].overrides.curve, frame_curve);
+        }
+        assert!(matches!(state.update(Message::ResetCurve), Action::None));
+    }
+
+    #[test]
+    fn the_eyedropper_needs_the_negative_on_screen() {
+        let (mut state, _) = State::open(roll(1), 0, HashMap::new());
+        let _ = state.update(Message::EyedropperToggled(true));
+        assert!(!state.eyedropper);
     }
 }

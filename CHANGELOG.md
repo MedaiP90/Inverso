@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0-alpha.1] - 2026-12-16
+
+Color and tone corrections per frame: film base, density end points, tone
+curve, exposure, and white balance, each with "Apply to roll" and "Reset to
+automatic".
+
+### Added
+
+- Film base swatch in the frame view, with an eyedropper: drag a rectangle
+  on clear film base to set the film base of the frame. A warning shows
+  when the film base is far from the automatic one.
+- Density histograms (R, G, B) of the frame, with draggable markers for the
+  start and the end point of each channel, and a log scale.
+- Automatic end points for each frame, so a few dense frames no longer set
+  the end points of the whole roll.
+- Tone curve editor for each frame: contrast, toe, shoulder, and pivot
+  sliders, and points to add, move, and remove on the curve.
+- Exposure (±2 EV) and white balance corrections for each frame. The white
+  balance uses an XY pad: blue to yellow, green to magenta. A double click
+  resets a slider or the pad.
+- "Apply to selected frames" in the frame view gives the corrections of the
+  frame to the frames selected in the roll grid.
+- The analysis progress shows as film that unrolls from a canister.
+- The app keeps the size of its window: the next start opens it with the
+  same size.
+
+### Changed
+
+- All corrections are per frame. "Apply to roll" gives all frames the value
+  of the frame on screen, after a confirmation, as one undo step.
+- A new roll has no S-curve: the default tone curve is the identity. Rolls
+  saved before keep their curve until "Reset curve".
+- The new roll form opens as a dialog over the welcome screen. "Open
+  project" has its own panel, and a recent roll that does not load can be
+  removed from the list.
+- The crop and film base controls are locked on the print view.
+- The new roll and settings dialogs have no close button in the title: the
+  buttons at the bottom close them.
+- The project file no longer has roll values for exposure, temperature, and
+  tint. Older files open; these roll values are dropped (they had no effect).
+
+### Known limitations
+
+- File drag and drop does not work on native Wayland.
+- Only C-41 color negatives in 35 mm format.
+- Export from the app, dust removal, and orientation edits come in later
+  versions.
+
 ## [0.1.0-alpha.2] - 2026-12-11
 
 Frame editing starts: per-frame settings with undo and redo, and crop and
@@ -125,6 +173,7 @@ Packages are not signed. On macOS they are ad-hoc signed only.
 - File drag and drop does not work on native Wayland.
 - Only C-41 color negatives in 35 mm format.
 
-[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v0.1.0-alpha.2...HEAD
+[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v0.2.0-alpha.1...HEAD
+[0.2.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.1.0-alpha.2...v0.2.0-alpha.1
 [0.1.0-alpha.2]: https://github.com/MedaiP90/Inverso/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/MedaiP90/Inverso/releases/tag/v0.1.0-alpha.1

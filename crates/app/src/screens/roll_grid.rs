@@ -278,7 +278,7 @@ impl State {
             icon_button(Icon::ArrowLeft, "Close roll", Some(Message::CloseRoll)),
             space().width(Fill),
             icon_button(Icon::Save, "Save", Some(Message::Save)),
-            theme::menu_button(self.menu_open, Message::MenuToggled(!self.menu_open)),
+            theme::menu_button(Message::MenuToggled(!self.menu_open)),
         ]
         .spacing(10)
         .align_y(iced::Center);

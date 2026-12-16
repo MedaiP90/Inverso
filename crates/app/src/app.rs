@@ -11,22 +11,23 @@ use std::time::Duration;
 use iced::futures::channel::oneshot;
 use iced::keyboard::Key;
 use iced::widget::{button, column, container, image, row, text};
-use iced::{Element, Event, Length, Subscription, Task, Theme, event, keyboard, window};
+use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
 use inverso_project::{FrameOverrides, Roll};
 
 use crate::edit::{Command, History};
 use crate::screens::{
-    Action, Destination, Project, analysis, error_text, frame_view, roll_grid, roll_settings,
-    settings, welcome,
+    Action, BuildCommand, Destination, Project, analysis, error_text, frame_view, roll_grid,
+    roll_settings, settings, welcome,
 };
-use crate::settings::Settings;
+use crate::settings::{Settings, WindowSize};
 use crate::theme::{self, amber};
 
 /// The screen that the window shows, with its state.
 #[derive(Debug)]
 enum Screen {
     Welcome(welcome::State),
-    RollSettings(roll_settings::State),
+    /// The new roll dialog over the welcome screen.
+    RollSettings(roll_settings::State, welcome::State),
     Analysis(analysis::State),
     RollGrid(roll_grid::State),
     FrameView(Box<frame_view::State>),
@@ -66,8 +67,9 @@ pub struct State {
     clipboard: Option<FrameOverrides>,
     /// Frames that failed in the last analysis: index and error text.
     frame_errors: Vec<(usize, String)>,
-    /// Width of the window in logical pixels; the roll grid fits its columns to it.
-    window_width: f32,
+    /// Size of the window in logical pixels. The roll grid fits its columns
+    /// to the width, and the settings keep the size for the next start.
+    window_size: Size,
     /// The open roll has changes that are not in its project file.
     unsaved: bool,
     /// Increases with each change of the roll. Only the auto-save of the
@@ -85,7 +87,7 @@ pub enum Message {
     FrameView(frame_view::Message),
     Settings(settings::Message),
     FileDropped(PathBuf),
-    WindowResized(f32),
+    WindowResized(Size),
     ErrorDismissed,
     /// Save the open project now (Ctrl/Cmd+S).
     Save,
@@ -104,8 +106,9 @@ pub enum Message {
     Undo,
     /// Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y.
     Redo,
-    /// The answer to the "Apply to roll" question for the frame at this index.
-    ApplyToRollAnswered(usize, bool),
+    /// The answer to an "Apply to roll" question: the frame, the command
+    /// to make, and `true` for yes.
+    ApplyToRollAnswered(usize, BuildCommand, bool),
     /// The render delay after the edit with this generation ended.
     RenderStale(u64),
     ThumbnailRendered(analysis::Rerendered),
@@ -129,9 +132,9 @@ pub enum SaveChoice {
 }
 
 impl State {
-    /// Loads the app settings, makes the start state, and starts a roll
-    /// import with `file` if there is one.
-    pub fn boot(file: Option<PathBuf>) -> (Self, Task<Message>) {
+    /// Loads the app settings and gives the path of their file. The window
+    /// needs them before the app starts, for its size.
+    pub fn load_settings() -> (Settings, Option<PathBuf>) {
         let settings_path = Settings::default_path();
         if settings_path.is_none() {
             tracing::warn!("no config folder: settings are not loaded or saved");
@@ -140,6 +143,16 @@ impl State {
             .as_deref()
             .map(Settings::load)
             .unwrap_or_default();
+        (settings, settings_path)
+    }
+
+    /// Makes the start state and starts a roll import with `file` if there
+    /// is one.
+    pub fn boot(
+        settings: Settings,
+        settings_path: Option<PathBuf>,
+        file: Option<PathBuf>,
+    ) -> (Self, Task<Message>) {
         let mut state = Self::new(settings, settings_path);
         let task = file.map_or_else(Task::none, |file| state.import_dropped(file));
         (state, task)
@@ -147,6 +160,7 @@ impl State {
 
     /// Makes the state on the welcome screen.
     pub fn new(settings: Settings, settings_path: Option<PathBuf>) -> Self {
+        let window_size = settings.window_size.map_or(DEFAULT_WINDOW_SIZE, Size::from);
         Self {
             screen: Screen::Welcome(welcome::State::new(settings.recent_projects.clone())),
             settings_open: false,
@@ -163,7 +177,7 @@ impl State {
             history: History::default(),
             clipboard: None,
             frame_errors: Vec::new(),
-            window_width: DEFAULT_WINDOW_WIDTH,
+            window_size,
             unsaved: false,
             save_generation: 0,
         }
@@ -173,7 +187,7 @@ impl State {
     pub fn destination(&self) -> Destination {
         match self.screen {
             Screen::Welcome(_) => Destination::Welcome,
-            Screen::RollSettings(_) => Destination::RollSettings,
+            Screen::RollSettings(..) => Destination::RollSettings,
             Screen::Analysis(_) => Destination::Analysis,
             Screen::RollGrid(_) => Destination::RollGrid,
             Screen::FrameView(_) => Destination::FrameView,
@@ -212,7 +226,7 @@ impl State {
             (Screen::Welcome(screen), Message::Welcome(message)) => {
                 screen.update(message).map(Message::Welcome)
             }
-            (Screen::RollSettings(screen), Message::RollSettings(message)) => {
+            (Screen::RollSettings(screen, _), Message::RollSettings(message)) => {
                 screen.update(message).map(Message::RollSettings)
             }
             (Screen::Analysis(screen), Message::Analysis(message)) => {
@@ -228,10 +242,10 @@ impl State {
                 settings::update(message, &self.settings).map(Message::Settings)
             }
             (_, Message::FileDropped(path)) => return self.import_dropped(path),
-            (screen, Message::WindowResized(width)) => {
-                self.window_width = width;
+            (screen, Message::WindowResized(size)) => {
+                self.window_size = size;
                 if let Screen::RollGrid(grid) = screen {
-                    let _ = grid.update(roll_grid::Message::Resized(width));
+                    let _ = grid.update(roll_grid::Message::Resized(size.width));
                 }
                 Action::None
             }
@@ -258,12 +272,12 @@ impl State {
             }
             (_, Message::Undo) => return self.edit(History::undo),
             (_, Message::Redo) => return self.edit(History::redo),
-            (_, Message::ApplyToRollAnswered(frame, yes)) => {
+            (_, Message::ApplyToRollAnswered(frame, build, yes)) => {
                 if !yes {
                     return Task::none();
                 }
                 return self.edit(|history, roll| {
-                    let command = Command::apply_to_roll(roll, frame)?;
+                    let command = build(roll, frame)?;
                     Some(history.apply(roll, command))
                 });
             }
@@ -297,7 +311,12 @@ impl State {
     pub fn view(&self) -> Element<'_, Message> {
         let screen = match &self.screen {
             Screen::Welcome(screen) => screen.view().map(Message::Welcome),
-            Screen::RollSettings(screen) => screen.view().map(Message::RollSettings),
+            // A click outside does not close the dialog, so the imported scans stay.
+            Screen::RollSettings(screen, welcome) => theme::modal(
+                welcome.view().map(Message::Welcome),
+                screen.view().map(Message::RollSettings),
+                None,
+            ),
             Screen::Analysis(screen) => screen.view().map(Message::Analysis),
             Screen::RollGrid(screen) => screen.view().map(Message::RollGrid),
             Screen::FrameView(screen) => screen.view().map(Message::FrameView),
@@ -313,7 +332,7 @@ impl State {
         theme::modal(
             screen,
             dialog.map(Message::Settings),
-            Message::Settings(settings::Message::Close),
+            Some(Message::Settings(settings::Message::Close)),
         )
     }
 
@@ -335,7 +354,7 @@ impl State {
                 Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
                 Event::Window(
                     window::Event::Opened { size, .. } | window::Event::Resized(size),
-                ) => Some(Message::WindowResized(size.width)),
+                ) => Some(Message::WindowResized(size)),
                 Event::Keyboard(keyboard::Event::KeyPressed {
                     key: Key::Character(key),
                     modifiers,
@@ -355,6 +374,9 @@ impl State {
                 .map(|event| Message::RollGrid(roll_grid::Message::Keyboard(event))),
             Screen::FrameView(_) => keyboard::listen()
                 .map(|event| Message::FrameView(frame_view::Message::Keyboard(event))),
+            Screen::RollSettings(..) => event::listen_with(|event, _status, _window| {
+                is_escape(&event).then_some(Message::RollSettings(roll_settings::Message::Back))
+            }),
             _ => Subscription::none(),
         }
     }
@@ -375,6 +397,11 @@ impl State {
             Action::Run(task) => return task,
             Action::Error(error) => self.error = Some(error),
             Action::SaveSettings(settings) => self.save_settings(settings),
+            Action::ForgetRecentProject(file) => {
+                let mut settings = self.settings.clone();
+                settings.recent_projects.retain(|recent| *recent != file);
+                self.save_settings(settings);
+            }
             Action::Analyze(project) => return self.leave(Leave::Analyze(project)),
             Action::CloseRoll => return self.leave(Leave::CloseRoll),
             Action::Analyzed(analyzed) => {
@@ -406,9 +433,13 @@ impl State {
                 let command = Command::set_overrides(frames, &copied);
                 return self.edit(|history, roll| Some(history.apply(roll, command)));
             }
-            Action::ApplyToRoll(frame) => {
-                return Task::perform(ask_apply_to_roll(), move |yes| {
-                    Message::ApplyToRollAnswered(frame, yes)
+            Action::ApplyToRoll {
+                frame,
+                build,
+                question,
+            } => {
+                return Task::perform(ask_apply_to_roll(question), move |yes| {
+                    Message::ApplyToRollAnswered(frame, build, yes)
                 });
             }
         }
@@ -424,7 +455,7 @@ impl State {
         self.unsaved = false;
         let previous = std::mem::replace(&mut self.screen, Screen::Analysis(screen));
         self.before_analysis = match previous {
-            Screen::RollSettings(form) => Some(form),
+            Screen::RollSettings(form, _) => Some(form),
             _ => None,
         };
         task.map(Message::Analysis)
@@ -618,7 +649,10 @@ impl State {
             }
             Leave::OpenProject(file) => self.open_project(file),
             Leave::Analyze(project) => self.start_analysis(*project),
-            Leave::Exit => iced::exit(),
+            Leave::Exit => {
+                self.save_window_size();
+                iced::exit()
+            }
         }
     }
 
@@ -658,13 +692,14 @@ impl State {
             Destination::Welcome => {
                 Screen::Welcome(welcome::State::new(self.settings.recent_projects.clone()))
             }
-            Destination::RollSettings => {
-                Screen::RollSettings(self.before_analysis.take().unwrap_or_default())
-            }
+            Destination::RollSettings => Screen::RollSettings(
+                self.before_analysis.take().unwrap_or_default(),
+                welcome::State::new(self.settings.recent_projects.clone()),
+            ),
             Destination::Analysis => Screen::Analysis(analysis::State::default()),
             Destination::RollGrid => Screen::RollGrid(match self.before_frame_view.take() {
                 Some(mut grid) => {
-                    let _ = grid.update(roll_grid::Message::Resized(self.window_width));
+                    let _ = grid.update(roll_grid::Message::Resized(self.window_size.width));
                     grid
                 }
                 None => self.roll_grid(),
@@ -701,7 +736,7 @@ impl State {
             .collect();
         roll_grid::State::new(
             tiles,
-            self.window_width,
+            self.window_size.width,
             self.settings.frames_to_check_first,
         )
     }
@@ -727,14 +762,29 @@ impl State {
             tracing::warn!(frame, "no open roll: the frame view does not open");
             return Task::none();
         };
-        let (screen, task) =
+        let (mut screen, task) =
             frame_view::State::open(project.roll.clone(), frame, self.thumbnails.clone());
+        if let Screen::RollGrid(grid) = &self.screen {
+            screen.set_selection(grid.selection().iter().copied().collect());
+        }
         if let Screen::RollGrid(grid) =
             std::mem::replace(&mut self.screen, Screen::FrameView(Box::new(screen)))
         {
             self.before_frame_view = Some(grid);
         }
         task.map(Message::FrameView)
+    }
+
+    /// Keeps the window size in the settings for the next start.
+    fn save_window_size(&mut self) {
+        let window_size = Some(WindowSize {
+            width: self.window_size.width.round() as u32,
+            height: self.window_size.height.round() as u32,
+        });
+        self.save_settings(Settings {
+            window_size,
+            ..self.settings.clone()
+        });
     }
 
     fn save_settings(&mut self, settings: Settings) {
@@ -760,8 +810,8 @@ impl State {
     }
 }
 
-/// Window width until the window reports its size.
-const DEFAULT_WINDOW_WIDTH: f32 = 1024.0;
+/// Window size of the first start, before the settings have one.
+pub const DEFAULT_WINDOW_SIZE: Size = Size::new(1024.0, 768.0);
 
 /// Time without edits before the stale thumbnails render again.
 const RERENDER_DELAY: Duration = Duration::from_millis(300);
@@ -805,14 +855,11 @@ async fn ask_save_changes() -> SaveChoice {
 }
 
 /// Asks the user to confirm "Apply to roll", because it changes all frames.
-async fn ask_apply_to_roll() -> bool {
+async fn ask_apply_to_roll(question: &'static str) -> bool {
     let answer = rfd::AsyncMessageDialog::new()
         .set_level(rfd::MessageLevel::Info)
         .set_title("Apply to roll")
-        .set_description(
-            "The changed values of this frame become the values of the roll. \
-             The same changes on the other frames are removed. Continue?",
-        )
+        .set_description(question)
         .set_buttons(rfd::MessageButtons::OkCancel)
         .show()
         .await;
@@ -852,13 +899,17 @@ fn edit_key(event: Event, status: event::Status, _window: window::Id) -> Option<
 
 /// Escape closes the settings dialog.
 fn dialog_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
-    match event {
+    is_escape(&event).then_some(Message::Settings(settings::Message::Close))
+}
+
+fn is_escape(event: &Event) -> bool {
+    matches!(
+        event,
         Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(keyboard::key::Named::Escape),
             ..
-        }) => Some(Message::Settings(settings::Message::Close)),
-        _ => None,
-    }
+        })
+    )
 }
 
 /// A project file has a name that ends with `.inverso.toml`, for example
@@ -1110,7 +1161,7 @@ mod tests {
         let _ = state.update(Message::Analysis(analysis::Message::Cancel));
 
         assert_eq!(state.destination(), Destination::RollSettings);
-        let Screen::RollSettings(form) = &state.screen else {
+        let Screen::RollSettings(form, _) = &state.screen else {
             unreachable!("the destination is the roll settings");
         };
         assert!(form.project().is_some());
@@ -1162,6 +1213,21 @@ mod tests {
         let _ = state.perform(Action::SaveSettings(changed.clone()));
         assert_eq!(state.settings(), &changed);
         assert_eq!(Settings::load(&path), changed);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exit_saves_the_window_size() {
+        let dir = std::env::temp_dir().join(format!("inverso-app-window-{}", std::process::id()));
+        let path = dir.join("settings.toml");
+        let mut state = State::new(Settings::default(), Some(path.clone()));
+        let _ = state.update(Message::WindowResized(Size::new(1600.4, 900.0)));
+        let _ = state.update(Message::CloseRequested);
+        let expected = Some(WindowSize {
+            width: 1600,
+            height: 900,
+        });
+        assert_eq!(Settings::load(&path).window_size, expected);
         let _ = std::fs::remove_dir_all(dir);
     }
 

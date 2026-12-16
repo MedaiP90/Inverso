@@ -1,7 +1,7 @@
 //! The parameters of one frame: roll parameters, detection results, and
 //! frame overrides merged into one value.
 
-use inverso_core::NormRect;
+use inverso_core::{C41Params, CHANNELS, Corrections, DensityRange, FilmBase, NormRect, ToneCurve};
 use inverso_project::{CropOffset, Frame, Orientation, Roll};
 
 /// The whole scan as a crop.
@@ -19,10 +19,14 @@ pub struct FrameParams {
     /// `None` means the full scan.
     pub crop: Option<(NormRect, f32)>,
     pub orientation: Orientation,
-    /// Exposure correction in EV.
-    pub exposure: f32,
-    pub temperature: f32,
-    pub tint: f32,
+    /// Fine exposure and white balance; the default changes nothing.
+    pub corrections: Corrections,
+    /// Manual film base; `None` means the automatic film base of the roll
+    /// analysis.
+    pub film_base: Option<FilmBase>,
+    /// Manual density end points; `None` means the automatic end points of
+    /// the roll analysis.
+    pub end_points: Option<[DensityRange; CHANNELS]>,
 }
 
 /// Merges the parameters of `frame` in this order, the first that is set
@@ -47,10 +51,38 @@ pub fn effective_params(roll: &Roll, frame: &Frame) -> FrameParams {
     FrameParams {
         crop,
         orientation: overrides.orientation.unwrap_or_default(),
-        exposure: overrides.exposure.unwrap_or(roll.exposure),
-        temperature: overrides.temperature.unwrap_or(roll.temperature),
-        tint: overrides.tint.unwrap_or(roll.tint),
+        corrections: Corrections {
+            exposure: overrides.exposure.unwrap_or_default(),
+            temperature: overrides.temperature.unwrap_or_default(),
+            tint: overrides.tint.unwrap_or_default(),
+        },
+        film_base: overrides.film_base,
+        end_points: overrides.end_points.or(roll.end_points),
     }
+}
+
+/// Density end points of the conversion of `frame`: the manual ones of the
+/// frame, else the manual ones of the roll, else the automatic ones of the
+/// frame. With a manual film base, the automatic end points found with that
+/// base win over the manual roll end points; see
+/// [`C41Params::rebase_end_points`]. A frame from a project analyzed before
+/// per-frame end points uses the automatic roll end points of `params`.
+pub fn frame_end_points(
+    roll: &Roll,
+    frame: &Frame,
+    params: &C41Params,
+) -> [DensityRange; CHANNELS] {
+    let overrides = &frame.overrides;
+    let roll_points = roll.end_points.filter(|_| overrides.film_base.is_none());
+    overrides.end_points.or(roll_points).unwrap_or_else(|| {
+        let automatic = frame.auto_end_points.unwrap_or(params.end_points);
+        params.rebase_end_points(automatic, overrides.film_base)
+    })
+}
+
+/// Tone curve of `frame`: its own curve, else the roll curve.
+pub fn frame_curve<'a>(roll: &'a Roll, frame: &'a Frame) -> &'a ToneCurve {
+    frame.overrides.curve.as_ref().unwrap_or(&roll.curve)
 }
 
 /// The difference from the `detected` crop to the `edited` crop, both with
@@ -142,13 +174,12 @@ mod tests {
 
     #[test]
     fn without_overrides_the_detection_and_the_roll_values_apply() {
-        let mut roll = roll();
-        roll.exposure = 0.5;
+        let roll = roll();
 
         let params = effective_params(&roll, &roll.frames[0]);
 
         assert_eq!(params.crop, Some((rect(0.1, 0.1, 0.8, 0.7), 0.2)));
-        assert_eq!(params.exposure, 0.5);
+        assert_eq!(params.corrections, Corrections::default());
         assert_eq!(params.orientation, Orientation::Upright);
         assert_eq!(effective_params(&roll, &roll.frames[1]).crop, None);
     }
@@ -156,17 +187,47 @@ mod tests {
     #[test]
     fn overrides_replace_the_roll_values() {
         let mut roll = roll();
-        roll.exposure = 0.5;
-        roll.tint = 0.2;
         let overrides = &mut roll.frames[0].overrides;
         overrides.exposure = Some(-1.0);
         overrides.orientation = Some(Orientation::Cw90);
 
         let params = effective_params(&roll, &roll.frames[0]);
 
-        assert_eq!(params.exposure, -1.0);
-        assert_eq!(params.tint, 0.2);
+        assert_eq!(params.corrections.exposure, -1.0);
+        assert_eq!(params.corrections.tint, 0.0);
         assert_eq!(params.orientation, Orientation::Cw90);
+    }
+
+    #[test]
+    fn the_frame_curve_wins_over_the_roll_curve() {
+        let mut roll = roll();
+        roll.curve.filmic.contrast = 2.0;
+        let mut frame_curve_value = ToneCurve::default();
+        frame_curve_value.filmic.contrast = 3.0;
+        roll.frames[1].overrides.curve = Some(frame_curve_value.clone());
+
+        assert_eq!(frame_curve(&roll, &roll.frames[0]), &roll.curve);
+        assert_eq!(frame_curve(&roll, &roll.frames[1]), &frame_curve_value);
+    }
+
+    #[test]
+    fn the_frame_end_points_win_over_the_roll_end_points() {
+        let mut roll = roll();
+        let roll_points = [DensityRange::new(0.1, 2.0); CHANNELS];
+        let frame_points = [DensityRange::new(0.2, 1.5); CHANNELS];
+        assert_eq!(effective_params(&roll, &roll.frames[0]).end_points, None);
+
+        roll.end_points = Some(roll_points);
+        roll.frames[0].overrides.end_points = Some(frame_points);
+
+        assert_eq!(
+            effective_params(&roll, &roll.frames[0]).end_points,
+            Some(frame_points)
+        );
+        assert_eq!(
+            effective_params(&roll, &roll.frames[1]).end_points,
+            Some(roll_points)
+        );
     }
 
     #[test]

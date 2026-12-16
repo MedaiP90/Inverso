@@ -1,0 +1,167 @@
+//! Fine per-frame corrections: exposure and white balance.
+//!
+//! The corrections act on the normalized densities, before the tone curve,
+//! so the curve shapes the corrected values as it shapes any other value.
+//! They move the end points of each channel and do not touch the image:
+//! normalizing with the moved end points gives the normalized value plus an
+//! offset, without an extra pass over the pixels.
+//!
+//! All offsets are densities scaled by the mean span of the end points. So
+//! an exposure change moves all channels by the same normalized value, and
+//! grays stay neutral even when the channel spans are different.
+
+use std::f32::consts::LOG10_2;
+
+use crate::density::DensityRange;
+use crate::image::CHANNELS;
+
+/// Smallest and largest exposure correction in EV.
+pub const EXPOSURE_RANGE: (f32, f32) = (-2.0, 2.0);
+
+/// Smallest and largest temperature or tint value.
+pub const WHITE_BALANCE_RANGE: (f32, f32) = (-1.0, 1.0);
+
+/// Density offset of a temperature or tint value of 1.0. The corrections
+/// are fine: a cast larger than this is a wrong film base or end point.
+const WHITE_BALANCE_DENSITY: f32 = 0.15;
+
+/// Smallest mean span, to prevent a division by zero.
+const MIN_SPAN: f32 = 1e-6;
+
+/// The fine corrections of one frame. The default changes nothing.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct Corrections {
+    /// Exposure in EV: 1 EV is a density of log10(2) on all channels.
+    pub exposure: f32,
+    /// Blue-yellow axis in [`WHITE_BALANCE_RANGE`]; positive is warmer.
+    pub temperature: f32,
+    /// Green-magenta axis in [`WHITE_BALANCE_RANGE`]; positive is magenta.
+    pub tint: f32,
+}
+
+impl Corrections {
+    /// The end points that give the normalized values of `ranges` plus the
+    /// offsets of the corrections.
+    pub fn shift_end_points(&self, ranges: &[DensityRange; CHANNELS]) -> [DensityRange; CHANNELS] {
+        let offsets = self.density_offsets();
+        let mean_span = (ranges.iter().map(span).sum::<f32>() / CHANNELS as f32).max(MIN_SPAN);
+        let mut shifted = *ranges;
+        for (range, offset) in shifted.iter_mut().zip(offsets) {
+            // A normalized offset `n` needs the range to move by `-n * span`.
+            let shift = offset / mean_span * span(range);
+            *range = DensityRange::new(range.start - shift, range.end - shift);
+        }
+        shifted
+    }
+
+    /// Density offset of each channel (R, G, B). Each white balance axis
+    /// adds to one side and takes the same total from the other side, so it
+    /// does not change the brightness much.
+    fn density_offsets(&self) -> [f32; CHANNELS] {
+        let exposure = clamp(self.exposure, EXPOSURE_RANGE) * LOG10_2;
+        let warm = clamp(self.temperature, WHITE_BALANCE_RANGE) * WHITE_BALANCE_DENSITY;
+        let magenta = clamp(self.tint, WHITE_BALANCE_RANGE) * WHITE_BALANCE_DENSITY;
+        [
+            exposure + warm / 2.0 + magenta / 2.0,
+            exposure + warm / 2.0 - magenta,
+            exposure - warm + magenta / 2.0,
+        ]
+    }
+}
+
+fn clamp(value: f32, (min, max): (f32, f32)) -> f32 {
+    value.clamp(min, max)
+}
+
+fn span(range: &DensityRange) -> f32 {
+    range.end - range.start
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RANGES: [DensityRange; CHANNELS] = [
+        DensityRange {
+            start: 0.1,
+            end: 1.9,
+        },
+        DensityRange {
+            start: 0.2,
+            end: 1.6,
+        },
+        DensityRange {
+            start: 0.15,
+            end: 1.2,
+        },
+    ];
+
+    const DENSITIES: [f32; 5] = [-0.2, 0.1, 0.7, 1.4, 2.5];
+
+    fn normalized(ranges: &[DensityRange; CHANNELS]) -> Vec<f32> {
+        DENSITIES
+            .iter()
+            .flat_map(|density| ranges.iter().map(move |range| range.normalize(*density)))
+            .collect()
+    }
+
+    fn exposure(ev: f32) -> Corrections {
+        Corrections {
+            exposure: ev,
+            ..Corrections::default()
+        }
+    }
+
+    #[test]
+    fn zero_corrections_change_nothing() {
+        let shifted = Corrections::default().shift_end_points(&RANGES);
+
+        assert_eq!(shifted, RANGES);
+    }
+
+    #[test]
+    fn exposure_up_then_down_gives_the_same_values() {
+        let up = exposure(1.3).shift_end_points(&RANGES);
+        let back = exposure(-1.3).shift_end_points(&up);
+
+        for (value, expected) in normalized(&back).iter().zip(normalized(&RANGES)) {
+            assert!((value - expected).abs() < 1e-6, "{value} is not {expected}");
+        }
+    }
+
+    #[test]
+    fn exposure_moves_all_channels_by_the_same_normalized_offset() {
+        let shifted = exposure(1.0).shift_end_points(&RANGES);
+        let mean_span = RANGES.iter().map(span).sum::<f32>() / 3.0;
+
+        for (before, after) in normalized(&RANGES).iter().zip(normalized(&shifted)) {
+            let offset = after - before;
+            assert!(
+                (offset - LOG10_2 / mean_span).abs() < 1e-5,
+                "offset is {offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn warmer_temperature_raises_red_and_lowers_blue() {
+        let warm = Corrections {
+            temperature: 1.0,
+            ..Corrections::default()
+        };
+        let [red, green, blue] = warm.density_offsets();
+
+        assert!(
+            red > 0.0 && green > 0.0 && blue < 0.0,
+            "{red} {green} {blue}"
+        );
+    }
+
+    #[test]
+    fn values_outside_the_range_are_clamped() {
+        assert_eq!(
+            exposure(5.0).density_offsets(),
+            exposure(2.0).density_offsets()
+        );
+    }
+}

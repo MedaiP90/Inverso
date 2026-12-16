@@ -8,7 +8,8 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use inverso_engine::{crop_offset, effective_params};
+use inverso_core::{CHANNELS, DensityRange, FilmBase, ToneCurve};
+use inverso_engine::{crop_offset, effective_params, frame_curve};
 use inverso_project::{CropOffset, FrameOverrides, NormRect, Roll};
 
 /// Largest number of commands that undo can go back.
@@ -20,9 +21,8 @@ struct RollValues {
     crop: Option<NormRect>,
     rotation: f32,
     crop_offset: Option<CropOffset>,
-    exposure: f32,
-    temperature: f32,
-    tint: f32,
+    end_points: Option<[DensityRange; CHANNELS]>,
+    curve: ToneCurve,
 }
 
 impl RollValues {
@@ -31,9 +31,8 @@ impl RollValues {
             crop: roll.crop,
             rotation: roll.rotation,
             crop_offset: roll.crop_offset,
-            exposure: roll.exposure,
-            temperature: roll.temperature,
-            tint: roll.tint,
+            end_points: roll.end_points,
+            curve: roll.curve.clone(),
         }
     }
 
@@ -41,9 +40,8 @@ impl RollValues {
         mem::swap(&mut self.crop, &mut roll.crop);
         mem::swap(&mut self.rotation, &mut roll.rotation);
         mem::swap(&mut self.crop_offset, &mut roll.crop_offset);
-        mem::swap(&mut self.exposure, &mut roll.exposure);
-        mem::swap(&mut self.temperature, &mut roll.temperature);
-        mem::swap(&mut self.tint, &mut roll.tint);
+        mem::swap(&mut self.end_points, &mut roll.end_points);
+        mem::swap(&mut self.curve, &mut roll.curve);
     }
 }
 
@@ -93,6 +91,31 @@ impl Change {
     }
 }
 
+/// A copy of the overrides of the frame at `index`; empty if there is no
+/// such frame.
+fn overrides_of(roll: &Roll, index: usize) -> FrameOverrides {
+    roll.frames
+        .get(index)
+        .map(|frame| frame.overrides.clone())
+        .unwrap_or_default()
+}
+
+/// Copies the exposure and white balance corrections of `source`.
+fn copy_corrections(source: &FrameOverrides, target: &mut FrameOverrides) {
+    target.exposure = source.exposure;
+    target.temperature = source.temperature;
+    target.tint = source.tint;
+}
+
+fn has_corrections(overrides: &FrameOverrides) -> bool {
+    overrides.exposure.is_some() || overrides.temperature.is_some() || overrides.tint.is_some()
+}
+
+/// A stored correction: `None` for zero, so the project file stays short.
+fn non_zero(value: f32) -> Option<f32> {
+    (value != 0.0).then_some(value)
+}
+
 /// One undoable change of the roll parameters. Each change in it writes to
 /// a different target (the roll or one frame).
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +153,193 @@ impl Command {
         }
     }
 
+    /// Sets the manual film base of the frame at `index`. A `base` of `None`
+    /// goes back to the automatic film base.
+    /// A new manual base also clears the manual end points of the frame:
+    /// the end points found with the base replace them.
+    pub fn set_film_base(roll: &Roll, index: usize, base: Option<FilmBase>) -> Self {
+        let mut overrides = overrides_of(roll, index);
+        if base.is_some() {
+            overrides.end_points = None;
+        }
+        overrides.film_base = base;
+        Self {
+            changes: vec![Change::Frame { index, overrides }],
+        }
+    }
+
+    /// Gives all frames the film base of the frame at `index`: its manual
+    /// value, or the automatic film base if it has none. Only the frames
+    /// with another value change; `None` if all frames have the same value.
+    pub fn apply_film_base_to_roll(roll: &Roll, index: usize) -> Option<Self> {
+        let base = roll
+            .frames
+            .get(index)
+            .and_then(|frame| frame.overrides.film_base);
+        let changes: Vec<Change> = roll
+            .frames
+            .iter()
+            .enumerate()
+            .filter(|(_, frame)| frame.overrides.film_base != base)
+            .map(|(index, frame)| {
+                let mut overrides = frame.overrides.clone();
+                if base.is_some() {
+                    overrides.end_points = None;
+                }
+                overrides.film_base = base;
+                Change::Frame { index, overrides }
+            })
+            .collect();
+        (!changes.is_empty()).then_some(Self { changes })
+    }
+
+    /// Sets the manual density end points of the frame at `frame`, or of
+    /// the roll with `None`. `points` of `None` go back to the automatic end
+    /// points (for a frame: to the roll end points).
+    pub fn set_end_points(
+        roll: &Roll,
+        frame: Option<usize>,
+        points: Option<[DensityRange; CHANNELS]>,
+    ) -> Self {
+        let change = match frame {
+            Some(index) => {
+                let mut overrides = overrides_of(roll, index);
+                overrides.end_points = points;
+                Change::Frame { index, overrides }
+            }
+            None => Change::Roll(RollValues {
+                end_points: points,
+                ..RollValues::of(roll)
+            }),
+        };
+        Self {
+            changes: vec![change],
+        }
+    }
+
+    /// Sets the tone curve of the frame at `frame`, or of the roll with
+    /// `None`. A `curve` of `None` goes back to the roll curve for a frame,
+    /// and to the default curve for the roll.
+    pub fn set_curve(roll: &Roll, frame: Option<usize>, curve: Option<ToneCurve>) -> Self {
+        let change = match frame {
+            Some(index) => {
+                let mut overrides = overrides_of(roll, index);
+                overrides.curve = curve;
+                Change::Frame { index, overrides }
+            }
+            None => Change::Roll(RollValues {
+                curve: curve.unwrap_or_default(),
+                ..RollValues::of(roll)
+            }),
+        };
+        Self {
+            changes: vec![change],
+        }
+    }
+
+    /// Gives all frames the tone curve of the frame at `index`: it becomes
+    /// the roll curve and the curves of all frames are cleared. `None` if
+    /// no frame has its own curve.
+    pub fn apply_curve_to_roll(roll: &Roll, index: usize) -> Option<Self> {
+        let curve = frame_curve(roll, roll.frames.get(index)?).clone();
+        let mut changes: Vec<Change> = roll
+            .frames
+            .iter()
+            .enumerate()
+            .filter(|(_, frame)| frame.overrides.curve.is_some())
+            .map(|(index, frame)| Change::Frame {
+                index,
+                overrides: FrameOverrides {
+                    curve: None,
+                    ..frame.overrides.clone()
+                },
+            })
+            .collect();
+        if changes.is_empty() {
+            return None;
+        }
+        changes.insert(
+            0,
+            Change::Roll(RollValues {
+                curve,
+                ..RollValues::of(roll)
+            }),
+        );
+        Some(Self { changes })
+    }
+
+    /// Sets the exposure correction of the frame at `index` in EV. Zero
+    /// clears it.
+    pub fn set_exposure(roll: &Roll, index: usize, exposure: f32) -> Self {
+        let mut overrides = overrides_of(roll, index);
+        overrides.exposure = non_zero(exposure);
+        Self {
+            changes: vec![Change::Frame { index, overrides }],
+        }
+    }
+
+    /// Sets the white balance correction of the frame at `index`. Zero
+    /// values clear it.
+    pub fn set_white_balance(roll: &Roll, index: usize, temperature: f32, tint: f32) -> Self {
+        let mut overrides = overrides_of(roll, index);
+        overrides.temperature = non_zero(temperature);
+        overrides.tint = non_zero(tint);
+        Self {
+            changes: vec![Change::Frame { index, overrides }],
+        }
+    }
+
+    /// Gives all frames the exposure correction of the frame at `index`.
+    /// `None` if all frames have the same value.
+    pub fn apply_exposure_to_roll(roll: &Roll, index: usize) -> Option<Self> {
+        Self::copy_from_frame(roll, index, 0..roll.frames.len(), |source, target| {
+            target.exposure = source.exposure;
+        })
+    }
+
+    /// Gives all frames the white balance correction of the frame at
+    /// `index`. `None` if all frames have the same values.
+    pub fn apply_white_balance_to_roll(roll: &Roll, index: usize) -> Option<Self> {
+        Self::copy_from_frame(roll, index, 0..roll.frames.len(), |source, target| {
+            (target.temperature, target.tint) = (source.temperature, source.tint);
+        })
+    }
+
+    /// Gives `frames` the exposure and white balance corrections of the
+    /// frame at `index`. `None` if no frame changes.
+    pub fn apply_corrections_to(
+        roll: &Roll,
+        index: usize,
+        frames: impl IntoIterator<Item = usize>,
+    ) -> Option<Self> {
+        Self::copy_from_frame(roll, index, frames, copy_corrections)
+    }
+
+    /// Writes the values that `copy` takes from the overrides of the frame
+    /// at `index` to each frame in `frames`. Only the frames that change get
+    /// a change; `None` if no frame changes.
+    fn copy_from_frame(
+        roll: &Roll,
+        index: usize,
+        frames: impl IntoIterator<Item = usize>,
+        copy: impl Fn(&FrameOverrides, &mut FrameOverrides),
+    ) -> Option<Self> {
+        let source = &roll.frames.get(index)?.overrides;
+        let changes: Vec<Change> = frames
+            .into_iter()
+            .filter_map(|target| {
+                let current = &roll.frames.get(target)?.overrides;
+                let mut overrides = current.clone();
+                copy(source, &mut overrides);
+                (overrides != *current).then_some(Change::Frame {
+                    index: target,
+                    overrides,
+                })
+            })
+            .collect();
+        (!changes.is_empty()).then_some(Self { changes })
+    }
+
     /// Clears the overrides of `frames`, so they use the roll values and the
     /// detection again.
     pub fn reset(frames: impl IntoIterator<Item = usize>) -> Self {
@@ -137,8 +347,10 @@ impl Command {
     }
 
     /// Moves the overridden values of the frame at `index` to the roll and
-    /// clears these overrides on all frames. `None` if the frame has no
-    /// value that the roll can take.
+    /// clears these overrides on all frames. The film base, the exposure,
+    /// and the white balance have no roll value, so all frames get the
+    /// values of the frame instead. `None`
+    /// if the frame has no value that the roll can take.
     ///
     /// The crop and the rotation go together. If the frame has a detected
     /// crop and the roll does not use a manual crop for all frames, the roll
@@ -161,17 +373,16 @@ impl Command {
             (values.crop, values.rotation) = (Some(edited.0), edited.1);
             (clear.crop, clear.rotation) = (Some(edited.0), Some(edited.1));
         }
-        if let Some(exposure) = source.exposure {
-            values.exposure = exposure;
-            clear.exposure = Some(exposure);
+        // These values have no roll value: all frames get the same override.
+        clear.film_base = source.film_base;
+        copy_corrections(source, &mut clear);
+        if let Some(end_points) = source.end_points {
+            values.end_points = Some(end_points);
+            clear.end_points = Some(end_points);
         }
-        if let Some(temperature) = source.temperature {
-            values.temperature = temperature;
-            clear.temperature = Some(temperature);
-        }
-        if let Some(tint) = source.tint {
-            values.tint = tint;
-            clear.tint = Some(tint);
+        if let Some(curve) = &source.curve {
+            values.curve = curve.clone();
+            clear.curve = Some(curve.clone());
         }
         if clear.is_empty() {
             return None;
@@ -183,14 +394,17 @@ impl Command {
             if clear.crop.is_some() {
                 (overrides.crop, overrides.rotation) = (None, None);
             }
-            if clear.exposure.is_some() {
-                overrides.exposure = None;
+            if clear.film_base.is_some() {
+                overrides.film_base = source.film_base;
             }
-            if clear.temperature.is_some() {
-                overrides.temperature = None;
+            if has_corrections(&clear) {
+                copy_corrections(source, &mut overrides);
             }
-            if clear.tint.is_some() {
-                overrides.tint = None;
+            if clear.end_points.is_some() {
+                overrides.end_points = None;
+            }
+            if clear.curve.is_some() {
+                overrides.curve = None;
             }
             if overrides != frame.overrides {
                 changes.push(Change::Frame { index, overrides });
@@ -509,7 +723,122 @@ mod tests {
     }
 
     #[test]
-    fn apply_to_roll_moves_exposure_and_clears_it_on_all_frames() {
+    fn apply_film_base_to_roll_copies_the_frame_value_and_undo_restores_it() {
+        let mut roll = roll(3);
+        let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
+        let mut history = History::default();
+        history.apply(&mut roll, exposure(1, 0.5));
+        roll.frames[0].overrides.end_points = Some([DensityRange::new(0.2, 1.5); CHANNELS]);
+        roll.frames[1].overrides.end_points = Some([DensityRange::new(0.2, 1.5); CHANNELS]);
+        let command = Command::set_film_base(&roll, 1, Some(base));
+        assert_eq!(history.apply(&mut roll, command), [1]);
+        assert_eq!(roll.frames[1].overrides.exposure, Some(0.5));
+        // The end points found with the picked base replace the manual ones.
+        assert_eq!(roll.frames[1].overrides.end_points, None);
+        let before = roll.clone();
+
+        let command = Command::apply_film_base_to_roll(&roll, 1).unwrap();
+        assert_eq!(history.apply(&mut roll, command), [0, 2]);
+        assert!(
+            roll.frames
+                .iter()
+                .all(|frame| frame.overrides.film_base == Some(base)
+                    && frame.overrides.end_points.is_none())
+        );
+        history.undo(&mut roll);
+        assert_eq!(roll, before);
+
+        // From a frame without a manual value, all frames go back to automatic.
+        let command = Command::apply_film_base_to_roll(&roll, 0).unwrap();
+        history.apply(&mut roll, command);
+        assert!(
+            roll.frames
+                .iter()
+                .all(|frame| frame.overrides.film_base.is_none())
+        );
+    }
+
+    #[test]
+    fn end_point_drag_is_one_undo_step_and_moves_to_the_roll() {
+        let mut roll = roll(2);
+        let mut history = History::default();
+        let points = |end: f32| Some([DensityRange::new(0.1, end); CHANNELS]);
+
+        for end in [1.8, 1.7, 1.6] {
+            let command = Command::set_end_points(&roll, Some(1), points(end));
+            let affected = history.drag(&mut roll, command);
+            assert_eq!(affected, [1]);
+        }
+        history.end_drag();
+        assert_eq!(roll.frames[1].overrides.end_points, points(1.6));
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[1].overrides.end_points, None);
+        history.redo(&mut roll);
+
+        let command = Command::apply_to_roll(&roll, 1).unwrap();
+        history.apply(&mut roll, command);
+        assert_eq!(roll.end_points, points(1.6));
+        assert_eq!(roll.frames[1].overrides.end_points, None);
+
+        let command = Command::set_end_points(&roll, None, None);
+        history.apply(&mut roll, command);
+        assert_eq!(roll.end_points, None);
+    }
+
+    fn contrast_curve(contrast: f32) -> ToneCurve {
+        let mut curve = ToneCurve::default();
+        curve.filmic.contrast = contrast;
+        curve
+    }
+
+    #[test]
+    fn curve_drag_is_one_undo_step_and_reset_goes_back_to_the_roll_curve() {
+        let mut roll = roll(2);
+        let mut history = History::default();
+        for contrast in [2.0, 2.5, 3.0] {
+            let command = Command::set_curve(&roll, Some(1), Some(contrast_curve(contrast)));
+            history.drag(&mut roll, command);
+        }
+        history.end_drag();
+        assert_eq!(roll.frames[1].overrides.curve, Some(contrast_curve(3.0)));
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[1].overrides.curve, None);
+        history.redo(&mut roll);
+
+        let reset = Command::set_curve(&roll, Some(1), None);
+        history.apply(&mut roll, reset);
+        assert_eq!(roll.frames[1].overrides.curve, None);
+        roll.curve = contrast_curve(4.0);
+        let reset = Command::set_curve(&roll, None, None);
+        history.apply(&mut roll, reset);
+        assert_eq!(roll.curve, ToneCurve::default());
+    }
+
+    #[test]
+    fn apply_curve_to_roll_moves_the_frame_curve_to_the_roll() {
+        let mut roll = roll(3);
+        roll.frames[0].overrides.curve = Some(contrast_curve(2.0));
+        roll.frames[1].overrides.curve = Some(contrast_curve(3.0));
+        let mut history = History::default();
+
+        let command = Command::apply_curve_to_roll(&roll, 1).unwrap();
+        let affected = history.apply(&mut roll, command);
+
+        assert_eq!(affected, vec![0, 1, 2]);
+        assert_eq!(roll.curve, contrast_curve(3.0));
+        assert!(
+            roll.frames
+                .iter()
+                .all(|frame| frame.overrides.curve.is_none())
+        );
+        assert_eq!(Command::apply_curve_to_roll(&roll, 1), None);
+        history.undo(&mut roll);
+        assert_eq!(roll.curve, ToneCurve::default());
+        assert_eq!(roll.frames[0].overrides.curve, Some(contrast_curve(2.0)));
+    }
+
+    #[test]
+    fn apply_to_roll_gives_all_frames_the_corrections_of_the_frame() {
         let mut roll = roll(3);
         roll.frames[0].overrides.exposure = Some(0.5);
         roll.frames[1].overrides.exposure = Some(-1.0);
@@ -521,13 +850,58 @@ mod tests {
         let affected = history.apply(&mut roll, command);
 
         assert_eq!(affected, [0, 1, 2]);
-        assert_eq!(roll.exposure, 0.5);
         assert!(
             roll.frames
                 .iter()
-                .all(|frame| frame.overrides.exposure.is_none())
+                .all(|frame| frame.overrides.exposure == Some(0.5))
         );
-        assert_eq!(roll.frames[1].overrides.tint, Some(0.2));
+        assert_eq!(roll.frames[1].overrides.tint, None);
+        history.undo(&mut roll);
+        assert_eq!(roll, before);
+    }
+
+    #[test]
+    fn a_zero_correction_is_not_stored() {
+        let mut roll = roll(2);
+        roll.frames[1].overrides.exposure = Some(0.5);
+
+        let mut command = Command::set_exposure(&roll, 1, 0.0);
+        command.apply(&mut roll);
+
+        assert!(roll.frames[1].overrides.is_empty());
+    }
+
+    #[test]
+    fn apply_white_balance_to_roll_changes_only_the_other_frames() {
+        let mut roll = roll(3);
+        roll.frames[1].overrides.exposure = Some(1.0);
+        Command::set_white_balance(&roll, 1, 0.3, -0.2).apply(&mut roll);
+        roll.frames[2].overrides.temperature = Some(0.3);
+        roll.frames[2].overrides.tint = Some(-0.2);
+
+        let command = Command::apply_white_balance_to_roll(&roll, 1).unwrap();
+
+        assert_eq!(command.affected_frames(&roll), [0]);
+        let mut changed = roll.clone();
+        command.clone().apply(&mut changed);
+        assert_eq!(changed.frames[0].overrides.tint, Some(-0.2));
+        assert_eq!(changed.frames[0].overrides.exposure, None);
+    }
+
+    #[test]
+    fn apply_corrections_to_the_selection_is_one_undo_step() {
+        let mut roll = roll(4);
+        roll.frames[0].overrides.exposure = Some(-0.5);
+        roll.frames[0].overrides.temperature = Some(0.4);
+        let before = roll.clone();
+        let mut history = History::default();
+
+        let command = Command::apply_corrections_to(&roll, 0, [0, 2, 3]).unwrap();
+        let affected = history.apply(&mut roll, command);
+
+        assert_eq!(affected, [2, 3]);
+        assert_eq!(roll.frames[3].overrides.temperature, Some(0.4));
+        assert!(roll.frames[1].overrides.is_empty());
         history.undo(&mut roll);
         assert_eq!(roll, before);
     }

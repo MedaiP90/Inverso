@@ -4,18 +4,15 @@
 
 use std::path::Path;
 
-use iced::widget::{button, column, container, row, space, text, toggler};
+use iced::widget::{button, column, row, space, text, toggler};
 use iced::{Element, Fill};
 
 use super::Action;
 use crate::settings::Settings;
-use crate::theme::{self, AMBER, Icon, MONO, MUTED, SANS_SEMIBOLD, icon, section_label};
-use crate::widgets::sprocket_band;
+use crate::theme::{self, Icon, MONO, MUTED, section_label};
 
 /// Width of the dialog.
 const WIDTH: f32 = 560.0;
-/// Height of the sprocket band on top of the dialog.
-const SPROCKET_HEIGHT: f32 = 14.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -38,17 +35,6 @@ pub fn update(message: Message, settings: &Settings) -> Action<Message> {
 
 /// The dialog for `settings`, stored at `path`.
 pub fn view<'a>(settings: &'a Settings, path: Option<&'a Path>) -> Element<'a, Message> {
-    let title = row![
-        icon(Icon::Settings).color(AMBER),
-        text("Settings").size(20).font(SANS_SEMIBOLD),
-        space().width(Fill),
-        button(icon(Icon::X))
-            .style(button::secondary)
-            .on_press(Message::Close),
-    ]
-    .spacing(10)
-    .align_y(iced::Center);
-
     let order = if settings.frames_to_check_first {
         "Frames to check first, then the other frames."
     } else {
@@ -85,21 +71,7 @@ pub fn view<'a>(settings: &'a Settings, path: Option<&'a Path>) -> Element<'a, M
     .spacing(12)
     .align_y(iced::Center);
 
-    let content = column![
-        container(sprocket_band(SPROCKET_HEIGHT, theme::SPROCKET_HOLE))
-            .padding([0, 12])
-            .style(theme::film_strip),
-        container(title).padding([16, 24]),
-        container(options).padding([0, 24]),
-        separator(),
-        container(footer).padding([14, 24]),
-    ]
-    .spacing(6);
-    container(content)
-        .width(WIDTH)
-        .style(theme::menu_style)
-        .clip(true)
-        .into()
+    theme::dialog(Icon::Settings, "Settings", WIDTH, options, footer)
 }
 
 /// One on/off setting with a short description and a separator under it.
@@ -122,17 +94,9 @@ fn option<'a>(
         .spacing(16)
         .align_y(iced::Center)
         .padding([12, 0]),
-        separator(),
+        theme::rule(),
     ]
     .into()
-}
-
-fn separator<'a>() -> Element<'a, Message> {
-    container(space())
-        .width(Fill)
-        .height(1)
-        .style(theme::divider)
-        .into()
 }
 
 #[cfg(test)]

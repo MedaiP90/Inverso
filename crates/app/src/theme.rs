@@ -9,10 +9,12 @@
 use iced::font::Weight;
 use iced::theme::Palette;
 use iced::widget::{
-    Text, button, center, column, container, mouse_area, opaque, row, space, stack, text,
+    Text, button, center, column, container, mouse_area, opaque, row, space, stack, text, tooltip,
 };
 use iced::{Background, Border, Color, Element, Fill, Font, Shadow, Theme, Vector, color};
 pub use lucide_icons::{Icon, LUCIDE_FONT_BYTES as ICON_FONT_BYTES};
+
+use crate::widgets::sprocket_band;
 
 /// The bundled Lucide icon font. The app must load [`ICON_FONT_BYTES`].
 const ICON_FONT: Font = Font::with_name("lucide");
@@ -66,6 +68,8 @@ pub const SCRIM: Color = Color::from_rgba(0.04, 0.03, 0.03, 0.72);
 pub const TOP_BAR_HEIGHT: f32 = 52.0;
 /// Width of a drop-down menu.
 const MENU_WIDTH: f32 = 220.0;
+/// Height of the sprocket band on top of a dialog.
+const DIALOG_SPROCKETS: f32 = 14.0;
 
 /// The dark amber theme of the app.
 pub fn amber() -> Theme {
@@ -103,6 +107,49 @@ pub fn icon_button<'a, M: Clone + 'a>(
     .into()
 }
 
+/// A button with an icon and a label that fills the width of its row, for
+/// a side panel. It sends `message` on a press, or is off if `message` is
+/// `None`.
+pub fn wide_icon_button<'a, M: Clone + 'a>(
+    glyph: Icon,
+    label: &'a str,
+    message: Option<M>,
+) -> Element<'a, M> {
+    button(
+        container(
+            iced::widget::row![icon(glyph), text(label)]
+                .spacing(6)
+                .align_y(iced::Center),
+        )
+        .center_x(Fill),
+    )
+    .width(Fill)
+    .on_press_maybe(message)
+    .into()
+}
+
+/// A primary button with only an icon and `tip` as tooltip. It fills the
+/// width of its row. It sends `message` on a press, or is off if `message`
+/// is `None`.
+pub fn tool_button<'a, M: Clone + 'a>(
+    glyph: Icon,
+    tip: &'a str,
+    message: Option<M>,
+) -> Element<'a, M> {
+    let button = button(icon(glyph).center().width(Fill))
+        .width(Fill)
+        .style(button::primary)
+        .on_press_maybe(message);
+    tooltip(
+        button,
+        container(text(tip).size(12))
+            .padding(8)
+            .style(container::rounded_box),
+        tooltip::Position::Bottom,
+    )
+    .into()
+}
+
 /// The top bar of a screen: a fixed height, with `content` centered on the
 /// vertical axis.
 pub fn top_bar<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
@@ -115,14 +162,10 @@ pub fn top_bar<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> 
         .into()
 }
 
-/// The button that opens and closes a drop-down menu: amber while `open`.
-pub fn menu_button<'a, M: Clone + 'a>(open: bool, toggle: M) -> Element<'a, M> {
+/// The primary button that opens and closes a drop-down menu.
+pub fn menu_button<'a, M: Clone + 'a>(toggle: M) -> Element<'a, M> {
     button(icon(Icon::Menu))
-        .style(if open {
-            button::primary
-        } else {
-            button::secondary
-        })
+        .style(button::primary)
         .on_press(toggle)
         .into()
 }
@@ -176,20 +219,86 @@ pub fn with_menu<'a, M: Clone + 'a>(
 }
 
 /// Shows `dialog` in the center, over a dark layer on `screen`. The screen
-/// gets no input; a click outside the dialog sends `close`.
+/// gets no input. A click outside the dialog sends `close`, or does nothing
+/// if `close` is `None`.
 pub fn modal<'a, M: Clone + 'a>(
     screen: Element<'a, M>,
     dialog: Element<'a, M>,
-    close: M,
+    close: Option<M>,
 ) -> Element<'a, M> {
-    let scrim = mouse_area(
+    let mut scrim = mouse_area(
         container(space())
             .width(Fill)
             .height(Fill)
             .style(|_theme| solid(SCRIM)),
-    )
-    .on_press(close);
-    stack![screen, opaque(scrim), center(opaque(dialog))].into()
+    );
+    if let Some(close) = close {
+        scrim = scrim.on_press(close);
+    }
+    stack![screen, opaque(scrim), center(opaque(dialog)).padding(24)].into()
+}
+
+/// Covers `content` with a dark layer that blocks its controls, with
+/// `reason` and a button that sends `unlock`. The content shows through
+/// the layer, so the user still sees the values.
+pub fn locked<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    reason: &'a str,
+    unlock_label: &'a str,
+    unlock: M,
+) -> Element<'a, M> {
+    let notice = column![
+        text(reason).size(12).center(),
+        button(text(unlock_label).size(12)).on_press(unlock),
+    ]
+    .spacing(8)
+    .align_x(iced::Center);
+    let cover = container(notice)
+        .center(Fill)
+        .padding(8)
+        .style(|_theme| solid(SCRIM).border(Border::default().rounded(4)));
+    stack![content.into(), opaque(cover)].into()
+}
+
+/// The frame of a dialog: a film strip on top, `glyph` and `title`, the
+/// `body`, a line, and the `footer`. The footer buttons close the dialog.
+pub fn dialog<'a, M: Clone + 'a>(
+    glyph: Icon,
+    title: &'a str,
+    width: f32,
+    body: impl Into<Element<'a, M>>,
+    footer: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    let title = row![
+        icon(glyph).color(AMBER),
+        text(title).size(20).font(SANS_SEMIBOLD),
+    ]
+    .spacing(10)
+    .align_y(iced::Center);
+    let content = column![
+        container(sprocket_band(DIALOG_SPROCKETS, SPROCKET_HOLE))
+            .padding([0, 12])
+            .style(film_strip),
+        container(title).padding([16, 24]),
+        container(body).padding([0, 24]),
+        rule(),
+        container(footer).padding([14, 24]),
+    ]
+    .spacing(6);
+    container(content)
+        .width(width)
+        .style(menu_style)
+        .clip(true)
+        .into()
+}
+
+/// A 1 px horizontal line between the sections of a side panel.
+pub fn rule<'a, M: 'a>() -> Element<'a, M> {
+    container(space())
+        .width(Fill)
+        .height(1)
+        .style(divider)
+        .into()
 }
 
 /// A small upper-case section label of a side panel.
@@ -246,6 +355,16 @@ pub fn menu_style(_theme: &Theme) -> container::Style {
             offset: Vector::new(0.0, 6.0),
             blur_radius: 18.0,
         })
+}
+
+/// A color sample, such as the film base, with a thin outline.
+pub fn swatch(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| solid(color).border(Border::default().color(DIVIDER).width(1).rounded(3))
+}
+
+/// A small dark label over an image, such as the zoom level.
+pub fn badge(_theme: &Theme) -> container::Style {
+    solid(SCRIM).border(Border::default().rounded(4))
 }
 
 /// The outline of a selected frame.
