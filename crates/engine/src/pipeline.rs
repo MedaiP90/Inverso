@@ -156,12 +156,13 @@ pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> Line
 
 /// C-41 values of the conversion of `frame`: the manual film base of the
 /// frame, else the automatic one of `params`, and the end points of
-/// [`frame_end_points`].
+/// [`frame_end_points`] moved by the corrections of the frame.
 pub(crate) fn frame_c41(roll: &Roll, frame: &Frame, params: &C41Params) -> C41Params {
     let effective = effective_params(roll, frame);
+    let end_points = frame_end_points(roll, frame, params);
     C41Params {
         film_base: effective.film_base.unwrap_or(params.film_base),
-        end_points: frame_end_points(roll, frame, params),
+        end_points: effective.corrections.shift_end_points(&end_points),
         ..*params
     }
 }
@@ -247,7 +248,7 @@ impl<'a> Pipeline<'a> {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::{DensityRange, FilmBase};
+    use inverso_core::{Corrections, DensityRange, FilmBase};
     use inverso_project::{FilmFormat, FilmType};
 
     use super::*;
@@ -299,6 +300,29 @@ mod tests {
             frame_c41(&roll, &roll.frames[0], &params).end_points,
             [DensityRange::new(0.0, 1.2); 3]
         );
+    }
+
+    #[test]
+    fn frame_corrections_move_the_end_points() {
+        let params = C41Params {
+            film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
+            end_points: [DensityRange::new(0.1, 2.0); 3],
+            reference_exposure: None,
+        };
+        let mut roll = Roll::new(
+            FilmType::C41,
+            FilmFormat::Mm35,
+            vec![Frame::new(1, "1.raf")],
+        );
+        roll.frames[0].overrides.exposure = Some(1.0);
+
+        let shifted = frame_c41(&roll, &roll.frames[0], &params).end_points;
+
+        let expected = Corrections {
+            exposure: 1.0,
+            ..Corrections::default()
+        };
+        assert_eq!(shifted, expected.shift_end_points(&params.end_points));
     }
 
     fn stats(exposure: Option<f32>, level: f32) -> FrameStats {

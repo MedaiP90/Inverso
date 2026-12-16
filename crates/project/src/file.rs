@@ -269,7 +269,6 @@ mod tests {
             rotation: 0.1,
             ..CropOffset::default()
         });
-        roll.exposure = 0.5;
         roll.frames[0].auto_end_points = Some([DensityRange::new(0.05, 1.7); 3]);
         roll.end_points = Some([DensityRange::new(0.12, 1.8); 3]);
         roll.frames[1].overrides = FrameOverrides {
@@ -365,7 +364,7 @@ mod tests {
         let roll = load(&path).unwrap();
 
         assert!(roll.frames[0].overrides.is_empty());
-        assert_eq!((roll.crop_offset, roll.exposure), (None, 0.0));
+        assert_eq!(roll.crop_offset, None);
         save(&roll, &path).unwrap();
         assert!(
             fs::read_to_string(&path)

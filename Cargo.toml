@@ -37,7 +37,7 @@ lucide-icons = "1.89.0"
 directories = "6.0.0"
 image = { version = "0.25.10", default-features = false, features = ["tiff", "png", "jpeg"] }
 # iced and wgpu must change together, by hand: keep the exact pin.
-iced = { version = "=0.14.0", features = ["wgpu", "tiny-skia", "canvas", "image-without-codecs"] }
+iced = { version = "=0.14.0", features = ["wgpu", "tiny-skia", "canvas", "image-without-codecs", "advanced"] }
 # Same crate version as iced_wgpu uses (`cargo tree -i wgpu`), so the types match the renderer.
 wgpu = { version = "=27.0.1", default-features = false, features = ["std", "wgsl"] }
 

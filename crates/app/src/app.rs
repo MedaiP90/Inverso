@@ -747,8 +747,11 @@ impl State {
             tracing::warn!(frame, "no open roll: the frame view does not open");
             return Task::none();
         };
-        let (screen, task) =
+        let (mut screen, task) =
             frame_view::State::open(project.roll.clone(), frame, self.thumbnails.clone());
+        if let Screen::RollGrid(grid) = &self.screen {
+            screen.set_selection(grid.selection().iter().copied().collect());
+        }
         if let Screen::RollGrid(grid) =
             std::mem::replace(&mut self.screen, Screen::FrameView(Box::new(screen)))
         {

@@ -71,13 +71,15 @@ pub struct FrameOverrides {
     pub crop: Option<NormRect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orientation: Option<Orientation>,
-    /// Exposure correction in EV.
+    /// Exposure correction in EV; see `inverso_core::Corrections`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f32>,
-    /// Fine white balance on the blue-yellow axis; 0 = no change.
+    /// Fine white balance on the blue-yellow axis, -1.0 to 1.0; 0 = no
+    /// change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
-    /// Fine white balance on the green-magenta axis; 0 = no change.
+    /// Fine white balance on the green-magenta axis, -1.0 to 1.0; 0 = no
+    /// change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tint: Option<f32>,
     /// Manual film base of this frame (linear camera RGB at the reference
@@ -176,15 +178,6 @@ pub struct Roll {
     /// Change of the detected crop of each frame; see [`CropOffset`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop_offset: Option<CropOffset>,
-    /// Exposure correction of all frames in EV.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub exposure: f32,
-    /// Fine white balance of all frames; see [`FrameOverrides::temperature`].
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub temperature: f32,
-    /// Fine white balance of all frames; see [`FrameOverrides::tint`].
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub tint: f32,
     /// Area with only film base. Without it, the analysis uses a high
     /// percentile of each frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -221,9 +214,6 @@ impl Roll {
             crop: None,
             rotation: 0.0,
             crop_offset: None,
-            exposure: 0.0,
-            temperature: 0.0,
-            tint: 0.0,
             film_base_rect: None,
             end_points: None,
             end_point_percentiles: EndPointPercentiles::default(),

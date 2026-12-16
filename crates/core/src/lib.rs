@@ -2,6 +2,7 @@
 
 pub mod c41;
 pub mod color;
+pub mod corrections;
 pub mod density;
 pub mod film_base;
 pub mod flat_field;
@@ -14,6 +15,7 @@ pub mod tone_curve;
 
 pub use c41::C41Params;
 pub use color::Matrix3;
+pub use corrections::{Corrections, EXPOSURE_RANGE, WHITE_BALANCE_RANGE};
 pub use density::{
     DensityError, DensityHistogram, DensityRange, EndPointPercentiles, density, normalize,
 };

@@ -16,7 +16,10 @@ use iced::widget::{
     text_input, toggler,
 };
 use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Size, Task, Theme, border};
-use inverso_core::{CHANNELS, DensityHistogram, DensityRange, FilmBase, FilmicCurve, ToneCurve};
+use inverso_core::{
+    CHANNELS, Corrections, DensityHistogram, DensityRange, EXPOSURE_RANGE, FilmBase, FilmicCurve,
+    ToneCurve,
+};
 use inverso_engine::{
     Engine, RenderSize, effective_params, format_aspect_ratio, frame_curve, frame_end_points,
 };
@@ -34,7 +37,7 @@ use crate::widgets::curve_editor::{CurveEvent, luminance_bins};
 use crate::widgets::histogram::{Axis, HistogramEvent, Marker, Markers, Scale};
 use crate::widgets::{
     Crop, CropEvent, CropOverlay, CurveEditor, Histogram, ImageView, SampleOverlay, Viewport,
-    rotate_inside, sprocket_band,
+    XyPad, XyPadEvent, on_double_click, rotate_inside, sprocket_band,
 };
 
 /// Long side of the preview render in pixels: sharp on a large screen and
@@ -71,6 +74,12 @@ const MIN_HISTOGRAM_SPAN: f32 = 0.1;
 const CURVE_HEIGHT: f32 = 280.0;
 /// Step of the filmic sliders.
 const FILMIC_STEP: f32 = 0.01;
+/// Step of the exposure slider in EV.
+const EXPOSURE_STEP: f32 = 0.05;
+/// Height of the white balance pad.
+const WHITE_BALANCE_HEIGHT: f32 = 120.0;
+/// The white balance values show from -100 to 100.
+const WHITE_BALANCE_SCALE: f32 = 100.0;
 
 /// The processing stage that the view shows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -149,6 +158,9 @@ pub struct State {
     log_scale: bool,
     /// The tone curve of the frame on screen.
     curve_editor: CurveEditor,
+    /// The frames selected in the roll grid; "Apply to selected" gives
+    /// them the corrections of the frame on screen.
+    selection: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -202,6 +214,20 @@ pub enum Message {
     /// Gives all frames the tone curve of the frame on screen.
     ApplyCurveToRoll,
     ResetCurve,
+    /// The exposure slider moved to this value in EV.
+    ExposureChanged(f32),
+    /// The user released the exposure slider or the white balance pad.
+    CorrectionReleased,
+    ResetExposure,
+    /// Gives all frames the exposure of the frame on screen.
+    ApplyExposureToRoll,
+    WhiteBalance(XyPadEvent),
+    ResetWhiteBalance,
+    /// Gives all frames the white balance of the frame on screen.
+    ApplyWhiteBalanceToRoll,
+    /// Gives the frames selected in the grid the corrections of the frame
+    /// on screen.
+    ApplyCorrectionsToSelected,
 }
 
 impl State {
@@ -246,6 +272,7 @@ impl State {
             dragging_marker: false,
             log_scale: false,
             curve_editor: CurveEditor::default(),
+            selection: Vec::new(),
         };
         let task = state.ask(wanted);
         (state, task)
@@ -442,6 +469,45 @@ impl State {
                     None => Action::None,
                 };
             }
+            Message::ExposureChanged(exposure) => {
+                let frame = self.wanted.frame;
+                return Action::Drag(Command::set_exposure(&self.roll, frame, exposure));
+            }
+            Message::WhiteBalance(XyPadEvent::Moved(value)) => {
+                let frame = self.wanted.frame;
+                let command = Command::set_white_balance(&self.roll, frame, value.x, value.y);
+                return Action::Drag(command);
+            }
+            Message::CorrectionReleased | Message::WhiteBalance(XyPadEvent::Released) => {
+                return Action::DragEnd;
+            }
+            Message::ResetExposure => {
+                return Action::Edit(Command::set_exposure(&self.roll, self.wanted.frame, 0.0));
+            }
+            Message::ResetWhiteBalance => {
+                let frame = self.wanted.frame;
+                return Action::Edit(Command::set_white_balance(&self.roll, frame, 0.0, 0.0));
+            }
+            Message::ApplyExposureToRoll => {
+                return Action::ApplyToRoll {
+                    frame: self.wanted.frame,
+                    build: Command::apply_exposure_to_roll,
+                    question: "All frames of the roll get the exposure of this frame. Continue?",
+                };
+            }
+            Message::ApplyWhiteBalanceToRoll => {
+                return Action::ApplyToRoll {
+                    frame: self.wanted.frame,
+                    build: Command::apply_white_balance_to_roll,
+                    question: "All frames of the roll get the white balance of this frame. \
+                               Continue?",
+                };
+            }
+            Message::ApplyCorrectionsToSelected => {
+                let selection = self.selection.iter().copied();
+                return Command::apply_corrections_to(&self.roll, self.wanted.frame, selection)
+                    .map_or(Action::None, Action::Edit);
+            }
         };
         Action::Run(task)
     }
@@ -470,6 +536,11 @@ impl State {
     /// Index of the frame that the view shows or loads.
     pub fn frame(&self) -> usize {
         self.wanted.frame
+    }
+
+    /// Keeps the frames selected in the roll grid.
+    pub fn set_selection(&mut self, frames: Vec<usize>) {
+        self.selection = frames;
     }
 
     /// Turns the "Paste" button on or off.
@@ -717,6 +788,9 @@ impl State {
             theme::rule(),
             section_label("End points"),
             self.end_point_controls(),
+            theme::rule(),
+            section_label("Corrections"),
+            self.correction_controls(),
             theme::rule(),
             section_label("Tone curve"),
             self.curve_controls(),
@@ -970,6 +1044,97 @@ impl State {
                 end: axis.position(range.end),
             }));
         }
+    }
+
+    /// The exposure slider and the white balance pad of the frame on screen,
+    /// each with its "Apply to roll" and reset buttons, and "Apply to
+    /// selected" when more than one frame is selected in the roll grid.
+    fn correction_controls(&self) -> Element<'_, Message> {
+        let corrections = self.corrections();
+        let has_exposure = corrections.exposure != 0.0;
+        let has_white_balance = corrections.temperature != 0.0 || corrections.tint != 0.0;
+        let exposure = column![
+            value_row("Exposure (EV)", format!("{:+.2}", corrections.exposure)),
+            on_double_click(
+                slider(
+                    EXPOSURE_RANGE.0..=EXPOSURE_RANGE.1,
+                    corrections.exposure,
+                    Message::ExposureChanged
+                )
+                .step(EXPOSURE_STEP)
+                .on_release(Message::CorrectionReleased),
+                Message::ResetExposure,
+            ),
+            row![
+                tool_button(
+                    Icon::Film,
+                    "Apply to roll: all frames get this exposure",
+                    Some(Message::ApplyExposureToRoll),
+                ),
+                tool_button(
+                    Icon::RotateCcw,
+                    "Reset exposure to 0",
+                    has_exposure.then_some(Message::ResetExposure),
+                ),
+            ]
+            .spacing(8),
+        ]
+        .spacing(4);
+        let white_balance = column![
+            value_row(
+                "White balance",
+                format!(
+                    "T {:+.0}  M {:+.0}",
+                    corrections.temperature * WHITE_BALANCE_SCALE,
+                    corrections.tint * WHITE_BALANCE_SCALE
+                ),
+            ),
+            container(on_double_click(
+                XyPad::new(corrections.temperature, corrections.tint)
+                    .view()
+                    .map(Message::WhiteBalance),
+                Message::ResetWhiteBalance,
+            ))
+            .width(Length::Fill)
+            .height(WHITE_BALANCE_HEIGHT)
+            .style(theme::neutral_surround),
+            row![
+                tool_button(
+                    Icon::Film,
+                    "Apply to roll: all frames get this white balance",
+                    Some(Message::ApplyWhiteBalanceToRoll),
+                ),
+                tool_button(
+                    Icon::RotateCcw,
+                    "Reset white balance to 0",
+                    has_white_balance.then_some(Message::ResetWhiteBalance),
+                ),
+            ]
+            .spacing(8),
+        ]
+        .spacing(4);
+        let mut controls = column![
+            exposure,
+            white_balance,
+            text("Horizontal: blue to yellow. Vertical: green to magenta. Double click: reset.")
+                .size(12),
+        ]
+        .spacing(12);
+        if self.selection.len() > 1 {
+            controls = controls.push(wide_icon_button(
+                Icon::Copy,
+                "Apply to selected frames",
+                Some(Message::ApplyCorrectionsToSelected),
+            ));
+        }
+        controls.into()
+    }
+
+    /// The corrections of the frame on screen; zero without a frame.
+    fn corrections(&self) -> Corrections {
+        self.current_frame()
+            .map(|frame| effective_params(&self.roll, frame).corrections)
+            .unwrap_or_default()
     }
 
     /// The tone curve graph of the frame on screen, the filmic sliders, and
@@ -1442,6 +1607,16 @@ fn number_field<'a>(
 
 /// A labeled slider of one filmic parameter with its value. Each move
 /// sends the curve that `with` makes from the new value.
+/// A label with its value at the right.
+fn value_row<'a>(label: &'a str, value: String) -> Element<'a, Message> {
+    row![
+        text(label).size(12),
+        space::horizontal(),
+        text(value).font(MONO).size(12),
+    ]
+    .into()
+}
+
 fn filmic_slider<'a>(
     label: &'a str,
     range: std::ops::RangeInclusive<f32>,
@@ -1449,11 +1624,7 @@ fn filmic_slider<'a>(
     with: impl Fn(f32) -> FilmicCurve + 'a,
 ) -> Element<'a, Message> {
     column![
-        row![
-            text(label).size(12),
-            space::horizontal(),
-            text(format!("{value:.2}")).font(MONO).size(12),
-        ],
+        value_row(label, format!("{value:.2}")),
         slider(range, value, move |value| Message::FilmicChanged(with(
             value
         )))
@@ -1709,6 +1880,45 @@ mod tests {
                 .iter()
                 .all(|frame| frame.overrides.film_base == Some(base))
         );
+    }
+
+    #[test]
+    fn the_white_balance_pad_drags_and_a_double_click_resets() {
+        let (mut state, _) = State::open(roll(2), 1, HashMap::new());
+
+        let moved = Message::WhiteBalance(XyPadEvent::Moved(Point::new(0.5, -0.25)));
+        let Action::Drag(mut command) = state.update(moved) else {
+            panic!("the pad moves as a drag");
+        };
+        command.apply(&mut state.roll);
+        assert_eq!(state.corrections().temperature, 0.5);
+        assert_eq!(state.corrections().tint, -0.25);
+        let Action::Edit(mut reset) = state.update(Message::ResetWhiteBalance) else {
+            panic!("the reset is one undo step");
+        };
+        reset.apply(&mut state.roll);
+
+        assert!(state.roll.frames[1].overrides.is_empty());
+    }
+
+    #[test]
+    fn apply_to_selected_gives_the_selection_the_corrections_of_the_frame() {
+        let (mut state, _) = State::open(roll(4), 0, HashMap::new());
+        state.roll.frames[0].overrides.exposure = Some(0.75);
+        state.set_selection(vec![0, 2, 3]);
+
+        let Action::Edit(mut command) = state.update(Message::ApplyCorrectionsToSelected) else {
+            panic!("apply to selected is one undo step");
+        };
+        command.apply(&mut state.roll);
+
+        let exposures: Vec<_> = state
+            .roll
+            .frames
+            .iter()
+            .map(|f| f.overrides.exposure)
+            .collect();
+        assert_eq!(exposures, [Some(0.75), None, Some(0.75), Some(0.75)]);
     }
 
     #[test]
