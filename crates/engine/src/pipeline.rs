@@ -4,11 +4,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use inverso_core::{
-    C41Params, DEFAULT_BASE_PERCENTILE, DensityHistogram, FlatField, LinearImage, Matrix3,
-    NormRect, OutputColorSpace, OutputTransform, ToneLut, crop_rotate, density, downscale,
-    frame_sample_in_rect, frame_sample_percentile, normalize, rotate_cw90,
+    BwSource, DEFAULT_BASE_PERCENTILE, DensityError, DensityHistogram, EndPointPercentiles,
+    EndPoints, FilmBase, FlatField, LinearImage, MIN_SLIDE_VALUE, Matrix3, NegativeParams,
+    NormRect, OutputColorSpace, OutputTransform, SLIDE_BLACK_PERCENTILE, ToneLut, crop_rotate,
+    density, downscale, frame_sample_in_rect, frame_sample_percentile, gray_world, levels,
+    log_values, normalize, rotate_cw90, slide_end_points,
 };
-use inverso_project::{Frame, Roll};
+use inverso_io::TiffOptions;
+use inverso_project::{BwOutput, FilmType, Frame, Roll};
 
 use crate::error::{EngineError, FrameError};
 use crate::params::{effective_params, frame_curve, frame_end_points};
@@ -92,7 +95,7 @@ impl FrameStats {
 
 /// Factor that brings a scan to the reference exposure of the roll, or 1.0
 /// if one of the two is not known.
-pub(crate) fn exposure_gain(reference: Option<f32>, exposure: Option<f32>) -> f32 {
+pub fn exposure_gain(reference: Option<f32>, exposure: Option<f32>) -> f32 {
     match (reference, exposure) {
         (Some(reference), Some(exposure)) => reference / exposure,
         _ => 1.0,
@@ -100,8 +103,8 @@ pub(crate) fn exposure_gain(reference: Option<f32>, exposure: Option<f32>) -> f3
 }
 
 /// Median of the known scan exposures, or `None` if no scan has one.
-pub(crate) fn reference_exposure<'a>(stats: impl Iterator<Item = &'a FrameStats>) -> Option<f32> {
-    let mut exposures: Vec<f32> = stats.filter_map(|frame| frame.exposure).collect();
+pub fn reference_exposure(exposures: impl Iterator<Item = Option<f32>>) -> Option<f32> {
+    let mut exposures: Vec<f32> = exposures.flatten().collect();
     if exposures.is_empty() {
         return None;
     }
@@ -116,6 +119,7 @@ pub(crate) fn frame_stats(
     flat: Option<&FlatField>,
     frame: &Frame,
     proxy_long_side: usize,
+    process: Process,
 ) -> Result<FrameStats, FrameError> {
     let decoded = inverso_io::decode(&frame.source)?;
     let exposure = decoded.source_info.exposure;
@@ -127,10 +131,10 @@ pub(crate) fn frame_stats(
     if let Some(flat) = flat {
         proxy = flat.apply(&proxy)?;
     }
-    let base_sample = match base_rect {
+    let base_sample = process.usable_sample(match base_rect {
         Some(rect) => frame_sample_in_rect(&proxy, rect),
-        None => frame_sample_percentile(&proxy, DEFAULT_BASE_PERCENTILE),
-    };
+        None => frame_sample_percentile(&proxy, process.base_percentile()),
+    });
     Ok(FrameStats {
         base_sample,
         proxy,
@@ -154,48 +158,159 @@ pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> Line
     }
 }
 
-/// C-41 values of the conversion of `frame`: the manual film base of the
+/// How the frames of a roll are converted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Process {
+    /// Color negative: the density of each camera channel.
+    Color,
+    /// B&W negative: the density of one gray value.
+    Gray(BwSource),
+    /// Slide: linear levels between a black and a white point.
+    Slide,
+}
+
+impl Process {
+    /// The process of the film of `roll`.
+    pub fn of(roll: &Roll) -> Self {
+        match roll.film {
+            FilmType::C41 => Self::Color,
+            FilmType::Bw => Self::Gray(roll.bw_source),
+            FilmType::E6 => Self::Slide,
+        }
+    }
+
+    /// Percentile of a frame that gives its film base sample (the black
+    /// point of a slide) when the roll has no film base area.
+    pub fn base_percentile(self) -> f64 {
+        match self {
+            Self::Slide => SLIDE_BLACK_PERCENTILE,
+            Self::Color | Self::Gray(_) => DEFAULT_BASE_PERCENTILE,
+        }
+    }
+
+    /// `sample` as a film base sample. The black point of a slide can be
+    /// scanner black, zero or below, so it gets a small positive floor.
+    pub fn usable_sample(self, sample: [f32; 3]) -> [f32; 3] {
+        match self {
+            Self::Slide => sample.map(|value| value.max(MIN_SLIDE_VALUE)),
+            Self::Color | Self::Gray(_) => sample,
+        }
+    }
+
+    /// The values of a linear camera RGB image in the space of the end
+    /// points: the density with the film base `base` for a negative (of the
+    /// gray value for B&W), `log10` of the values for a slide.
+    pub fn end_point_values(
+        self,
+        image: &LinearImage,
+        base: &FilmBase,
+        camera_to_xyz: Matrix3,
+    ) -> LinearImage {
+        match self {
+            Self::Color => density(image, base),
+            Self::Gray(source) => density(&source.to_gray(image, camera_to_xyz), base),
+            Self::Slide => log_values(image),
+        }
+    }
+
+    /// The automatic end points of a `histogram` of [`Process::end_point_values`]:
+    /// both percentiles for a negative; for a slide the black point `base`
+    /// and the high percentile as the white point.
+    pub fn end_points(
+        self,
+        base: &FilmBase,
+        histogram: &DensityHistogram,
+        percentiles: EndPointPercentiles,
+    ) -> Result<EndPoints, DensityError> {
+        match self {
+            Self::Slide => slide_end_points(base, histogram, percentiles.high),
+            Self::Color | Self::Gray(_) => {
+                Ok(base.values().like(histogram.end_points(percentiles)?))
+            }
+        }
+    }
+}
+
+/// Conversion values of `frame`: the manual film base (black point) of the
 /// frame, else the automatic one of `params`, and the end points of
-/// [`frame_end_points`] moved by the corrections of the frame.
-pub(crate) fn frame_c41(roll: &Roll, frame: &Frame, params: &C41Params) -> C41Params {
+/// [`frame_end_points`] moved by the corrections of the frame. A slide
+/// frame with gray world gets the white points that make the midtones of
+/// `image` neutral, before the corrections, so the fine white balance
+/// still works on top of it.
+pub(crate) fn frame_negative(
+    roll: &Roll,
+    frame: &Frame,
+    params: &NegativeParams,
+    image: &LinearImage,
+) -> NegativeParams {
     let effective = effective_params(roll, frame);
     let end_points = frame_end_points(roll, frame, params);
-    C41Params {
+    let end_points = match Process::of(roll) {
+        Process::Slide if effective.gray_world => effective
+            .corrections
+            .shift_slide_points(&gray_world(image, &end_points)),
+        Process::Slide => effective.corrections.shift_slide_points(&end_points),
+        Process::Color | Process::Gray(_) => effective.corrections.shift_end_points(&end_points),
+    };
+    NegativeParams {
         film_base: effective.film_base.unwrap_or(params.film_base),
-        end_points: effective.corrections.shift_end_points(&end_points),
+        end_points,
         ..*params
     }
 }
 
 /// Converts a flat-fielded, cropped, and resized scan to the final image:
-/// encoded output values in 0.0–1.0. With `histogram`, the densities of the
-/// scan are also added to it.
+/// encoded output values in 0.0–1.0. A B&W conversion uses only the gray
+/// value, and the image has three equal channels. With `histogram`, the
+/// values of the scan in the space of the end points are also added to it.
 pub(crate) fn convert(
-    params: &C41Params,
+    params: &NegativeParams,
     curve: &ToneLut,
     image: &LinearImage,
     camera_to_xyz: Matrix3,
+    process: Process,
     histogram: Option<&mut DensityHistogram>,
 ) -> LinearImage {
-    let density = density(image, &params.film_base);
-    if let Some(histogram) = histogram {
-        histogram.add(&density);
-    }
-    let normalized = normalize(&density, &params.end_points);
-    OutputTransform::new(camera_to_xyz, OUTPUT_SPACE).render(&normalized, curve)
+    let normalized = match process {
+        // The slide levels need the linear values, so the log values are
+        // made only for the histogram.
+        Process::Slide => {
+            if let Some(histogram) = histogram {
+                histogram.add(&log_values(image));
+            }
+            levels(image, &params.end_points)
+        }
+        Process::Color | Process::Gray(_) => {
+            let density = process.end_point_values(image, &params.film_base, camera_to_xyz);
+            if let Some(histogram) = histogram {
+                histogram.add(&density);
+            }
+            normalize(&density, &params.end_points)
+        }
+    };
+    let transform = match process {
+        Process::Gray(_) => OutputTransform::gray(OUTPUT_SPACE),
+        Process::Color | Process::Slide => OutputTransform::new(camera_to_xyz, OUTPUT_SPACE),
+    };
+    transform.render(&normalized, curve)
 }
 
 /// Everything that the conversion of a frame needs from an analyzed roll.
 pub(crate) struct Pipeline<'a> {
     roll: &'a Roll,
-    params: C41Params,
+    params: NegativeParams,
     flat: Option<Arc<FlatField>>,
 }
 
 impl<'a> Pipeline<'a> {
-    /// Prepares the conversion with the flat field of the roll.
+    /// Prepares the conversion with the flat field of the roll. An analysis
+    /// of another film type (color for a B&W roll, or the reverse) counts as
+    /// no analysis.
     pub fn new(roll: &'a Roll, flat: Option<Arc<FlatField>>) -> Result<Self, EngineError> {
-        let params = roll.c41.ok_or(EngineError::NotAnalyzed)?;
+        let params = roll
+            .negative
+            .filter(|params| params.film_base.is_gray() == roll.film.is_gray())
+            .ok_or(EngineError::NotAnalyzed)?;
         Ok(Self { roll, params, flat })
     }
 
@@ -221,21 +336,39 @@ impl<'a> Pipeline<'a> {
             image = flat.apply(&image)?;
         }
         let mut rendered = Rendered::new(crop_frame(self.roll, frame, image), size);
-        // A film base with 1 / gain the light is the same as the image with
-        // gain times the light, without a copy of the image.
-        let frame_params = frame_c41(self.roll, frame, &self.params);
-        let params = C41Params {
-            film_base: frame_params.film_base.scaled(1.0 / gain),
-            ..frame_params
+        let process = Process::of(self.roll);
+        // A slide has no film base to scale, so the image gets the gain.
+        if process == Process::Slide && gain != 1.0 {
+            rendered.image = rendered.image.scaled(gain);
+        }
+        let frame_params = frame_negative(self.roll, frame, &self.params, &rendered.image);
+        let params = match process {
+            Process::Slide => frame_params,
+            // A film base with 1 / gain the light is the same as the image
+            // with gain times the light, without a copy of the image.
+            Process::Color | Process::Gray(_) => NegativeParams {
+                film_base: frame_params.film_base.scaled(1.0 / gain),
+                ..frame_params
+            },
         };
         rendered.image = convert(
             &params,
             &frame_curve(self.roll, frame).lut(),
             &rendered.image,
             camera_to_xyz,
+            process,
             histogram,
         );
         Ok(rendered)
+    }
+
+    /// TIFF settings of the export: one gray channel for a B&W roll with
+    /// the grayscale output.
+    pub fn tiff_options(&self) -> TiffOptions {
+        TiffOptions {
+            gray: self.roll.film.is_gray() && self.roll.bw_output == BwOutput::Gray,
+            ..TiffOptions::default()
+        }
     }
 
     /// Input files of the frame, which the export must never replace.
@@ -248,16 +381,21 @@ impl<'a> Pipeline<'a> {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::{Corrections, DensityRange, FilmBase};
+    use inverso_core::{Corrections, DensityRange, EndPoints};
     use inverso_project::{FilmFormat, FilmType};
 
     use super::*;
 
+    /// A one-pixel image for the conversion values that need no image.
+    fn pixel() -> LinearImage {
+        LinearImage::try_new(1, 1, vec![0.5; 3]).unwrap()
+    }
+
     #[test]
     fn frame_end_points_prefer_manual_then_the_frame_then_the_roll() {
-        let params = C41Params {
+        let params = NegativeParams {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
-            end_points: [DensityRange::new(0.1, 2.0); 3],
+            end_points: EndPoints::Rgb([DensityRange::new(0.1, 2.0); 3]),
             reference_exposure: None,
         };
         let mut roll = Roll::new(
@@ -266,47 +404,50 @@ mod tests {
             vec![Frame::new(1, "1.raf"), Frame::new(2, "2.raf")],
         );
         let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
-        let manual = [DensityRange::new(0.2, 1.5); 3];
+        let manual = EndPoints::Rgb([DensityRange::new(0.2, 1.5); 3]);
         roll.frames[0].overrides.film_base = Some(base);
         roll.frames[1].overrides.film_base = Some(base);
         roll.frames[1].overrides.end_points = Some(manual);
 
-        let rebased = frame_c41(&roll, &roll.frames[0], &params);
-        let kept = frame_c41(&roll, &roll.frames[1], &params);
+        let rebased = frame_negative(&roll, &roll.frames[0], &params, &pixel());
+        let kept = frame_negative(&roll, &roll.frames[1], &params, &pixel());
 
-        assert_eq!(rebased.end_points, [DensityRange::new(0.0, 2.0); 3]);
+        assert_eq!(
+            rebased.end_points,
+            EndPoints::Rgb([DensityRange::new(0.0, 2.0); 3])
+        );
         // The end points found with a manual base win over manual roll ones.
         roll.end_points = Some(manual);
         assert_eq!(
-            frame_c41(&roll, &roll.frames[0], &params).end_points,
+            frame_negative(&roll, &roll.frames[0], &params, &pixel()).end_points,
             rebased.end_points
         );
         roll.end_points = None;
         assert_eq!(kept.end_points, manual);
         roll.frames[0].overrides.film_base = None;
         assert_eq!(
-            frame_c41(&roll, &roll.frames[0], &params).end_points,
+            frame_negative(&roll, &roll.frames[0], &params, &pixel()).end_points,
             params.end_points
         );
         // The frame's own automatic end points replace the roll ones and
         // follow its film base too.
-        roll.frames[0].auto_end_points = Some([DensityRange::new(0.05, 1.2); 3]);
+        roll.frames[0].auto_end_points = Some(EndPoints::Rgb([DensityRange::new(0.05, 1.2); 3]));
         assert_eq!(
-            frame_c41(&roll, &roll.frames[0], &params).end_points,
-            [DensityRange::new(0.05, 1.2); 3]
+            frame_negative(&roll, &roll.frames[0], &params, &pixel()).end_points,
+            EndPoints::Rgb([DensityRange::new(0.05, 1.2); 3])
         );
         roll.frames[0].overrides.film_base = Some(base);
         assert_eq!(
-            frame_c41(&roll, &roll.frames[0], &params).end_points,
-            [DensityRange::new(0.0, 1.2); 3]
+            frame_negative(&roll, &roll.frames[0], &params, &pixel()).end_points,
+            EndPoints::Rgb([DensityRange::new(0.0, 1.2); 3])
         );
     }
 
     #[test]
     fn frame_corrections_move_the_end_points() {
-        let params = C41Params {
+        let params = NegativeParams {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
-            end_points: [DensityRange::new(0.1, 2.0); 3],
+            end_points: EndPoints::Rgb([DensityRange::new(0.1, 2.0); 3]),
             reference_exposure: None,
         };
         let mut roll = Roll::new(
@@ -316,7 +457,7 @@ mod tests {
         );
         roll.frames[0].overrides.exposure = Some(1.0);
 
-        let shifted = frame_c41(&roll, &roll.frames[0], &params).end_points;
+        let shifted = frame_negative(&roll, &roll.frames[0], &params, &pixel()).end_points;
 
         let expected = Corrections {
             exposure: 1.0,
@@ -342,7 +483,7 @@ mod tests {
             stats(Some(0.008), 0.4),
             stats(Some(0.004), 0.2),
         ];
-        let reference = reference_exposure(frames.iter());
+        let reference = reference_exposure(frames.iter().map(|frame| frame.exposure));
         assert_eq!(reference, Some(0.004));
         for frame in &mut frames {
             frame.normalize_exposure(reference);
@@ -355,6 +496,6 @@ mod tests {
     fn a_scan_without_exposure_is_not_scaled() {
         assert_eq!(exposure_gain(Some(0.004), None), 1.0);
         assert_eq!(exposure_gain(None, Some(0.004)), 1.0);
-        assert_eq!(reference_exposure([stats(None, 0.2)].iter()), None);
+        assert_eq!(reference_exposure([None].into_iter()), None);
     }
 }

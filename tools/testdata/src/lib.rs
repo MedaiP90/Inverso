@@ -82,6 +82,10 @@ pub struct FrameInfo {
     pub source_file: String,
     /// Camera-to-XYZ matrix of the source, row-major.
     pub camera_to_xyz: [[f32; 3]; 3],
+    /// Scan exposure from the metadata of the source, as the engine reads
+    /// it. `None` if the source has none (older sidecars too).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposure: Option<f32>,
 }
 
 /// Reference annotations of one roll (`annotations.json`).
@@ -258,6 +262,7 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             source_file: "DSCF0001.RAF".into(),
             camera_to_xyz: [[0.5, 0.3, 0.2], [0.2, 0.7, 0.1], [0.0, 0.1, 0.9]],
+            exposure: Some(0.8),
         };
         assert_eq!(round_trip("frame", &frame), frame);
     }

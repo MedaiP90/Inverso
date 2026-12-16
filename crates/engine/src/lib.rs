@@ -9,19 +9,19 @@ use std::path::Path;
 
 pub use engine::{
     Analysis, Engine, EngineOptions, ExportReport, Progress, Step, detect_images,
-    format_aspect_ratio,
+    format_aspect_ratio, frame_format,
 };
 pub use error::{EngineError, FrameError, FrameFailure};
 pub use inverso_detect::{
-    ConfidenceFactors, DetectParams, DetectionFlag, FrameGeometry, FrameMasks, Mask, Polarity,
-    RollDetection, RollMedians, Side,
+    ConfidenceFactors, DetectParams, DetectionFlag, FrameFormat, FrameGeometry, FrameMasks, Mask,
+    Polarity, RollDetection, RollMedians, Side,
 };
 pub use inverso_io::{
     DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,
     probe,
 };
 pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_end_points};
-pub use pipeline::{RenderSize, Rendered};
+pub use pipeline::{RenderSize, Rendered, exposure_gain, reference_exposure};
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.
 ///

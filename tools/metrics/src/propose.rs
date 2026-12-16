@@ -108,6 +108,7 @@ mod tests {
                 notes: String::new(),
             },
             proxies: vec!["frames/01.tif".into(), "frames/02.tif".into()],
+            exposures: vec![None, None],
         };
 
         let annotations = to_annotations(&roll, &[None, Some(geometry(-0.4))]);

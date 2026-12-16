@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use inverso_engine::{FrameMasks, RollDetection};
 use inverso_project::{FilmFormat, FilmType, Frame, Roll};
-use inverso_testdata::{Process, RollInfo, read_json, read_proxy};
+use inverso_testdata::{FrameInfo, Process, RollInfo, read_json, read_proxy};
 
 /// One roll folder of the dataset: its proxies, sorted by name.
 #[derive(Debug)]
@@ -16,6 +16,8 @@ pub struct DatasetRoll {
     pub info: RollInfo,
     /// Proxy files (`frames/<n>.tif`), sorted by name.
     pub proxies: Vec<PathBuf>,
+    /// Scan exposure of each proxy, from its sidecar.
+    pub exposures: Vec<Option<f32>>,
 }
 
 impl DatasetRoll {
@@ -23,15 +25,21 @@ impl DatasetRoll {
     ///
     /// # Errors
     ///
-    /// Returns an error if `roll.json` or the `frames/` folder cannot be read.
+    /// Returns an error if `roll.json`, the `frames/` folder, or a sidecar
+    /// cannot be read.
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
         let info: RollInfo = read_json(&dir.join("roll.json"))?;
         let proxies = sorted_files(&dir.join("frames"), "tif")?;
+        let exposures = proxies
+            .iter()
+            .map(|proxy| Ok(read_json::<FrameInfo>(&proxy.with_extension("json"))?.exposure))
+            .collect::<anyhow::Result<_>>()?;
         Ok(Self {
             id: file_name(dir),
             dir: dir.to_owned(),
             info,
             proxies,
+            exposures,
         })
     }
 
@@ -66,11 +74,29 @@ impl DatasetRoll {
             .zip(1..)
             .map(|(path, number)| Frame::new(number, path))
             .collect();
-        Ok(Roll::new(film, FilmFormat::Mm35, frames))
+        Ok(Roll::new(film, self.film_format()?, frames))
+    }
+
+    /// The project format of the free-text format of `roll.json`: `35mm`,
+    /// `120 6x4.5`, `120 6x6`, `120 6x7`, or `120 6x9`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for another text.
+    pub fn film_format(&self) -> anyhow::Result<FilmFormat> {
+        Ok(match self.info.format.trim().to_lowercase().as_str() {
+            "35mm" => FilmFormat::Mm35,
+            "120 6x4.5" => FilmFormat::Mm645,
+            "120 6x6" => FilmFormat::Mm66,
+            "120 6x7" => FilmFormat::Mm67,
+            "120 6x9" => FilmFormat::Mm69,
+            other => bail!("roll {}: unknown film format {other:?}", self.id),
+        })
     }
 
     /// Runs the roll detection of the engine analysis on the proxies. It
-    /// also returns the final masks of each frame.
+    /// also returns the final masks of each frame. Like the engine, it
+    /// brings each proxy to the median scan exposure of the roll first.
     ///
     /// A proxy that cannot be read is logged and gets no geometry.
     ///
@@ -78,15 +104,18 @@ impl DatasetRoll {
     ///
     /// Returns an error if the engine does not support the film process.
     pub fn detect(&self) -> anyhow::Result<(RollDetection, Vec<Option<FrameMasks>>)> {
+        let reference = inverso_engine::reference_exposure(self.exposures.iter().copied());
         Ok(inverso_engine::detect_images(
             &self.project_roll()?,
             |index| {
                 let path = &self.proxies[index];
+                let gain = inverso_engine::exposure_gain(reference, self.exposures[index]);
                 read_proxy(path)
                     .inspect_err(
                         |error| tracing::warn!(path = %path.display(), %error, "frame skipped"),
                     )
                     .ok()
+                    .map(|image| image.scaled(gain))
             },
         ))
     }

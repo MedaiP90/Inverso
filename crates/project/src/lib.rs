@@ -4,7 +4,8 @@ mod file;
 mod roll;
 
 pub use file::{PROJECT_FILE_NAME, ProjectError, SCHEMA_VERSION, load, save};
-pub use inverso_core::NormRect;
+pub use inverso_core::{BwSource, NormRect};
 pub use roll::{
-    CropOffset, DustCorrections, FilmFormat, FilmType, Frame, FrameOverrides, Orientation, Roll,
+    BwOutput, CropOffset, DustCorrections, FilmFormat, FilmType, Frame, FrameOverrides,
+    Orientation, Roll,
 };

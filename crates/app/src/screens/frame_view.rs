@@ -17,8 +17,8 @@ use iced::widget::{
 };
 use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Size, Task, Theme, border};
 use inverso_core::{
-    CHANNELS, Corrections, DensityHistogram, DensityRange, EXPOSURE_RANGE, FilmBase, FilmicCurve,
-    ToneCurve,
+    CHANNELS, Corrections, DensityHistogram, DensityRange, EXPOSURE_RANGE, EndPoints, FilmBase,
+    FilmicCurve, PerChannel, ToneCurve,
 };
 use inverso_engine::{
     Engine, RenderSize, effective_params, format_aspect_ratio, frame_curve, frame_end_points,
@@ -225,6 +225,10 @@ pub enum Message {
     ResetWhiteBalance,
     /// Gives all frames the white balance of the frame on screen.
     ApplyWhiteBalanceToRoll,
+    /// Turns the gray world of the slide frame on screen on or off (reset).
+    GrayWorldToggled(bool),
+    /// Gives all frames the gray-world setting of the frame on screen.
+    ApplyGrayWorldToRoll,
     /// Gives the frames selected in the grid the corrections of the frame
     /// on screen.
     ApplyCorrectionsToSelected,
@@ -396,7 +400,11 @@ impl State {
                 return Action::ApplyToRoll {
                     frame: self.wanted.frame,
                     build: Command::apply_film_base_to_roll,
-                    question: "All frames of the roll get the film base of this frame. Continue?",
+                    question: if self.roll.film.is_slide() {
+                        "All frames of the roll get the black point of this frame. Continue?"
+                    } else {
+                        "All frames of the roll get the film base of this frame. Continue?"
+                    },
                 };
             }
             Message::ResetFilmBase => {
@@ -408,11 +416,13 @@ impl State {
                 };
                 self.dragging_marker = true;
                 let density = axis.value(moved.position);
-                let range = &mut points[moved.channel];
+                let mut ranges = points.channels();
+                let range = &mut ranges[moved.channel];
                 match moved.marker {
                     Marker::Start => range.start = density,
                     Marker::End => range.end = density,
                 }
+                points = points.like(ranges);
                 let frame = Some(self.wanted.frame);
                 return Action::Drag(Command::set_end_points(&self.roll, frame, Some(points)));
             }
@@ -500,6 +510,17 @@ impl State {
                     frame: self.wanted.frame,
                     build: Command::apply_white_balance_to_roll,
                     question: "All frames of the roll get the white balance of this frame. \
+                               Continue?",
+                };
+            }
+            Message::GrayWorldToggled(on) => {
+                return Action::Edit(Command::set_gray_world(&self.roll, self.wanted.frame, on));
+            }
+            Message::ApplyGrayWorldToRoll => {
+                return Action::ApplyToRoll {
+                    frame: self.wanted.frame,
+                    build: Command::apply_gray_world_to_roll,
+                    question: "All frames of the roll get the gray-world setting of this frame. \
                                Continue?",
                 };
             }
@@ -684,6 +705,10 @@ impl State {
             Request {
                 stage: Stage::Before,
                 ..
+            } if self.roll.film.is_slide() => format!("Loading scan of frame {number}…"),
+            Request {
+                stage: Stage::Before,
+                ..
             } => format!("Loading negative of frame {number}…"),
             Request {
                 stage: Stage::After,
@@ -714,7 +739,15 @@ impl State {
         .spacing(10)
         .align_y(iced::Center);
         let stage = row![
-            segment("Negative", before, Message::BeforeToggled(true)),
+            segment(
+                if self.roll.film.is_slide() {
+                    "Scan"
+                } else {
+                    "Negative"
+                },
+                before,
+                Message::BeforeToggled(true),
+            ),
             segment("Print", !before, Message::BeforeToggled(false)),
         ]
         .spacing(4)
@@ -760,6 +793,7 @@ impl State {
     /// The editing tools of the frame.
     fn panel(&self) -> Element<'_, Message> {
         let before = self.wanted.stage == Stage::Before;
+        let slide = self.roll.film.is_slide();
         let panel = column![
             section_label("View"),
             row![
@@ -776,17 +810,29 @@ impl State {
             negative_only(
                 before,
                 column![self.crop_controls(), self.detection_check()].spacing(14),
-                "The crop shows only on the negative.",
+                if slide {
+                    "The crop shows only on the scan."
+                } else {
+                    "The crop shows only on the negative."
+                },
             ),
             theme::rule(),
-            section_label("Film base"),
+            section_label(if slide { "Black point" } else { "Film base" }),
             negative_only(
                 before,
                 self.film_base_controls(),
-                "The film base is picked on the negative.",
+                if slide {
+                    "The black point is picked on the scan."
+                } else {
+                    "The film base is picked on the negative."
+                },
             ),
             theme::rule(),
-            section_label("End points"),
+            section_label(if slide {
+                "Black and white points"
+            } else {
+                "End points"
+            }),
             self.end_point_controls(),
             theme::rule(),
             section_label("Corrections"),
@@ -835,7 +881,7 @@ impl State {
     /// The film base swatch and values, the eyedropper, and the reset. The
     /// eyedropper works on the negative of the frame on screen.
     fn film_base_controls(&self) -> Element<'_, Message> {
-        let Some(automatic) = self.roll.c41.map(|params| params.film_base) else {
+        let Some(automatic) = self.roll.negative.map(|params| params.film_base) else {
             return text("The roll is not analyzed.").size(12).into();
         };
         let frame_base = self
@@ -845,16 +891,18 @@ impl State {
             Some(base) => (base, "Manual"),
             None => (automatic, "Automatic"),
         };
-        let [r, g, b] = base.rgb();
-        let [red, green, blue] = to_display_rgb(base.rgb());
+        // A gray base gives three equal channels: a gray swatch.
+        let [red, green, blue] = to_display_rgb(base.channels());
         let swatch = container(space())
             .width(SWATCH.width)
             .height(SWATCH.height)
             .style(theme::swatch(Color::from_rgb8(red, green, blue)));
+        let base_text = match base.values() {
+            PerChannel::Rgb([r, g, b]) => format!("R {r:.3}  G {g:.3}  B {b:.3}"),
+            PerChannel::Gray(gray) => format!("Gray {gray:.3}"),
+        };
         let values = column![
-            text(format!("R {r:.3}  G {g:.3}  B {b:.3}"))
-                .font(MONO)
-                .size(12),
+            text(base_text).font(MONO).size(12),
             text(source).size(12).color(MUTED),
         ]
         .spacing(4);
@@ -863,12 +911,17 @@ impl State {
             .frames
             .iter()
             .any(|frame| frame.overrides.film_base != frame_base);
-        let hint = if self.sampling {
-            "Measuring the film base…"
-        } else if self.eyedropper {
-            "Drag a rectangle on clear film base, for example between the frames."
-        } else {
-            "Pick a new film base on the negative."
+        // A slide has no film base: the same value is its black point.
+        let slide = self.roll.film.is_slide();
+        let hint = match (self.sampling, self.eyedropper, slide) {
+            (true, _, false) => "Measuring the film base…",
+            (true, _, true) => "Measuring the black point…",
+            (false, true, false) => {
+                "Drag a rectangle on clear film base, for example between the frames."
+            }
+            (false, true, true) => "Drag a rectangle on the dark border, outside the image.",
+            (false, false, false) => "Pick a new film base on the negative.",
+            (false, false, true) => "Pick a new black point on the scan.",
         };
         let buttons = row![
             // While the eyedropper is on, the button stops it.
@@ -881,14 +934,22 @@ impl State {
             } else {
                 tool_button(
                     Icon::Pipette,
-                    "Pick the film base on the negative",
+                    if slide {
+                        "Pick the black point on the scan"
+                    } else {
+                        "Pick the film base on the negative"
+                    },
                     self.can_sample()
                         .then_some(Message::EyedropperToggled(true)),
                 )
             },
             tool_button(
                 Icon::Film,
-                "Apply to roll: all frames get this film base",
+                if slide {
+                    "Apply to roll: all frames get this black point"
+                } else {
+                    "Apply to roll: all frames get this film base"
+                },
                 roll_differs.then_some(Message::ApplyFilmBaseToRoll),
             ),
             tool_button(
@@ -907,8 +968,14 @@ impl State {
         if frame_base.is_some() && base.is_far_from(&automatic) {
             controls = controls.push(
                 container(
-                    text("Far from the automatic film base. Make sure that the area has only film base.")
-                        .size(12),
+                    text(if slide {
+                        "Far from the automatic black point. Make sure that the area has only the \
+                         dark border."
+                    } else {
+                        "Far from the automatic film base. Make sure that the area has only film \
+                         base."
+                    })
+                    .size(12),
                 )
                 .padding([4, 6])
                 .style(container::warning),
@@ -920,7 +987,7 @@ impl State {
     /// The eyedropper needs the negative of the frame on screen and the
     /// reference exposure of an analyzed roll.
     fn can_sample(&self) -> bool {
-        !self.sampling && self.roll.c41.is_some() && self.scan_size().is_some()
+        !self.sampling && self.roll.negative.is_some() && self.scan_size().is_some()
     }
 
     /// The density histogram of the frame on screen with the end point
@@ -935,8 +1002,10 @@ impl State {
         let measured = self
             .current_frame()
             .is_some_and(|frame| frame.auto_end_points.is_some());
+        let slide = self.roll.film.is_slide();
         let source = match (frame_points, self.roll.end_points) {
             (Some(_), _) => "Manual, this frame",
+            (None, _) if has_base && slide => "Automatic, from the black point",
             (None, _) if has_base => "Automatic, from the film base",
             (None, Some(_)) => "Manual, roll",
             (None, None) if measured => "Automatic, this frame",
@@ -953,10 +1022,24 @@ impl State {
             )
             .into()
         };
+        let names: &[&str] = if points.is_gray() {
+            &["Gray"]
+        } else {
+            &["R", "G", "B"]
+        };
         let values = points
+            .channels()
             .iter()
-            .zip(["R", "G", "B"])
-            .map(|(range, name)| format!("{name} {:.2}–{:.2}", range.start, range.end))
+            .zip(names)
+            .map(|(range, name)| {
+                if slide {
+                    // The slide points are log10 values; the linear values are easier to read.
+                    let (black, white) = (10f32.powf(range.start), 10f32.powf(range.end));
+                    format!("{name} {black:.3}–{white:.2}")
+                } else {
+                    format!("{name} {:.2}–{:.2}", range.start, range.end)
+                }
+            })
             .collect::<Vec<_>>()
             .join("  ");
         column![
@@ -976,7 +1059,12 @@ impl State {
                 reset.map_or("Reset end points", |(_, tip)| tip),
                 reset.map(|_| Message::ResetEndPoints),
             ),
-            text("Drag a marker to move the start or the end of a channel of this frame.").size(12),
+            text(if slide {
+                "Drag a marker to move the black or the white point of a channel of this frame."
+            } else {
+                "Drag a marker to move the start or the end of a channel of this frame."
+            })
+            .size(12),
         ]
         .spacing(8)
         .into()
@@ -993,8 +1081,8 @@ impl State {
 
     /// The end points that the frame on screen uses: its own, else the
     /// roll ones, else the automatic ones.
-    fn end_points(&self) -> Option<[DensityRange; CHANNELS]> {
-        let params = self.roll.c41?;
+    fn end_points(&self) -> Option<EndPoints> {
+        let params = self.roll.negative?;
         Some(frame_end_points(&self.roll, self.current_frame()?, &params))
     }
 
@@ -1027,7 +1115,7 @@ impl State {
             .as_ref()
             .filter(|(frame, _)| *frame == self.wanted.frame);
         if let Some((frame, histogram)) = density.filter(|_| !self.dragging_marker) {
-            let mut axis = density_axis(histogram, &points);
+            let mut axis = density_axis(histogram, &points.channels());
             if let Some(old) = self.axis.filter(|_| self.axis_frame == Some(*frame)) {
                 axis = Axis {
                     min: axis.min.min(old.min),
@@ -1038,11 +1126,13 @@ impl State {
             self.axis = Some(axis);
             self.axis_frame = Some(*frame);
         }
+        self.histogram.set_gray(points.is_gray());
         if let Some(axis) = self.axis {
-            self.histogram.set_markers(points.map(|range| Markers {
-                start: axis.position(range.start),
-                end: axis.position(range.end),
-            }));
+            self.histogram
+                .set_markers(points.channels().map(|range| Markers {
+                    start: axis.position(range.start),
+                    end: axis.position(range.end),
+                }));
         }
     }
 
@@ -1113,13 +1203,53 @@ impl State {
             .spacing(8),
         ]
         .spacing(4);
-        let mut controls = column![
-            exposure,
-            white_balance,
-            text("Horizontal: blue to yellow. Vertical: green to magenta. Double click: reset.")
-                .size(12),
+        let gray_world = self
+            .current_frame()
+            .is_some_and(|frame| effective_params(&self.roll, frame).gray_world);
+        let gray_world = column![
+            value_row(
+                "Gray world",
+                if gray_world { "On" } else { "Off" }.to_owned()
+            ),
+            row![
+                tool_button(
+                    Icon::Scale,
+                    "Gray world: make the midtones neutral",
+                    (!gray_world).then_some(Message::GrayWorldToggled(true)),
+                ),
+                tool_button(
+                    Icon::Film,
+                    "Apply to roll: all frames get this gray-world setting",
+                    Some(Message::ApplyGrayWorldToRoll),
+                ),
+                tool_button(
+                    Icon::RotateCcw,
+                    "Reset gray world to off",
+                    gray_world.then_some(Message::GrayWorldToggled(false)),
+                ),
+            ]
+            .spacing(8),
         ]
+        .spacing(4);
+        // White balance has no meaning for a B&W film.
+        let mut controls = if self.roll.film.is_gray() {
+            column![exposure, text("Double click: reset.").size(12)]
+        } else {
+            column![
+                exposure,
+                white_balance,
+                text(
+                    "Horizontal: blue to yellow. Vertical: green to magenta. Double click: reset."
+                )
+                .size(12),
+            ]
+        }
         .spacing(12);
+        // Gray world makes the midtones of a slide neutral; a negative gets
+        // its balance from the film base and the end points.
+        if self.roll.film.is_slide() {
+            controls = controls.push(gray_world);
+        }
         if self.selection.len() > 1 {
             controls = controls.push(wide_icon_button(
                 Icon::Copy,
@@ -1676,7 +1806,7 @@ fn loading_badge<'a>(label: String) -> Element<'a, Message> {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::{C41Params, FilmBase, LinearImage, NormRect};
+    use inverso_core::{FilmBase, LinearImage, NegativeParams, NormRect};
     use inverso_project::{FilmFormat, FilmType, Frame};
 
     use crate::widgets::histogram::MarkerMoved;
@@ -1718,9 +1848,9 @@ mod tests {
 
     fn analyzed_roll(frames: u32) -> Roll {
         let mut roll = roll(frames);
-        roll.c41 = Some(C41Params {
+        roll.negative = Some(NegativeParams {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
-            end_points: [DensityRange::new(0.2, 2.0); CHANNELS],
+            end_points: EndPoints::Rgb([DensityRange::new(0.2, 2.0); CHANNELS]),
             reference_exposure: None,
         });
         roll
@@ -1883,6 +2013,36 @@ mod tests {
     }
 
     #[test]
+    fn gray_world_toggles_on_the_frame_and_applies_to_the_roll() {
+        let (mut state, _) = State::open(roll(3), 1, HashMap::new());
+
+        let Action::Edit(mut on) = state.update(Message::GrayWorldToggled(true)) else {
+            panic!("the toggle is one undo step");
+        };
+        on.apply(&mut state.roll);
+        assert_eq!(state.roll.frames[1].overrides.gray_world, Some(true));
+        assert_eq!(state.roll.frames[0].overrides.gray_world, None);
+        let Action::ApplyToRoll { frame, build, .. } = state.update(Message::ApplyGrayWorldToRoll)
+        else {
+            panic!("apply to roll asks the user first");
+        };
+        build(&state.roll, frame).unwrap().apply(&mut state.roll);
+        assert!(
+            state
+                .roll
+                .frames
+                .iter()
+                .all(|frame| frame.overrides.gray_world == Some(true))
+        );
+        let Action::Edit(mut off) = state.update(Message::GrayWorldToggled(false)) else {
+            panic!("the toggle is one undo step");
+        };
+        off.apply(&mut state.roll);
+
+        assert!(state.roll.frames[1].overrides.is_empty());
+    }
+
+    #[test]
     fn the_white_balance_pad_drags_and_a_double_click_resets() {
         let (mut state, _) = State::open(roll(2), 1, HashMap::new());
 
@@ -1950,7 +2110,7 @@ mod tests {
         state.density = Some((1, histogram(2.0)));
         state.wanted.frame = 1;
         state.refresh_histogram();
-        let fresh = density_axis(&histogram(2.0), &state.end_points().unwrap());
+        let fresh = density_axis(&histogram(2.0), &state.end_points().unwrap().channels());
         let axis = state.axis.unwrap();
         assert_eq!((axis.min, axis.max), (fresh.min, fresh.max));
     }
@@ -1996,7 +2156,11 @@ mod tests {
         // A new render during the drag does not move the axis.
         let _ = state.update(rendered(request(1, Stage::After, false)));
 
-        let points = state.roll.frames[1].overrides.end_points.unwrap();
+        let points = state.roll.frames[1]
+            .overrides
+            .end_points
+            .unwrap()
+            .channels();
         assert!((points[0].end - axis.value(0.9)).abs() < 1e-5);
         assert_eq!(points[1], DensityRange::new(0.2, 2.0));
         assert_eq!(state.roll.end_points, None);
@@ -2010,7 +2174,7 @@ mod tests {
     #[test]
     fn reset_end_points_clears_the_frame_first_then_the_roll() {
         let mut roll = analyzed_roll(2);
-        let points = Some([DensityRange::new(0.3, 1.5); CHANNELS]);
+        let points = Some(EndPoints::Rgb([DensityRange::new(0.3, 1.5); CHANNELS]));
         roll.end_points = points;
         roll.frames[0].overrides.end_points = points;
         let (mut state, _) = State::open(roll, 0, HashMap::new());

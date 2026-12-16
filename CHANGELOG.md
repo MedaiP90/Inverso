@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0-alpha.1] - 2026-12-16
+
+Black-and-white negatives, E-6 slides, and 120 film formats.
+
+### Added
+
+- Black-and-white negatives: gray film base and end points, export as a
+  16-bit grayscale TIFF with a gray ICC profile or as RGB, and a choice of
+  the camera value (luminance or the green channel). In the CLI:
+  `--type bw`, `--bw-output gray|rgb`, `--bw-channel luminance|green`.
+- E-6 color slides: black and white points from the dark slide border or
+  a film base area, linear levels, and an optional gray-world white
+  balance for each frame. In the CLI: `--type e6`, `--gray-world`.
+- 120 film formats 6x4.5, 6x6, 6x7, and 6x9, selected in the roll
+  settings. Frames that do not match the format get the "Check" badge. In
+  the CLI: `--format 35mm|6x45|6x6|6x7|6x9`.
+- The frame detection works on B&W negatives and on slides (dark rebate,
+  bright image area).
+
+### Changed
+
+- The expected aspect ratios of the 120 formats come from the real image
+  areas of the cameras: for example 6x7 is 1.24 (56 × 70 mm), not 6:7.
+- The project file has format version 4. Older files open; older versions
+  of Inverso do not open the new files.
+
+### Known limitations
+
+- File drag and drop does not work on native Wayland.
+- The frame detection is not yet checked on real 120 scans or real E-6
+  slides. 120 scans in more than one part are not supported.
+- Export from the app, dust removal, and orientation edits come in later
+  versions.
+
 ## [0.2.0-alpha.1] - 2026-12-16
 
 Color and tone corrections per frame: film base, density end points, tone
@@ -173,7 +207,8 @@ Packages are not signed. On macOS they are ad-hoc signed only.
 - File drag and drop does not work on native Wayland.
 - Only C-41 color negatives in 35 mm format.
 
-[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v0.2.0-alpha.1...HEAD
+[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v0.3.0-alpha.1...HEAD
+[0.3.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.2.0-alpha.1...v0.3.0-alpha.1
 [0.2.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.1.0-alpha.2...v0.2.0-alpha.1
 [0.1.0-alpha.2]: https://github.com/MedaiP90/Inverso/compare/v0.1.0-alpha.1...v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/MedaiP90/Inverso/releases/tag/v0.1.0-alpha.1

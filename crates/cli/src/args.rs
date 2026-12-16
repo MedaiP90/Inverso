@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
-use inverso_project::NormRect;
+use inverso_project::{FilmFormat, NormRect};
 
 /// Batch conversion of scanned film negatives without the GUI.
 #[derive(Debug, Parser)]
@@ -41,6 +41,10 @@ pub struct DetectArgs {
     #[arg(long, value_enum, default_value = "c41")]
     pub film: FilmTypeArg,
 
+    /// Film format of the roll. It sets the expected aspect ratio.
+    #[arg(long, value_enum, default_value = "35mm")]
+    pub format: FormatArg,
+
     /// Write PNG images of each detection step to this folder.
     #[arg(long, value_name = "DIR")]
     pub debug: Option<PathBuf>,
@@ -62,9 +66,30 @@ pub struct ConvertArgs {
     #[arg(long, value_name = "FILE")]
     pub project: Option<PathBuf>,
 
-    /// Film process of the roll.
+    /// Film process of the roll. With a project of another type, the roll
+    /// is analyzed again.
     #[arg(long = "type", value_enum, required_unless_present = "project")]
     pub film_type: Option<FilmTypeArg>,
+
+    /// Film format of the roll [default for a new roll: 35mm]. With a
+    /// project of another format, the roll is analyzed again.
+    #[arg(long, value_enum)]
+    pub format: Option<FormatArg>,
+
+    /// Channels of the exported files of a B&W roll [default for a new
+    /// roll: gray].
+    #[arg(long, value_enum)]
+    pub bw_output: Option<BwOutputArg>,
+
+    /// Camera value that the B&W conversion uses [default for a new roll:
+    /// luminance].
+    #[arg(long, value_enum)]
+    pub bw_channel: Option<BwChannelArg>,
+
+    /// Gray-world white balance of the midtones on every frame of an E-6
+    /// roll (off by default, because slides already have their colors).
+    #[arg(long)]
+    pub gray_world: bool,
 
     /// Output folder. It is created if it does not exist.
     #[arg(long, value_name = "DIR")]
@@ -74,7 +99,8 @@ pub struct ConvertArgs {
     #[arg(long, value_name = "FILE")]
     pub flat_field: Option<PathBuf>,
 
-    /// Area with only film base, normalized `x,y,w,h` (0.0–1.0).
+    /// Area with only film base (the dark border of an E-6 slide, for its
+    /// black point), normalized `x,y,w,h` (0.0–1.0).
     #[arg(long, value_name = "X,Y,W,H", value_parser = parse_norm_rect)]
     pub base_rect: Option<NormRect>,
 
@@ -106,10 +132,61 @@ pub struct ConvertArgs {
 pub enum FilmTypeArg {
     /// Color negative.
     C41,
-    /// Black-and-white negative (not supported yet).
+    /// Black-and-white negative.
     Bw,
-    /// Color slide (not supported yet).
+    /// Color slide.
     E6,
+}
+
+/// Film formats that the command line knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum FormatArg {
+    /// 35mm film.
+    #[value(name = "35mm")]
+    Mm35,
+    /// 120 film, 6x4.5.
+    #[value(name = "6x45")]
+    Mm645,
+    /// 120 film, 6x6.
+    #[value(name = "6x6")]
+    Mm66,
+    /// 120 film, 6x7.
+    #[value(name = "6x7")]
+    Mm67,
+    /// 120 film, 6x9.
+    #[value(name = "6x9")]
+    Mm69,
+}
+
+impl FormatArg {
+    /// The roll format.
+    pub fn film_format(self) -> FilmFormat {
+        match self {
+            Self::Mm35 => FilmFormat::Mm35,
+            Self::Mm645 => FilmFormat::Mm645,
+            Self::Mm66 => FilmFormat::Mm66,
+            Self::Mm67 => FilmFormat::Mm67,
+            Self::Mm69 => FilmFormat::Mm69,
+        }
+    }
+}
+
+/// Channels of the exported files of a B&W roll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum BwOutputArg {
+    /// One gray channel with a gray ICC profile.
+    Gray,
+    /// The gray value in all three channels with the RGB profile.
+    Rgb,
+}
+
+/// Camera value of a B&W conversion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum BwChannelArg {
+    /// Luminance from the camera color matrix (least noise).
+    Luminance,
+    /// The green camera channel only.
+    Green,
 }
 
 /// Reads `x,y,w,h` as a rectangle that is fully inside the image.

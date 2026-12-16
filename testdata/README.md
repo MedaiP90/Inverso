@@ -79,13 +79,21 @@ frame, so `roll.json` stays a hand-written file, and a roll can mix sources.
 {
   "schema_version": 1,
   "source_file": "DSCF1110.RAF",
-  "camera_to_xyz": [[0.89, 0.47, -0.01], [0.31, 1.02, -0.34], [0.02, -0.18, 1.75]]
+  "camera_to_xyz": [[0.89, 0.47, -0.01], [0.31, 1.02, -0.34], [0.02, -0.18, 1.75]],
+  "exposure": 1.25
 }
 ```
 
 `camera_to_xyz` is row-major (`xyz = m * rgb`) and gives XYZ with a D65
 white. It includes the white balance and the scale of the proxy values. Older
 sidecars of TIFF sources have the identity matrix.
+
+`exposure` (optional) is the scan exposure from the metadata of the source,
+the value that the engine reads. `tools/metrics` brings each proxy to the
+median exposure of its roll folder with it, as the engine analysis does.
+Without it, a roll scanned with auto exposure has film base levels that
+differ by up to 0.25 density between frames. Sources without exposure
+metadata have no field.
 
 ### `roll.json`
 
@@ -101,7 +109,7 @@ sidecars of TIFF sources have the identity matrix.
 ```
 
 - `process`: `c41`, `bw`, or `e6`.
-- `format`: free text, for example `35mm`, `120 6x6`, `120 6x7`.
+- `format`: one of `35mm`, `120 6x4.5`, `120 6x6`, `120 6x7`, or `120 6x9`. `tools/metrics` refuses other text.
 - `notes`: optional. Write the hard cases of the roll here.
 
 ### `annotations.json`

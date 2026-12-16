@@ -1,7 +1,8 @@
-//! Film base: the color of the unexposed film, one value for the full roll.
+//! Film base: the value of the unexposed film, one value for the full roll.
 
 use serde::{Deserialize, Serialize};
 
+use crate::channels::PerChannel;
 use crate::image::{CHANNELS, LinearImage};
 use crate::resample::{NormRect, crop_rotate};
 
@@ -37,34 +38,36 @@ pub enum FilmBaseError {
     NotPositive { channel: usize, value: f32 },
 }
 
-/// Linear RGB color of the unexposed film. All channels are positive.
+/// Linear camera value of the unexposed film: one value per RGB channel for
+/// a color film, one gray value for a B&W film. All values are positive.
 ///
-/// It is stored as a plain `[r, g, b]` array. Deserialization checks the
-/// values, because a project file can contain any value.
+/// It is stored as a plain `[r, g, b]` array or a plain number.
+/// Deserialization checks the values, because a project file can contain
+/// any value.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "[f32; CHANNELS]", into = "[f32; CHANNELS]")]
+#[serde(try_from = "PerChannel<f32>", into = "PerChannel<f32>")]
 pub struct FilmBase {
-    rgb: [f32; CHANNELS],
+    values: PerChannel<f32>,
 }
 
 impl FilmBase {
-    /// Makes a film base from a color.
+    /// Makes the film base of a color film.
     ///
     /// # Errors
     ///
     /// Returns an error if a channel is not a positive finite number,
     /// because the density divides by it.
     pub fn try_new(rgb: [f32; CHANNELS]) -> Result<Self, FilmBaseError> {
-        match rgb
-            .iter()
-            .position(|value| !(value.is_finite() && *value > 0.0))
-        {
-            Some(channel) => Err(FilmBaseError::NotPositive {
-                channel,
-                value: rgb[channel],
-            }),
-            None => Ok(Self { rgb }),
-        }
+        Self::try_from(PerChannel::Rgb(rgb))
+    }
+
+    /// Makes the film base of a B&W film.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `value` is not a positive finite number.
+    pub fn try_gray(value: f32) -> Result<Self, FilmBaseError> {
+        Self::try_from(PerChannel::Gray(value))
     }
 
     /// Estimates the roll film base from one sample per frame.
@@ -102,37 +105,58 @@ impl FilmBase {
     pub fn scaled(self, gain: f32) -> Self {
         debug_assert!(gain.is_finite() && gain > 0.0, "gain {gain}");
         Self {
-            rgb: self.rgb.map(|value| value * gain),
+            values: self.values.map(|value| value * gain),
         }
     }
 
-    /// Linear RGB value of the film base.
-    pub fn rgb(&self) -> [f32; CHANNELS] {
-        self.rgb
+    /// The stored values: RGB or gray.
+    pub fn values(&self) -> PerChannel<f32> {
+        self.values
+    }
+
+    /// The value for each of the three image channels; see
+    /// [`PerChannel::channels`].
+    pub fn channels(&self) -> [f32; CHANNELS] {
+        self.values.channels()
+    }
+
+    /// Returns `true` for the film base of a B&W film.
+    pub fn is_gray(&self) -> bool {
+        self.values.is_gray()
     }
 
     /// Returns `true` if a channel of `other` differs from this base by
     /// more than [`FAR_BASE_DENSITY`]. Then a manual sample probably
     /// contains image content and not only film base.
     pub fn is_far_from(&self, other: &Self) -> bool {
-        self.rgb
+        self.channels()
             .iter()
-            .zip(other.rgb)
+            .zip(other.channels())
             .any(|(a, b)| (a / b).log10().abs() > FAR_BASE_DENSITY)
     }
 }
 
-impl TryFrom<[f32; CHANNELS]> for FilmBase {
+impl TryFrom<PerChannel<f32>> for FilmBase {
     type Error = FilmBaseError;
 
-    fn try_from(rgb: [f32; CHANNELS]) -> Result<Self, Self::Error> {
-        Self::try_new(rgb)
+    fn try_from(values: PerChannel<f32>) -> Result<Self, Self::Error> {
+        let channels = values.channels();
+        match channels
+            .iter()
+            .position(|value| !(value.is_finite() && *value > 0.0))
+        {
+            Some(channel) => Err(FilmBaseError::NotPositive {
+                channel,
+                value: channels[channel],
+            }),
+            None => Ok(Self { values }),
+        }
     }
 }
 
-impl From<FilmBase> for [f32; CHANNELS] {
+impl From<FilmBase> for PerChannel<f32> {
     fn from(base: FilmBase) -> Self {
-        base.rgb
+        base.values
     }
 }
 
@@ -210,7 +234,7 @@ mod tests {
 
         let estimate = FilmBase::from_frame_samples(&samples).unwrap();
 
-        assert_close(estimate.rgb(), TRUE_BASE, 0.01);
+        assert_close(estimate.channels(), TRUE_BASE, 0.01);
     }
 
     #[test]
@@ -244,7 +268,7 @@ mod tests {
     #[test]
     fn equal_samples_are_all_kept() {
         let estimate = FilmBase::from_frame_samples(&[TRUE_BASE; 4]).unwrap();
-        assert_eq!(estimate.rgb(), TRUE_BASE);
+        assert_eq!(estimate.channels(), TRUE_BASE);
     }
 
     #[test]
@@ -274,5 +298,9 @@ mod tests {
         assert_eq!(json, "[0.8,0.5,0.3]");
         assert_eq!(serde_json::from_str::<FilmBase>(&json).unwrap(), base);
         assert!(serde_json::from_str::<FilmBase>("[0.8,0.0,0.3]").is_err());
+        let gray = FilmBase::try_gray(0.4).unwrap();
+        assert_eq!(serde_json::to_string(&gray).unwrap(), "0.4");
+        assert_eq!(serde_json::from_str::<FilmBase>("0.4").unwrap(), gray);
+        assert!(serde_json::from_str::<FilmBase>("-0.4").is_err());
     }
 }

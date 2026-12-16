@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use inverso_core::{CHANNELS, DensityRange, FilmBase, ToneCurve};
+use inverso_core::{EndPoints, FilmBase, ToneCurve};
 use inverso_engine::{crop_offset, effective_params, frame_curve};
 use inverso_project::{CropOffset, FrameOverrides, NormRect, Roll};
 
@@ -21,7 +21,7 @@ struct RollValues {
     crop: Option<NormRect>,
     rotation: f32,
     crop_offset: Option<CropOffset>,
-    end_points: Option<[DensityRange; CHANNELS]>,
+    end_points: Option<EndPoints>,
     curve: ToneCurve,
 }
 
@@ -100,15 +100,20 @@ fn overrides_of(roll: &Roll, index: usize) -> FrameOverrides {
         .unwrap_or_default()
 }
 
-/// Copies the exposure and white balance corrections of `source`.
+/// Copies the exposure, white balance, and gray-world corrections of
+/// `source`.
 fn copy_corrections(source: &FrameOverrides, target: &mut FrameOverrides) {
     target.exposure = source.exposure;
     target.temperature = source.temperature;
     target.tint = source.tint;
+    target.gray_world = source.gray_world;
 }
 
 fn has_corrections(overrides: &FrameOverrides) -> bool {
-    overrides.exposure.is_some() || overrides.temperature.is_some() || overrides.tint.is_some()
+    overrides.exposure.is_some()
+        || overrides.temperature.is_some()
+        || overrides.tint.is_some()
+        || overrides.gray_world.is_some()
 }
 
 /// A stored correction: `None` for zero, so the project file stays short.
@@ -196,11 +201,7 @@ impl Command {
     /// Sets the manual density end points of the frame at `frame`, or of
     /// the roll with `None`. `points` of `None` go back to the automatic end
     /// points (for a frame: to the roll end points).
-    pub fn set_end_points(
-        roll: &Roll,
-        frame: Option<usize>,
-        points: Option<[DensityRange; CHANNELS]>,
-    ) -> Self {
+    pub fn set_end_points(roll: &Roll, frame: Option<usize>, points: Option<EndPoints>) -> Self {
         let change = match frame {
             Some(index) => {
                 let mut overrides = overrides_of(roll, index);
@@ -289,6 +290,24 @@ impl Command {
         }
     }
 
+    /// Turns the gray-world white balance of the slide frame at `index` on
+    /// or off. Off clears it.
+    pub fn set_gray_world(roll: &Roll, index: usize, on: bool) -> Self {
+        let mut overrides = overrides_of(roll, index);
+        overrides.gray_world = on.then_some(true);
+        Self {
+            changes: vec![Change::Frame { index, overrides }],
+        }
+    }
+
+    /// Gives all frames the gray-world setting of the frame at `index`.
+    /// `None` if all frames have the same value.
+    pub fn apply_gray_world_to_roll(roll: &Roll, index: usize) -> Option<Self> {
+        Self::copy_from_frame(roll, index, 0..roll.frames.len(), |source, target| {
+            target.gray_world = source.gray_world;
+        })
+    }
+
     /// Gives all frames the exposure correction of the frame at `index`.
     /// `None` if all frames have the same value.
     pub fn apply_exposure_to_roll(roll: &Roll, index: usize) -> Option<Self> {
@@ -305,8 +324,8 @@ impl Command {
         })
     }
 
-    /// Gives `frames` the exposure and white balance corrections of the
-    /// frame at `index`. `None` if no frame changes.
+    /// Gives `frames` the exposure, white balance, and gray-world
+    /// corrections of the frame at `index`. `None` if no frame changes.
     pub fn apply_corrections_to(
         roll: &Roll,
         index: usize,
@@ -348,7 +367,7 @@ impl Command {
 
     /// Moves the overridden values of the frame at `index` to the roll and
     /// clears these overrides on all frames. The film base, the exposure,
-    /// and the white balance have no roll value, so all frames get the
+    /// the white balance, and the gray world have no roll value, so all frames get the
     /// values of the frame instead. `None`
     /// if the frame has no value that the roll can take.
     ///
@@ -536,6 +555,7 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+    use inverso_core::DensityRange;
     use inverso_engine::{ConfidenceFactors, FrameGeometry};
     use inverso_project::{FilmFormat, FilmType, Frame};
 
@@ -728,8 +748,10 @@ mod tests {
         let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
         let mut history = History::default();
         history.apply(&mut roll, exposure(1, 0.5));
-        roll.frames[0].overrides.end_points = Some([DensityRange::new(0.2, 1.5); CHANNELS]);
-        roll.frames[1].overrides.end_points = Some([DensityRange::new(0.2, 1.5); CHANNELS]);
+        roll.frames[0].overrides.end_points =
+            Some(EndPoints::Rgb([DensityRange::new(0.2, 1.5); 3]));
+        roll.frames[1].overrides.end_points =
+            Some(EndPoints::Rgb([DensityRange::new(0.2, 1.5); 3]));
         let command = Command::set_film_base(&roll, 1, Some(base));
         assert_eq!(history.apply(&mut roll, command), [1]);
         assert_eq!(roll.frames[1].overrides.exposure, Some(0.5));
@@ -762,7 +784,7 @@ mod tests {
     fn end_point_drag_is_one_undo_step_and_moves_to_the_roll() {
         let mut roll = roll(2);
         let mut history = History::default();
-        let points = |end: f32| Some([DensityRange::new(0.1, end); CHANNELS]);
+        let points = |end: f32| Some(EndPoints::Gray(DensityRange::new(0.1, end)));
 
         for end in [1.8, 1.7, 1.6] {
             let command = Command::set_end_points(&roll, Some(1), points(end));

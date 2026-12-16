@@ -7,9 +7,9 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, bail, ensure};
 use indicatif::ProgressBar;
 use inverso_engine::{Engine, EngineOptions, Progress, has_supported_extension};
-use inverso_project::{FilmFormat, FilmType, Frame, Roll};
+use inverso_project::{BwOutput, BwSource, FilmFormat, FilmType, Frame, Roll};
 
-use crate::args::{ConvertArgs, FilmTypeArg};
+use crate::args::{BwChannelArg, BwOutputArg, ConvertArgs, FilmTypeArg, FormatArg};
 use crate::detect::frame_line;
 
 /// How a conversion ended without a fatal error.
@@ -24,17 +24,15 @@ pub enum Outcome {
 /// Runs the `convert` command. `bar` shows the progress, `cancel` stops it
 /// after the frames that are in work.
 pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow::Result<Outcome> {
-    if let Some(film_type) = args.film_type {
-        ensure_supported(film_type)?;
-    }
+    let film = args.film_type.map(film_type);
     if let Some(jobs) = args.jobs {
         rayon::ThreadPoolBuilder::new()
             .num_threads(jobs.get())
             .build_global()
             .context("cannot start the worker threads")?;
     }
-    let mut roll = load_roll(&args)?;
-    apply_settings(&mut roll, &args)?;
+    let mut roll = load_roll(&args, film)?;
+    apply_settings(&mut roll, &args, film)?;
     check_out_dir(&roll, &args.out)?;
 
     let engine = Engine::new(EngineOptions {
@@ -45,7 +43,7 @@ pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow:
         bar.set_length(progress.total as u64);
         bar.set_position(progress.done as u64);
     };
-    if roll.c41.is_none() {
+    if roll.negative.is_none() {
         bar.set_message("analyzing");
         // The engine logs the frames that the analysis skips; the export
         // fails on them again and lists them at the end.
@@ -86,16 +84,18 @@ pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow:
     })
 }
 
-fn ensure_supported(film_type: FilmTypeArg) -> anyhow::Result<()> {
+/// The film type of the roll.
+fn film_type(film_type: FilmTypeArg) -> FilmType {
     match film_type {
-        FilmTypeArg::C41 => Ok(()),
-        FilmTypeArg::Bw => bail!("film type `bw` is not supported yet; only `c41` is"),
-        FilmTypeArg::E6 => bail!("film type `e6` is not supported yet; only `c41` is"),
+        FilmTypeArg::C41 => FilmType::C41,
+        FilmTypeArg::Bw => FilmType::Bw,
+        FilmTypeArg::E6 => FilmType::E6,
     }
 }
 
-/// Loads the project file, or makes a new roll from the input files.
-fn load_roll(args: &ConvertArgs) -> anyhow::Result<Roll> {
+/// Loads the project file, or makes a new roll of `film` from the input
+/// files.
+fn load_roll(args: &ConvertArgs, film: Option<FilmType>) -> anyhow::Result<Roll> {
     if let Some(path) = &args.project {
         return Ok(inverso_project::load(path)?);
     }
@@ -104,7 +104,12 @@ fn load_roll(args: &ConvertArgs) -> anyhow::Result<Roll> {
         .zip(sources)
         .map(|(number, source)| Frame::new(number, source))
         .collect();
-    Ok(Roll::new(FilmType::C41, FilmFormat::Mm35, frames))
+    // Clap requires the type when there is no project.
+    Ok(Roll::new(
+        film.unwrap_or_default(),
+        FilmFormat::Mm35,
+        frames,
+    ))
 }
 
 /// Lists the scan files: all supported files of one folder sorted by name,
@@ -147,17 +152,49 @@ pub fn input_files(inputs: &[PathBuf], flat_field: Option<&Path>) -> anyhow::Res
 
 /// Applies the roll settings of the command line. A changed setting makes
 /// the stored analysis invalid, so the roll is analyzed again.
-fn apply_settings(roll: &mut Roll, args: &ConvertArgs) -> anyhow::Result<()> {
+fn apply_settings(
+    roll: &mut Roll,
+    args: &ConvertArgs,
+    film: Option<FilmType>,
+) -> anyhow::Result<()> {
+    let format = args.format.map(FormatArg::film_format);
+    let bw_source = args.bw_channel.map(|channel| match channel {
+        BwChannelArg::Luminance => BwSource::Luminance,
+        BwChannelArg::Green => BwSource::Green,
+    });
     let changed = args.flat_field.is_some()
         || args.base_rect.is_some()
         || args.crop.is_some()
         || args.rotate.is_some()
-        || args.no_detect;
+        || args.no_detect
+        || bw_source.is_some_and(|source| source != roll.bw_source)
+        || format.is_some_and(|format| format != roll.format);
+    if let Some(film) = film {
+        roll.set_film(film);
+    }
+    if let Some(format) = format {
+        roll.format = format;
+    }
+    if let Some(source) = bw_source {
+        roll.bw_source = source;
+    }
+    if let Some(output) = args.bw_output {
+        roll.bw_output = match output {
+            BwOutputArg::Gray => BwOutput::Gray,
+            BwOutputArg::Rgb => BwOutput::Rgb,
+        };
+    }
     if let Some(path) = &args.flat_field {
         roll.flat_field = Some(path.clone());
     }
     if let Some(rect) = args.base_rect {
         roll.film_base_rect = Some(rect);
+    }
+    if args.gray_world {
+        // Gray world is a frame value; it does not change the analysis.
+        for frame in &mut roll.frames {
+            frame.overrides.gray_world = Some(true);
+        }
     }
     if let Some(rect) = args.crop {
         roll.crop = Some(rect);
@@ -169,7 +206,7 @@ fn apply_settings(roll: &mut Roll, args: &ConvertArgs) -> anyhow::Result<()> {
         roll.rotation = degrees;
     }
     if changed {
-        roll.c41 = None;
+        roll.negative = None;
     }
     ensure!(
         roll.rotation == 0.0 || roll.crop.is_some(),

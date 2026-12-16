@@ -125,7 +125,7 @@ The app uses a small proxy image for this step (for example, 1000 px on the long
 3. **Image rectangle.** Rotate the proxy. Calculate the projection profiles of the gradients on rows and columns. Find the 4 edges of the image. Make sure that the aspect ratio agrees with the film format:
    - 35mm: 3:2
    - 120: 4:3 (6x4.5), 1:1 (6x6), 7:6 (6x7), 3:2 (6x9)
-4. **120 format.** 120 film has no sprocket holes. The format comes from the roll settings. The app can also select the nearest aspect ratio automatically.
+4. **120 format.** 120 film has no sprocket holes. The format comes from the roll settings. The user selects it; there is no automatic format (D-138).
 5. **Inner margin.** Move the crop inward by a small percentage (default: 1.5%, D-83). This removes remaining border pixels. The user can change this value.
 6. **Confidence.** Each detection gets a confidence score. The score uses edge sharpness, aspect ratio match, and symmetry.
 
@@ -411,7 +411,7 @@ Each milestone gives a result that you can use.
 ### M5 — B&W, E-6, and 120
 - B&W and E-6 pipelines.
 - Border polarity.
-- 120 formats and automatic aspect ratio detection.
+- 120 formats (6x4.5, 6x6, 6x7, 6x9), selected by the user.
 
 ### M6 — Dust removal and manual orientation
 - Dust and scratch detection, shape filter, inpainting.

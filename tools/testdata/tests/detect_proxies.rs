@@ -1,18 +1,35 @@
 //! Frame detection on the real test proxies: a timing check and a report of
 //! the sides that the holder limits. Both are ignored, because they read the
-//! dataset and print results for a person to check.
+//! dataset and print results for a person to check. The proxies are brought
+//! to the median scan exposure of their roll, as in the engine analysis.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use inverso_core::LinearImage;
 use inverso_detect::{
     DetectParams, FrameFit, FrameFormat, FrameGeometry, Gradients, Polarity, Proxy, RollEstimates,
     Side, SideEdges, detect_frame, detect_roll, fit_frame, frame_masks, scan_side,
 };
-use inverso_testdata::{Process, RollInfo, read_json, read_proxy};
+use inverso_testdata::{FrameInfo, Process, RollInfo, read_json, read_proxy};
 
 fn rolls_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/rolls")
+}
+
+/// Reads a proxy and brings it to the median scan exposure of its roll
+/// folder, as the engine analysis does.
+fn read_scan_proxy(path: &Path) -> Result<LinearImage, inverso_testdata::TestdataError> {
+    let exposure = |sidecar: &Path| read_json::<FrameInfo>(sidecar).ok()?.exposure;
+    let frames_dir = path.parent().unwrap();
+    let exposures = std::fs::read_dir(frames_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|file| file.extension().is_some_and(|ext| ext == "json"))
+        .map(|sidecar| exposure(&sidecar));
+    let reference = inverso_engine::reference_exposure(exposures);
+    let gain = inverso_engine::exposure_gain(reference, exposure(&path.with_extension("json")));
+    Ok(read_proxy(path)?.scaled(gain))
 }
 
 /// Polarity and proxy path of every frame of the dataset.
@@ -51,7 +68,7 @@ fn frames() -> Vec<(String, Polarity, PathBuf)> {
 #[ignore = "timing only; run with --release --ignored --nocapture"]
 fn detect_frame_runs_in_less_than_100_ms() {
     let (name, polarity, path) = frames().into_iter().next().unwrap();
-    let image = read_proxy(&path).unwrap();
+    let image = read_scan_proxy(&path).unwrap();
     let params = DetectParams::default();
     let detect = || {
         detect_frame(
@@ -88,7 +105,7 @@ fn report_sides_without_rebate() {
     let params = DetectParams::default();
     let (mut weak_before, mut weak_after, mut holder_after) = (0, 0, 0);
     for (name, polarity, path) in frames() {
-        let image = read_proxy(&path).unwrap();
+        let image = read_scan_proxy(&path).unwrap();
         let proxy = Proxy::new(&image, params.proxy_long_side, params.blur_sigma);
         let masks = frame_masks(&proxy, polarity, &params, RollEstimates::default());
         let gradients = Gradients::new(proxy.blurred_density(), proxy.width());
@@ -144,7 +161,7 @@ fn report_confidence() {
     let params = DetectParams::default();
     let mut strengths = (Vec::new(), Vec::new());
     for (name, polarity, path) in frames() {
-        let image = read_proxy(&path).unwrap();
+        let image = read_scan_proxy(&path).unwrap();
         let proxy = Proxy::new(&image, params.proxy_long_side, params.blur_sigma);
         let masks = frame_masks(&proxy, polarity, &params, RollEstimates::default());
         let gradients = Gradients::new(proxy.blurred_density(), proxy.width());
@@ -205,7 +222,7 @@ fn report_roll_consensus() {
             .filter(|(name, ..)| name.starts_with(&format!("{roll}/")))
             .collect();
         let polarity = frames[0].1;
-        let load = |index: usize| read_proxy(&frames[index].2).ok();
+        let load = |index: usize| read_scan_proxy(&frames[index].2).ok();
         let detection = detect_roll(
             frames.len(),
             load,
@@ -274,7 +291,7 @@ fn preview_roll_consensus() {
             .filter(|(name, ..)| name.starts_with(&format!("{roll}/")))
             .collect();
         let polarity = frames[0].1;
-        let load = |index: usize| read_proxy(&frames[index].2).ok();
+        let load = |index: usize| read_scan_proxy(&frames[index].2).ok();
         let detection = detect_roll(
             frames.len(),
             load,

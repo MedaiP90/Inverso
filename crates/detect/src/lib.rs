@@ -42,18 +42,33 @@ pub enum Polarity {
 }
 
 /// Film format for the detection. It sets the expected aspect ratio.
+///
+/// The 120 ratios come from the real image areas of the cameras, not from
+/// the nominal names: for example a 6x7 frame is about 56 × 70 mm (1.24),
+/// not 6:7 (1.17).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrameFormat {
     /// 35mm film, 36 × 24 mm frames.
     #[default]
     Mm35,
+    /// 120 film, 6x4.5 (about 56 × 41.5 mm).
+    Mm645,
+    /// 120 film, 6x6 (about 56 × 56 mm).
+    Mm66,
+    /// 120 film, 6x7 (about 56 × 69.5 mm).
+    Mm67,
+    /// 120 film, 6x9 (about 56 × 84 mm).
+    Mm69,
 }
 
 impl FrameFormat {
     /// Expected ratio of the long side to the short side of the image area.
     pub fn aspect_ratio(self) -> f32 {
         match self {
-            FrameFormat::Mm35 => 1.5,
+            Self::Mm35 | Self::Mm69 => 1.5,
+            Self::Mm645 => 1.35,
+            Self::Mm66 => 1.0,
+            Self::Mm67 => 1.24,
         }
     }
 }

@@ -99,13 +99,16 @@ fn help_lists_the_convert_options() {
         "--rotate",
         "--no-detect",
         "--jobs",
+        "--bw-output",
+        "--bw-channel",
+        "--gray-world",
     ] {
         assert!(text.contains(option), "{option} missing in:\n{text}");
     }
 }
 
 #[test]
-fn invalid_or_unsupported_type_exits_with_2() {
+fn invalid_type_exits_with_2() {
     let dir = test_dir("bad-type");
     let scans = write_roll(&dir);
     let out = dir.join("out");
@@ -116,15 +119,6 @@ fn invalid_or_unsupported_type_exits_with_2() {
         .arg(&out)
         .assert()
         .code(2);
-    let output = cli()
-        .arg("convert")
-        .arg(&scans)
-        .args(["--type", "bw", "--out"])
-        .arg(&out)
-        .assert()
-        .code(2);
-    let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
-    assert!(stderr.contains("not supported yet"), "{stderr}");
 }
 
 #[test]
@@ -146,7 +140,7 @@ fn folder_of_negatives_converts_all_frames() {
 
     assert_eq!(tif_count(&out), FRAME_COUNT);
     let text = fs::read_to_string(&project).unwrap();
-    assert!(text.contains("[c41]"), "{text}");
+    assert!(text.contains("[negative]"), "{text}");
     assert!(text.contains("[frames.geometry]"), "{text}");
     assert!(text.contains("[detect_params]"), "{text}");
     // Weak sides alone give no "Check" badge, and a roll of 3 frames is too
@@ -164,6 +158,68 @@ fn folder_of_negatives_converts_all_frames() {
         .assert()
         .code(0);
     assert_eq!(tif_count(&again), FRAME_COUNT);
+}
+
+#[test]
+fn bw_roll_converts_with_its_settings() {
+    let dir = test_dir("bw");
+    let scans = write_roll(&dir);
+    let out = dir.join("positives");
+    let project = dir.join("roll.inverso.toml");
+
+    cli()
+        .arg("convert")
+        .arg(&scans)
+        .args([
+            "--type",
+            "bw",
+            "--bw-output",
+            "rgb",
+            "--bw-channel",
+            "green",
+        ])
+        .arg("--out")
+        .arg(&out)
+        .arg("--save-project")
+        .arg(&project)
+        .assert()
+        .code(0);
+
+    assert_eq!(tif_count(&out), FRAME_COUNT);
+    let text = fs::read_to_string(&project).unwrap();
+    for expected in [
+        "film = \"bw\"",
+        "bw_output = \"rgb\"",
+        "bw_source = \"green\"",
+        "[negative.end_points]",
+    ] {
+        assert!(text.contains(expected), "{expected} is not in {text}");
+    }
+}
+
+#[test]
+fn e6_roll_converts_with_gray_world() {
+    let dir = test_dir("e6");
+    let scans = write_roll(&dir);
+    let out = dir.join("positives");
+    let project = dir.join("roll.inverso.toml");
+
+    cli()
+        .arg("convert")
+        .arg(&scans)
+        .args(["--type", "e6", "--gray-world", "--no-detect"])
+        .arg("--out")
+        .arg(&out)
+        .arg("--save-project")
+        .arg(&project)
+        .assert()
+        .code(0);
+
+    assert_eq!(tif_count(&out), FRAME_COUNT);
+    let text = fs::read_to_string(&project).unwrap();
+    for expected in ["film = \"e6\"", "gray_world = true"] {
+        assert!(text.contains(expected), "{expected} is not in {text}");
+    }
 }
 
 #[test]

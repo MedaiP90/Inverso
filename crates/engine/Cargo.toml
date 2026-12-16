@@ -23,6 +23,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 inverso-core = { path = "../core", features = ["test-utils"] }
+tiff.workspace = true
 
 [lints]
 workspace = true

@@ -1,6 +1,7 @@
 //! Histogram of the R, G, and B channels with draggable start and end markers.
 //!
-//! Each channel has its own row. The markers are normalized positions
+//! Each channel has its own row. A gray histogram (B&W film) has one row:
+//! the first channel. The markers are normalized positions
 //! (0.0–1.0) along the bin axis; [`Axis`] maps them to values such as
 //! densities.
 
@@ -22,6 +23,7 @@ const CHANNEL_COLORS: [Color; CHANNELS] = [
     Color::from_rgb(0.3, 0.8, 0.3),
     Color::from_rgb(0.35, 0.5, 1.0),
 ];
+const GRAY_COLOR: Color = Color::from_rgb(0.75, 0.75, 0.75);
 
 /// The start or the end marker of a channel.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -133,6 +135,8 @@ pub struct MarkerMoved {
 pub struct Histogram<const N: usize> {
     bins: [[u32; N]; CHANNELS],
     markers: [Markers; CHANNELS],
+    /// One row (gray) or one row per channel.
+    rows: usize,
     scale: Scale,
     /// The bars change rarely; the markers change on each drag step.
     bars_cache: Cache,
@@ -144,6 +148,7 @@ impl<const N: usize> Histogram<N> {
         Self {
             bins,
             markers: [Markers::default(); CHANNELS],
+            rows: CHANNELS,
             scale: Scale::default(),
             bars_cache: Cache::new(),
             markers_cache: Cache::new(),
@@ -162,6 +167,16 @@ impl<const N: usize> Histogram<N> {
     pub fn set_markers(&mut self, markers: [Markers; CHANNELS]) {
         if self.markers != markers {
             self.markers = markers;
+            self.markers_cache.clear();
+        }
+    }
+
+    /// Shows only the first channel, in gray, for a B&W film.
+    pub fn set_gray(&mut self, gray: bool) {
+        let rows = if gray { 1 } else { CHANNELS };
+        if self.rows != rows {
+            self.rows = rows;
+            self.bars_cache.clear();
             self.markers_cache.clear();
         }
     }
@@ -193,13 +208,18 @@ impl<const N: usize> Histogram<N> {
     }
 
     fn draw_bars(&self, frame: &mut Frame) {
-        for (channel, bins) in self.bins.iter().enumerate() {
-            let row = row_bounds(channel, frame.size());
+        for (channel, bins) in self.bins.iter().enumerate().take(self.rows) {
+            let row = row_bounds(channel, self.rows, frame.size());
             let peak = self
                 .scale
                 .apply(bins.iter().copied().max().unwrap_or(0).max(1));
             let bar_width = row.width / N as f32;
-            let color = CHANNEL_COLORS[channel].scale_alpha(0.6);
+            let color = if self.rows == 1 {
+                GRAY_COLOR
+            } else {
+                CHANNEL_COLORS[channel]
+            }
+            .scale_alpha(0.6);
             for (index, &count) in bins.iter().enumerate() {
                 let height = row.height * self.scale.apply(count) / peak;
                 let top_left = Point::new(
@@ -212,8 +232,8 @@ impl<const N: usize> Histogram<N> {
     }
 
     fn draw_markers(&self, frame: &mut Frame, line_color: Color) {
-        for (channel, markers) in self.markers.iter().enumerate() {
-            let row = row_bounds(channel, frame.size());
+        for (channel, markers) in self.markers.iter().enumerate().take(self.rows) {
+            let row = row_bounds(channel, self.rows, frame.size());
             for position in [markers.start, markers.end] {
                 let x = row.x + position * row.width;
                 let line = Path::line(Point::new(x, row.y), Point::new(x, row.y + row.height));
@@ -245,7 +265,7 @@ impl<const N: usize> canvas::Program<HistogramEvent> for Histogram<N> {
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
-                let channel = channel_at(position.y, bounds.size())?;
+                let channel = channel_at(position.y, self.rows, bounds.size())?;
                 let x = position.x / bounds.width;
                 let marker = self.markers[channel].hit(x, MARKER_GRAB_DISTANCE / bounds.width)?;
                 state.dragged = Some((channel, marker));
@@ -298,7 +318,7 @@ impl<const N: usize> canvas::Program<HistogramEvent> for Histogram<N> {
             return mouse::Interaction::Grabbing;
         }
         let over_marker = cursor.position_in(bounds).is_some_and(|position| {
-            channel_at(position.y, bounds.size()).is_some_and(|channel| {
+            channel_at(position.y, self.rows, bounds.size()).is_some_and(|channel| {
                 self.markers[channel]
                     .hit(
                         position.x / bounds.width,
@@ -315,19 +335,20 @@ impl<const N: usize> canvas::Program<HistogramEvent> for Histogram<N> {
     }
 }
 
-/// Returns the area of the row of `channel` in a canvas of `size`.
-fn row_bounds(channel: usize, size: Size) -> Rectangle {
-    let row_height = (size.height - ROW_GAP * (CHANNELS - 1) as f32) / CHANNELS as f32;
+/// Returns the area of the row of `channel` of `rows` in a canvas of `size`.
+fn row_bounds(channel: usize, rows: usize, size: Size) -> Rectangle {
+    let row_height = (size.height - ROW_GAP * (rows - 1) as f32) / rows as f32;
     Rectangle::new(
         Point::new(0.0, channel as f32 * (row_height + ROW_GAP)),
         Size::new(size.width, row_height),
     )
 }
 
-/// Returns the channel whose row contains `y`, or `None` in a gap or outside.
-fn channel_at(y: f32, size: Size) -> Option<usize> {
-    (0..CHANNELS).find(|&channel| {
-        let row = row_bounds(channel, size);
+/// Returns the channel whose row of `rows` contains `y`, or `None` in a gap
+/// or outside.
+fn channel_at(y: f32, rows: usize, size: Size) -> Option<usize> {
+    (0..rows).find(|&channel| {
+        let row = row_bounds(channel, rows, size);
         (row.y..=row.y + row.height).contains(&y)
     })
 }
@@ -378,11 +399,13 @@ mod tests {
     #[test]
     fn channel_at_maps_rows_and_skips_gaps() {
         let size = Size::new(100.0, 3.0 * 100.0 + 2.0 * ROW_GAP);
-        assert_eq!(channel_at(50.0, size), Some(0));
-        assert_eq!(channel_at(100.0 + ROW_GAP / 2.0, size), None);
-        assert_eq!(channel_at(150.0 + ROW_GAP, size), Some(1));
-        assert_eq!(channel_at(size.height, size), Some(2));
-        assert_eq!(channel_at(size.height + 1.0, size), None);
+        assert_eq!(channel_at(50.0, CHANNELS, size), Some(0));
+        assert_eq!(channel_at(100.0 + ROW_GAP / 2.0, CHANNELS, size), None);
+        assert_eq!(channel_at(150.0 + ROW_GAP, CHANNELS, size), Some(1));
+        assert_eq!(channel_at(size.height, CHANNELS, size), Some(2));
+        assert_eq!(channel_at(size.height + 1.0, CHANNELS, size), None);
+        // A gray histogram has one row over the full height.
+        assert_eq!(channel_at(size.height, 1, size), Some(0));
     }
 
     #[test]

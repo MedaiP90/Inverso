@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use indicatif::ProgressBar;
-use inverso_engine::{Engine, EngineOptions, FrameGeometry, Polarity, Progress};
+use inverso_engine::{Engine, EngineOptions, FrameGeometry, Polarity, Progress, frame_format};
 
 use crate::args::{DetectArgs, FilmTypeArg};
 use crate::convert::{Outcome, input_files};
@@ -27,6 +27,7 @@ pub fn run(args: &DetectArgs, bar: &ProgressBar) -> anyhow::Result<Outcome> {
     let detection = Engine::new(EngineOptions::default()).detect_roll(
         &sources,
         polarity,
+        frame_format(args.format.film_format()),
         args.debug.as_deref(),
         show,
     )?;

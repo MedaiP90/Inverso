@@ -63,7 +63,7 @@ Canny gives clean edges, but it does not keep the sign of the gradient. Sobel an
 
 - The linear RGB data of the scan (32-bit float), after the optional flat-field correction.
 - The film type: C-41, B&W, or E-6.
-- The film format: 35mm, or 120 (6x4.5, 6x6, 6x7, 6x9, or "automatic").
+- The film format: 35mm, or 120 (6x4.5, 6x6, 6x7, or 6x9), selected by the user.
 - Optional: the roll estimate of the film base color (from earlier frames).
 - Optional: the roll estimate of the holder mask (see section 7).
 
@@ -270,12 +270,14 @@ Some holders cover the rebate on one or more sides, or leave only a rebate strip
 | Format | Expected ratio |
 |---|---|
 | 35mm | 1.50 |
-| 6x4.5 | 1.33 |
+| 6x4.5 | 1.35 |
 | 6x6 | 1.00 |
-| 6x7 | 1.17 |
+| 6x7 | 1.24 |
 | 6x9 | 1.50 |
 
-3. If the format is "automatic" (120 only), select the nearest expected ratio.
+The 120 ratios come from the real image areas (6x4.5 ≈ 56 × 41.5 mm, 6x7 ≈ 56 × 69.5 mm), not from the nominal names (D-138).
+
+3. The user selects the format of the roll; there is no automatic format (D-138).
 4. If the difference is more than 4%, add `DetectionFlag::AspectRatioMismatch`.
 
 Note: the inner margin and camera framing change the ratio a little. Thus the tolerance is 4%, not 0%.
@@ -326,7 +328,7 @@ All scans of one roll use the same setup. The pipeline uses this to correct bad 
 
 After the first pass on the full roll, the pipeline has two roll estimates:
 
-1. **Film base color**: the median of the rebate colors of all frames with confidence ≥ 0.8.
+1. **Film base color**: the median of the rebate colors of all frames, less the outliers (3 × MAD). This is the film base of the inversion (D-139). The second pass gets only the median of the frames with confidence ≥ 0.8, because the base of each frame moves a little from the roll median and the second-pass masks need a close base.
 2. **Holder mask**: the pixel-wise median of the holder masks of all frames. With a fixed setup, the holder stays in the same position.
 
 The pipeline then runs steps 5.1a to 5.12 a second time on the frames with confidence < 0.8, with these two estimates as input. The roll estimates make the detection more stable on underexposed and overexposed frames.
@@ -354,7 +356,7 @@ The pipeline then runs steps 5.1a to 5.12 a second time on the frames with confi
 
 ## 9. Parameters
 
-All parameters are in the roll settings file. The UI does not show them by default. An "Advanced" panel can show them.
+All parameters are in the roll settings file. The UI does not show them by default. The "Advanced detection" section of the new roll dialog shows the parameters that a user can understand (D-141); the others keep their defaults.
 
 | Parameter | Default | Unit |
 |---|---|---|

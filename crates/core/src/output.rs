@@ -62,6 +62,16 @@ impl OutputTransform {
         }
     }
 
+    /// Makes the transform for a gray image (B&W film). Equal channels are
+    /// a neutral gray in every output space, so no camera matrix applies:
+    /// each channel gets the curve value in the output encoding.
+    pub fn gray(space: OutputColorSpace) -> Self {
+        Self {
+            camera_to_output: Matrix3::IDENTITY,
+            space,
+        }
+    }
+
     /// Converts one tone-mapped pixel (display-encoded camera RGB, 0.0–1.0)
     /// to the encoded output pixel.
     pub fn apply(&self, toned: [f32; 3]) -> [f32; 3] {
