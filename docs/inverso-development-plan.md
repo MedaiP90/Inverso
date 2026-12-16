@@ -12,7 +12,7 @@ The app converts film negatives that the user scans with a DSLR or mirrorless ca
 2. It crops the film borders.
 3. It converts the negative to a positive.
 
-The app also removes dust spots and turns each frame so that its long side is horizontal. The user sets the orientation of the picture content by hand. The user can enable GPU processing in the settings.
+The app also removes dust, hairs, and scratches and turns each frame so that its long side is horizontal. The user sets the orientation of the picture content by hand. The user can enable GPU processing in the settings.
 
 The user sees a preview of each step. The user can make small corrections only where necessary. Then the app exports the positives as TIFF, PNG, or JPEG files. The exported files contain metadata about the analog camera, lens, and film.
 
@@ -173,18 +173,17 @@ All photos of one roll use the same setup (film holder, distance, framing). Thus
 - The UI shows a graph of the curve. The user can edit it with control points.
 - Then convert the data to the output color space with `lcms2`.
 
-### 3.8 Dust and scratch removal
+### 3.8 Dust, hair, and scratch removal
 
-The app does this step on the linear data, before the inversion. Without an infrared channel, the app must find the dust only from the visible image. Thus the default settings are conservative.
+The app does this step on the linear data, before the inversion. Without an infrared channel, the app must find the defects only from the visible image. Thus the default settings are conservative.
 
-1. **Detection.** Compare the image with a median-filtered copy of the image. Dust on a negative blocks light, so dust is a small dark spot in the scan. On the positive, dust becomes a light spot. Mark the pixels where the local contrast is more than a threshold and where the area is small.
-2. **Shape filter.** Keep small round spots (dust) and thin long lines (scratches and hairs). Remove spots that agree with image detail, for example fine textures and specular highlights.
-3. **Mask.** The result is a dust mask for each frame. The UI shows the mask as an overlay.
-4. **Inpainting.** Fill the masked pixels from the pixels around them (for example with the Telea method, or with a patch-based method for larger spots).
-5. **User control.** The user can set the strength (off / low / medium / high) for the roll in the roll grid side panel. In the single-frame view, the user can give one frame its own strength, and add or remove spots manually with a brush.
-6. **Disable for one frame.** If dust removal causes serious errors on a frame, the user can set the frame strength to "Off". The other frames of the roll do not change. The roll-level strength does not change. The user can turn it on again at any time, and the app restores the previous manual corrections.
+1. **Detection.** A rule-based detector finds dust spots, hairs, and scratches in the density image. The design is in [inverso-defect-detection.md](inverso-defect-detection.md). It runs at full resolution (about 2 s per 24 MP frame), so it is **on demand, per frame**: it is off by default, and the user turns it on in the single-frame view. There is no roll-level setting.
+2. **Mask.** The result is a set of scored regions for each frame. The UI shows them as an overlay. The app keeps the result in memory only and does not store it in the project file.
+3. **Inpainting.** Fill the masked pixels from the pixels around them (exemplar-based fill, with the Telea method as a fallback).
+4. **User control.** In the single-frame view, the user turns detection on for one frame, selects the classes (dust, hairs, scratches) and their sensitivity (low / medium / high), and adds or removes spots manually with a brush. The manual brush is always available, also with detection off.
+5. **Dark-field image (future).** An optional side-lit shot of each frame makes the detection much more reliable (design section 8). It is not in M6.
 
-For E-6 slides, dust is dark in the scan and stays dark on the positive. The detection uses the opposite polarity.
+Dust, hair, and base scratches add density in the scan for all film types; emulsion scratches remove density.
 
 ### 3.9 Orientation
 
@@ -198,7 +197,7 @@ The app does not guess the orientation of the picture content. Only the user kno
 
 - The **CPU pipeline is the reference**. The app always has it.
 - The user can enable GPU processing in the settings: **Off / Auto / On**. The default is **Auto**.
-- The `gpu` crate has the same pipeline steps as `wgpu` compute shaders: linearization, flat-field, film base, density, curves, color conversion, and dust detection.
+- The `gpu` crate has the same pipeline steps as `wgpu` compute shaders: linearization, flat-field, film base, density, curves, color conversion, and the filter steps of the defect detection.
 - In **Auto** mode, the app uses the GPU only if a compatible GPU is available. If the GPU fails, the app uses the CPU and shows a message.
 - The GPU makes previews faster at full resolution and makes the export of a full roll faster.
 - The `gpu` crate uses the same wgpu version as iced. The app shows the output texture with the iced `Shader` widget, without a copy to memory. If iced uses the `tiny-skia` software renderer, the app copies the result to memory and shows it with the `image` widget.
@@ -206,8 +205,8 @@ The app does not guess the orientation of the picture content. Only the user kno
 
 ### 3.11 Two levels of parameters
 
-- **Roll parameters**: film type, format, film base, channel end points, curve, median rotation and crop, dust removal strength, mirror.
-- **Per-frame overrides**: save only the differences (rotation, crop, orientation and mirror, exposure, fine white balance, dust removal on/off, manual dust corrections).
+- **Roll parameters**: film type, format, film base, channel end points, curve, median rotation and crop.
+- **Per-frame overrides**: save only the differences (rotation, crop, orientation and mirror, exposure, fine white balance, defect detection settings, manual dust corrections).
 - Save the project in a sidecar file (`roll.inverso.toml`). Processing is non-destructive. The app never changes the original files.
 
 ---
@@ -230,7 +229,7 @@ The app does not guess the orientation of the picture content. Only the user kno
 - Multiple selection, to apply one correction to more than one frame.
 - A **field note** a few pixels under the selected frame, over the strips below (they do not move): the manual edits of the frame as chips (or "Automatic settings"), the reason to check the crop, errors, "Open frame", and "Copy / paste settings" and "Reset to automatic" for the selected frames. The close button or Escape clears the selection and closes the note.
 - The roll name in the top bar.
-- A side panel with the film type and format of the roll, and the editable **roll settings**: the "Show only frames to check" filter and the roll dust removal strength. The roll metadata will also go here.
+- A side panel with the film type and format of the roll, and the editable **roll settings**: the "Show only frames to check" filter. The roll metadata will also go here.
 - An icon-only "App settings" button in the top bar. There is no menu.
 
 **Single-frame view**
@@ -240,7 +239,7 @@ The app does not guess the orientation of the picture content. Only the user kno
   - **Film base swatch**: the detected color, its RGB values, and an eyedropper to select a new sample manually.
   - **Histograms for the R, G, and B channels** in density space, with markers for the curve start and end. The user can drag the markers.
   - **Final tone curve graph** with control points.
-  - **Dust section**: the "Show mask" switch first, a frame strength selector (Off / Low / Medium / High, "Off" turns dust removal off for the current frame only), and a brush to add or remove spots, with a size slider. The roll strength is not here: it is in the roll grid side panel. In the roll grid, a frame with dust removal off shows a small icon.
+  - **Dust section**: the "Show mask" switch first, a "Detect defects" switch (off by default) with on/off and Low / Medium / High for dust, hairs, and scratches, and a brush to add or remove spots, with a size slider. Detection is per frame only.
   - **Orientation section** (between the view and the crop sections): rotate left and rotate right in one row, flip horizontally and flip vertically in a second row, per frame (`orientation` and `mirror` of the frame; `Ctrl/Cmd+L` / `Ctrl/Cmd+R`, also on the roll grid selection). No automatic portrait / landscape turn. Reset and paste keep the orientation and the mirror.
   - Sliders for small corrections: exposure, fine temperature/tint, contrast.
   - Buttons: "Apply to roll", "Reset to automatic", "Copy / paste settings".
@@ -255,7 +254,6 @@ The app does not guess the orientation of the picture content. Only the user kno
 ### 4.3 Settings
 
 - **GPU processing**: Off / Auto / On. The panel shows the name of the GPU that the app uses.
-- **Dust removal default strength** for new rolls.
 
 ---
 
@@ -319,7 +317,7 @@ The workflow runs these jobs. A pull request can merge only if all jobs pass.
 1. **Format**: `cargo fmt --all --check`.
 2. **Lint**: `cargo clippy --workspace --all-targets -- -D warnings`.
 3. **Test**: `cargo test --workspace` on a matrix of `ubuntu-22.04`, `windows-latest`, and `macos-latest`.
-4. **Dataset metrics** (only on `main`): run the frame detection and dust tests on the test dataset. Fail if a metric is below its target (see M2 and M6).
+4. **Dataset metrics** (only on `main`): run the frame detection tests on the test dataset and the defect detection tests on the synthetic test set. Fail if a metric is below its target (see M2 and M6).
 5. **Licenses**: `cargo deny check licenses` makes sure that all dependencies are compatible with GPLv3.
 
 Use `Swatinem/rust-cache` to keep the Cargo cache between runs. Use `dtolnay/rust-toolchain` with a fixed Rust version, the same version as in `rust-toolchain.toml`.
@@ -417,10 +415,10 @@ Each milestone gives a result that you can use.
 - 120 formats (6x4.5, 6x6, 6x7, 6x9), selected by the user.
 
 ### M6 — Dust removal and manual orientation
-- Dust and scratch detection, shape filter, inpainting.
-- Dust mask overlay, brush, and per-frame strength (with "Off") in the UI.
+- Inpainting, dust mask overlay, and manual brush.
+- Rule-based dust, hair, and scratch detection (inverso-defect-detection.md), per frame and on demand.
 - Orientation buttons and shortcuts (rotate and mirror, frame by frame).
-- Metrics on the test dataset: dust detection with few false positives on fine detail.
+- Metrics on a synthetic test set: defect detection with few false positives on fine detail.
 
 ### M7 — Optional GPU processing
 - `gpu` crate with `wgpu` compute shaders for all pipeline steps.
@@ -462,7 +460,7 @@ Each milestone gives a result that you can use.
 | Frame detection fails on low-contrast borders (underexposed negatives, irregular film holders). | Use roll consensus. Fall back to the median. Make manual correction fast. |
 | `rawler` does not support some cameras. | Fall back to LibRaw, or to DNG (Adobe DNG Converter). |
 | Colors are not consistent between frames. | Lock the camera settings. Use roll statistics. Never use automatic white balance. |
-| Dust removal without an infrared channel removes real image detail. | Conservative default strength. Shape filter. Mask overlay and brush for manual correction. Per-frame strength "Off" to turn dust removal off. |
+| Dust removal without an infrared channel removes real image detail. | Detection off by default and only per frame. Neutrality, texture, and context rules. Mask overlay and brush for manual correction. Optional dark-field image later. |
 | GPU output is different from CPU output, or drivers fail on some systems. | CPU pipeline is the reference. Automatic tests compare the two outputs. Automatic CPU fallback. |
 | Code signing and notarization on macOS. | Plan them in M9. The Apple Developer account has an annual cost. |
 
