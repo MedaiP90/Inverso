@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use directories::ProjectDirs;
-use inverso_project::DustStrength;
 use serde::{Deserialize, Serialize};
 
 /// Format version of the settings file.
@@ -28,9 +27,6 @@ pub struct Settings {
     /// Off by default: the strips keep the roll order and the "Check"
     /// badge marks the frames.
     pub frames_to_check_first: bool,
-    /// Dust removal strength of a new roll. Off by default, because the
-    /// automatic detection can take image detail for dust.
-    pub dust_strength: DustStrength,
     /// Size of the window when the app closed last time; `None` gives the
     /// default size.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -57,7 +53,6 @@ impl Default for Settings {
             auto_save: true,
             recent_projects: Vec::new(),
             frames_to_check_first: false,
-            dust_strength: DustStrength::Off,
             window_size: None,
         }
     }
@@ -160,6 +155,27 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_the_old_strength_key_loads() {
+        // The load skips every unknown key, so a stand-in name tests the
+        // same path as the removed default strength.
+        let dir = test_dir("old-dust-key");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        std::fs::write(
+            &path,
+            "version = 1\nauto_save = false\nold_strength = \"medium\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            Settings::load(&path),
+            Settings {
+                auto_save: false,
+                ..Settings::default()
+            }
+        );
+    }
+
+    #[test]
     fn save_and_load_round_trip() {
         let path = test_dir("round-trip").join("nested").join(FILE_NAME);
         let settings = Settings {
@@ -167,7 +183,6 @@ mod tests {
             auto_save: false,
             recent_projects: vec![PathBuf::from("/rolls/a/roll.inverso.toml")],
             frames_to_check_first: true,
-            dust_strength: DustStrength::Medium,
             window_size: Some(WindowSize {
                 width: 1600,
                 height: 900,

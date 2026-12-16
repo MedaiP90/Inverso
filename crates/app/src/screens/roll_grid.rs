@@ -16,7 +16,7 @@ use iced::widget::{
 };
 use iced::{ContentFit, Element, Fill, Subscription, window};
 use inverso_engine::{DetectionFlag, FrameGeometry};
-use inverso_project::{DustStrength, FilmFormat, FilmType, Frame, FrameOverrides};
+use inverso_project::{FilmFormat, FilmType, Frame, FrameOverrides};
 
 use super::{Action, Destination, Project};
 use crate::edit::Turn;
@@ -73,8 +73,6 @@ pub struct Tile {
     /// The manual edits of the frame, one line each; empty if the frame
     /// has only automatic settings.
     edits: Vec<String>,
-    /// The user turned the dust removal of this frame off.
-    dust_off: bool,
 }
 
 impl Tile {
@@ -93,7 +91,6 @@ impl Tile {
             check: check_reason(frame),
             error,
             edits: edit_list(&frame.overrides, film),
-            dust_off: is_dust_off(frame),
         }
     }
 
@@ -127,8 +124,6 @@ pub struct State {
     name: String,
     film: FilmType,
     format: FilmFormat,
-    /// The dust removal strength of the roll.
-    dust_strength: DustStrength,
     /// The light table switches on when the grid opens: the panel and the
     /// frames fade in from black.
     light: Animation<bool>,
@@ -148,8 +143,6 @@ pub enum Message {
     /// Double click on the tile of a frame index.
     Opened(usize),
     OnlyToCheckToggled(bool),
-    /// The dust removal strength of the roll.
-    DustStrengthSelected(DustStrength),
     /// Clears the selection, which closes the field note.
     ClearSelection,
     Keyboard(keyboard::Event),
@@ -192,7 +185,6 @@ impl State {
             name: project.name(),
             film: project.roll.film,
             format: project.roll.format,
-            dust_strength: project.roll.dust_strength,
             light: switch_on(now),
             now,
             viewport: None,
@@ -221,7 +213,6 @@ impl State {
         if let Some(tile) = self.tiles.iter_mut().find(|tile| tile.index == index) {
             tile.check = check_reason(frame);
             tile.edits = edit_list(&frame.overrides, self.film);
-            tile.dust_off = is_dust_off(frame);
         }
         sort_tiles(&mut self.tiles, self.check_first);
     }
@@ -250,11 +241,6 @@ impl State {
         sort_tiles(&mut self.tiles, check_first);
     }
 
-    /// Shows the dust removal strength of the roll after a change.
-    pub fn set_dust_strength(&mut self, dust_strength: DustStrength) {
-        self.dust_strength = dust_strength;
-    }
-
     /// Shows a new thumbnail of the frame at `index`.
     pub fn set_thumbnail(&mut self, index: usize, thumbnail: image::Handle) {
         if let Some(tile) = self.tiles.iter_mut().find(|tile| tile.index == index) {
@@ -272,9 +258,6 @@ impl State {
             }
             Message::Opened(frame) => return Action::OpenFrame(frame),
             Message::OnlyToCheckToggled(only) => self.only_to_check = only,
-            Message::DustStrengthSelected(strength) => {
-                return Action::SetDustStrength(strength);
-            }
             Message::ClearSelection => {
                 self.selection.clear();
                 self.anchor = None;
@@ -501,19 +484,6 @@ impl State {
     /// The film and format of the roll, the filter of the grid, and the
     /// settings of the whole roll.
     fn panel(&self) -> Element<'_, Message> {
-        let strengths = row(DustStrength::ALL.map(|strength| {
-            let style = if strength == self.dust_strength {
-                theme::segment_on
-            } else {
-                theme::segment_off
-            };
-            button(text(strength.to_string()).center())
-                .width(Fill)
-                .style(style)
-                .on_press(Message::DustStrengthSelected(strength))
-                .into()
-        }))
-        .spacing(4);
         let value = |label, value: String| {
             row![
                 text(label).size(13).color(MUTED),
@@ -530,12 +500,6 @@ impl State {
             toggler(self.only_to_check)
                 .label("Show only frames to check")
                 .on_toggle(Message::OnlyToCheckToggled),
-            theme::rule(),
-            section_label("Dust removal"),
-            strengths,
-            text("Frames with their own strength keep it.")
-                .size(12)
-                .color(MUTED),
         ]
         .spacing(12);
         container(scrollable(content))
@@ -729,15 +693,6 @@ impl State {
                 tooltip::Position::Bottom,
             ));
         }
-        if tile.dust_off {
-            marks = marks.push(tooltip(
-                icon(Icon::BrushCleaning).size(12).color(AMBER),
-                container(text("Dust removal off for this frame").size(12))
-                    .padding(8)
-                    .style(container::rounded_box),
-                tooltip::Position::Bottom,
-            ));
-        }
         marks = marks.push(space().width(Fill));
         if let Some(reason) = &tile.check {
             marks = marks.push(badge(text("Check"), reason, container::warning));
@@ -869,9 +824,6 @@ fn edit_list(overrides: &FrameOverrides, film: FilmType) -> Vec<String> {
     if overrides.curve.is_some() {
         edits.push("Tone curve".to_owned());
     }
-    if let Some(strength) = overrides.dust_removal {
-        edits.push(format!("Dust removal {strength}"));
-    }
     let manual = &overrides.manual_dust;
     if !manual.added.is_empty() {
         edits.push(format!(
@@ -883,11 +835,6 @@ fn edit_list(overrides: &FrameOverrides, film: FilmType) -> Vec<String> {
         edits.push(format!("Dust spots kept by hand: {}", manual.removed.len()));
     }
     edits
-}
-
-/// Returns `true` if the frame has its own dust strength `Off`.
-fn is_dust_off(frame: &Frame) -> bool {
-    frame.overrides.dust_removal == Some(DustStrength::Off)
 }
 
 /// A small label with `details` as tooltip.
@@ -979,7 +926,6 @@ mod tests {
             check: check.then(|| "check".to_owned()),
             error: None,
             edits: Vec::new(),
-            dust_off: false,
         }
     }
 
@@ -1230,7 +1176,6 @@ mod tests {
         let mut overrides = FrameOverrides {
             exposure: Some(0.3),
             tint: Some(0.1),
-            dust_removal: Some(DustStrength::Off),
             curve: Some(Default::default()),
             ..FrameOverrides::default()
         };
@@ -1246,7 +1191,6 @@ mod tests {
                 "Exposure +0.30 EV",
                 "White balance",
                 "Tone curve",
-                "Dust removal Off",
                 "Dust spots repaired by hand: 2",
             ]
         );
@@ -1273,12 +1217,8 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_sets_the_roll_dust_strength() {
+    fn the_settings_button_opens_the_app_settings() {
         let mut state = grid_of(3);
-        assert!(matches!(
-            state.update(Message::DustStrengthSelected(DustStrength::High)),
-            Action::SetDustStrength(DustStrength::High)
-        ));
         assert!(matches!(
             state.update(Message::OpenAppSettings),
             Action::Navigate(Destination::Settings)

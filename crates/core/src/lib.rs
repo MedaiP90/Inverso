@@ -5,7 +5,6 @@ pub mod channels;
 pub mod color;
 pub mod corrections;
 pub mod density;
-pub mod dust;
 pub mod film_base;
 pub mod flat_field;
 pub mod image;
@@ -24,7 +23,6 @@ pub use corrections::{Corrections, EXPOSURE_RANGE, WHITE_BALANCE_RANGE};
 pub use density::{
     DensityError, DensityHistogram, DensityRange, EndPointPercentiles, density, normalize,
 };
-pub use dust::DustStrength;
 pub use film_base::{
     DEFAULT_BASE_PERCENTILE, FAR_BASE_DENSITY, FilmBase, FilmBaseError, frame_sample_in_rect,
     frame_sample_percentile,

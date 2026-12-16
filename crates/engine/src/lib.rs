@@ -23,9 +23,7 @@ pub use inverso_io::{
     probe,
 };
 pub use inverso_retouch::Disc;
-pub use params::{
-    FrameParams, crop_offset, effective_params, frame_curve, frame_dust_strength, frame_end_points,
-};
+pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_end_points};
 pub use pipeline::{RenderSize, Rendered, exposure_gain, reference_exposure};
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.

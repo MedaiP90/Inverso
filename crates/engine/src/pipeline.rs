@@ -13,7 +13,7 @@ use inverso_core::{
 use inverso_io::TiffOptions;
 use inverso_project::{BwOutput, FilmType, Frame, Roll};
 
-use crate::dust::{DustCache, DustSpots};
+use crate::dust::{DustSpots, remove_dust};
 use crate::error::{EngineError, FrameError};
 use crate::params::{effective_params, frame_curve, frame_end_points};
 
@@ -324,29 +324,18 @@ pub(crate) struct Pipeline<'a> {
     roll: &'a Roll,
     params: NegativeParams,
     flat: Option<Arc<FlatField>>,
-    dust: &'a DustCache,
 }
 
 impl<'a> Pipeline<'a> {
-    /// Prepares the conversion with the flat field of the roll and the
-    /// cache of the automatic dust masks. An analysis
+    /// Prepares the conversion with the flat field of the roll. An analysis
     /// of another film type (color for a B&W roll, or the reverse) counts as
     /// no analysis.
-    pub fn new(
-        roll: &'a Roll,
-        flat: Option<Arc<FlatField>>,
-        dust: &'a DustCache,
-    ) -> Result<Self, EngineError> {
+    pub fn new(roll: &'a Roll, flat: Option<Arc<FlatField>>) -> Result<Self, EngineError> {
         let params = roll
             .negative
             .filter(|params| params.film_base.is_gray() == roll.film.is_gray())
             .ok_or(EngineError::NotAnalyzed)?;
-        Ok(Self {
-            roll,
-            params,
-            flat,
-            dust,
-        })
+        Ok(Self { roll, params, flat })
     }
 
     /// Returns the frame at `index`, or an error if there is none.
@@ -375,7 +364,7 @@ impl<'a> Pipeline<'a> {
         let rendered = Rendered::new(crop_frame(self.roll, frame, image), size);
         // Dust is repaired on the linear data at the rendered size: on the
         // proxy for a preview, at full resolution for the export.
-        let mut rendered = self.dust.remove(self.roll, frame, scan_size, rendered);
+        let mut rendered = remove_dust(self.roll, frame, scan_size, rendered);
         let process = Process::of(self.roll);
         // A slide has no film base to scale, so the image gets the gain.
         if process == Process::Slide && gain != 1.0 {

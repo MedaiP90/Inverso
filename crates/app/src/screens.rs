@@ -12,7 +12,7 @@ pub mod welcome;
 use std::path::{Path, PathBuf};
 
 use iced::Task;
-use inverso_project::{DustStrength, Roll};
+use inverso_project::Roll;
 
 use crate::edit::{Command, Turn};
 use crate::settings::Settings;
@@ -84,8 +84,6 @@ pub enum Action<M> {
     Drag(Command),
     /// End the drag: its steps make one undo step.
     DragEnd,
-    /// Set the dust removal strength of the open roll as one undo step.
-    SetDustStrength(DustStrength),
     /// Copy the overrides of the frame at this index.
     CopySettings(usize),
     /// Paste the copied overrides to the frames at these indices.
@@ -128,7 +126,6 @@ impl<M: Send + 'static> Action<M> {
             Self::Edit(command) => Action::Edit(command),
             Self::Drag(command) => Action::Drag(command),
             Self::DragEnd => Action::DragEnd,
-            Self::SetDustStrength(strength) => Action::SetDustStrength(strength),
             Self::CopySettings(frame) => Action::CopySettings(frame),
             Self::PasteSettings(frames) => Action::PasteSettings(frames),
             Self::ResetFrames(frames) => Action::ResetFrames(frames),

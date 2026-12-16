@@ -429,12 +429,6 @@ impl State {
                 return self.edit(|history, roll| Some(history.drag(roll, command)));
             }
             Action::DragEnd => self.history.end_drag(),
-            Action::SetDustStrength(strength) => {
-                return self.edit(|history, roll| {
-                    let command = Command::set_dust_strength(roll, strength);
-                    Some(history.apply(roll, command))
-                });
-            }
             Action::CopySettings(frame) => {
                 self.clipboard = self
                     .project
@@ -551,15 +545,6 @@ impl State {
             return Task::none();
         };
         let changed = change(&mut self.history, &mut project.roll);
-        // A roll value can change without a frame change, so the grid
-        // takes it before the check below.
-        let dust_strength = project.roll.dust_strength;
-        if let Screen::RollGrid(grid) = &mut self.screen {
-            grid.set_dust_strength(dust_strength);
-        }
-        if let Some(grid) = &mut self.before_frame_view {
-            grid.set_dust_strength(dust_strength);
-        }
         let affected = match changed {
             Some(affected) if !affected.is_empty() => affected,
             _ => return Task::none(),
@@ -756,9 +741,7 @@ impl State {
                 Screen::Welcome(welcome::State::new(self.settings.recent_projects.clone()))
             }
             Destination::RollSettings => Screen::RollSettings(
-                self.before_analysis
-                    .take()
-                    .unwrap_or_else(|| roll_settings::State::new(self.settings.dust_strength)),
+                self.before_analysis.take().unwrap_or_default(),
                 welcome::State::new(self.settings.recent_projects.clone()),
             ),
             Destination::Analysis => Screen::Analysis(analysis::State::default()),
@@ -1023,7 +1006,7 @@ fn error_banner(error: &str) -> Element<'_, Message> {
 mod tests {
     use inverso_core::{DensityRange, EndPoints, FilmBase, NegativeParams};
     use inverso_engine::SourceKind;
-    use inverso_project::{DustStrength, FilmFormat, FilmType, Frame, Orientation, Roll};
+    use inverso_project::{FilmFormat, FilmType, Frame, Orientation, Roll};
 
     use super::*;
     use crate::import::Import;
@@ -1263,20 +1246,6 @@ mod tests {
         assert_eq!(orientation(&state, 3), (Orientation::Upright, false));
         let _ = state.update(Message::Undo);
         assert!(frame_overrides(&state).iter().all(FrameOverrides::is_empty));
-    }
-
-    #[test]
-    fn a_roll_dust_strength_change_marks_all_previews_stale() {
-        let mut state = state_with_roll(3);
-
-        let strength = roll_grid::Message::DustStrengthSelected(DustStrength::Low);
-        let _ = state.update(Message::RollGrid(strength));
-
-        assert_eq!(
-            state.project.as_ref().unwrap().roll.dust_strength,
-            DustStrength::Low
-        );
-        assert_eq!(state.stale.len(), 3);
     }
 
     #[test]

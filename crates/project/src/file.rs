@@ -11,7 +11,7 @@ use crate::roll::Roll;
 pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 
 /// Version of the project file format that this code writes and reads.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// Error of the project file save and load.
 #[derive(Debug, thiserror::Error)]
@@ -147,7 +147,12 @@ fn migrate(file: &mut toml::Table, version: u32) {
     // versions refuse it, because their save would drop the manual spots.
     // Version 6 adds the frame mirror, and the frame orientation is now the
     // only turn (no automatic turn of a tall crop). Older versions refuse
-    // it, because their save would drop the mirror.
+    // it, because their save would drop the mirror. Version 7 removes the
+    // roll and frame strengths of the old dust detection: the new defect
+    // detection runs per frame on demand. An older file loads with these
+    // strengths ignored (unknown fields are skipped; they do not map to the
+    // new settings), and its manual spots stay. Older versions refuse it,
+    // because they would read the missing strengths as off.
     if version < SCHEMA_VERSION {
         file.insert("schema_version".into(), i64::from(SCHEMA_VERSION).into());
     }
@@ -207,9 +212,7 @@ fn normalize(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::{
-        CurvePoint, DensityRange, DustStrength, EndPoints, FilmBase, NegativeParams, NormRect,
-    };
+    use inverso_core::{CurvePoint, DensityRange, EndPoints, FilmBase, NegativeParams, NormRect};
     use inverso_detect::{ConfidenceFactors, DetectionFlag, FrameGeometry, RollMedians, Side};
 
     use super::*;
@@ -299,7 +302,6 @@ mod tests {
                 },
                 points: vec![CurvePoint::new(0.6, 0.7)],
             }),
-            dust_removal: Some(DustStrength::Off),
             manual_dust: ManualDust {
                 added: vec![DustSpot {
                     x: 0.4,
@@ -313,7 +315,6 @@ mod tests {
                 }],
             },
         };
-        roll.dust_strength = DustStrength::Medium;
         roll.negative = Some(NegativeParams {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
             end_points: EndPoints::Rgb([
@@ -335,12 +336,9 @@ mod tests {
         save(&roll, &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
-        assert!(text.starts_with("schema_version = 6\n"), "{text}");
+        assert!(text.starts_with("schema_version = 7\n"), "{text}");
         assert!(text.contains("orientation = \"cw90\""), "{text}");
         assert!(text.contains("mirror = true"), "{text}");
-        assert!(text.contains("dust_strength = \"medium\""), "{text}");
-        assert!(text.contains("dust_removal = \"off\""), "{text}");
-        // A frame with dust removal off keeps its manual spots.
         assert!(
             text.contains("[[frames.overrides.manual_dust.added]]"),
             "{text}"
@@ -379,7 +377,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 6\n")
+                .starts_with("schema_version = 7\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -402,7 +400,39 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 6\n")
+                .starts_with("schema_version = 7\n")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn version_6_file_drops_the_old_strengths_and_keeps_the_manual_spots() {
+        let dir = test_dir("version-6");
+        let path = dir.join(PROJECT_FILE_NAME);
+        // The strengths of format 6 have no special case: the load skips
+        // every unknown field, so stand-in names test the same path.
+        let text = "schema_version = 6\n\
+            film = \"c41\"\n\
+            format = \"35mm\"\n\
+            old_roll_strength = \"medium\"\n\
+            [[frames]]\nnumber = 1\nsource = \"scans/001.raf\"\n\
+            [frames.overrides]\nold_frame_strength = \"high\"\n\
+            [[frames.overrides.manual_dust.added]]\nx = 0.4\ny = 0.6\nradius = 0.002\n";
+        fs::write(&path, text).unwrap();
+
+        let roll = load(&path).unwrap();
+
+        let added = &roll.frames[0].overrides.manual_dust.added;
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].x, 0.4);
+        save(&roll, &path).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with("schema_version = 7\n"), "{saved}");
+        assert!(!saved.contains("old_roll_strength"), "{saved}");
+        assert!(!saved.contains("old_frame_strength"), "{saved}");
+        assert!(
+            saved.contains("[[frames.overrides.manual_dust.added]]"),
+            "{saved}"
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -448,14 +478,14 @@ mod tests {
     fn load_refuses_a_newer_schema_version() {
         let dir = test_dir("future");
         let path = dir.join(PROJECT_FILE_NAME);
-        fs::write(&path, "schema_version = 7\nnew_field = true\n").unwrap();
+        fs::write(&path, "schema_version = 8\nnew_field = true\n").unwrap();
 
         let result = load(&path);
 
         assert!(
             matches!(
                 result,
-                Err(ProjectError::UnsupportedVersion { found: 7, .. })
+                Err(ProjectError::UnsupportedVersion { found: 8, .. })
             ),
             "{result:?}"
         );

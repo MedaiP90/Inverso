@@ -1,14 +1,32 @@
 //! Dust mask of one frame.
 
-use crate::components::Run;
-use crate::dust::DustCandidate;
+use crate::components::{BoundingBox, Run};
+
+/// One group of connected pixels that looks like dust, a scratch, or a hair.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DustCandidate {
+    /// Index of the spot in the mask.
+    pub id: usize,
+    /// Run-length mask of the pixels, in row order.
+    pub runs: Vec<Run>,
+    /// Number of pixels.
+    pub area: usize,
+    pub bounding_box: BoundingBox,
+    /// Highest darkening against the surroundings, in log10 units (a
+    /// density: 0.3 means half of the surrounding light).
+    pub contrast: f32,
+}
 
 /// Pixels to repair in one frame, and the dust spots they come from.
 ///
+/// The defect detector fills this mask with the spots it finds. Until it
+/// is connected, the engine uses an empty mask and repairs only the spots
+/// that the user adds.
+///
 /// Do not store this mask in the project file. The engine always computes
-/// it again from the scan and the dust parameters, so a better detection
-/// also improves old projects. The project stores only the manual
-/// corrections of the user.
+/// it again from the scan and the detection settings, so a better
+/// detection also improves old projects. The project stores only the
+/// manual corrections of the user.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DustMask {
     pub width: usize,
@@ -70,7 +88,7 @@ impl Disc {
 impl DustMask {
     /// Makes the mask of `spots` in a `width` × `height` image, grown by a
     /// disc of `margin` pixels.
-    pub(crate) fn new(width: usize, height: usize, spots: Vec<DustCandidate>, margin: u32) -> Self {
+    pub fn new(width: usize, height: usize, spots: Vec<DustCandidate>, margin: u32) -> Self {
         let grown = spots
             .iter()
             .flat_map(|spot| &spot.runs)
@@ -149,7 +167,6 @@ fn merged(mut runs: Vec<Run>) -> Vec<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::BoundingBox;
 
     fn spot(runs: Vec<Run>) -> DustCandidate {
         DustCandidate {

@@ -1951,7 +1951,6 @@ version = "0.3.0-alpha.1"
 dependencies = [
  "inverso-core",
  "rayon",
- "tracing",
 ]
 
 [[package]]

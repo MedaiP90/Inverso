@@ -102,7 +102,6 @@ fn help_lists_the_convert_options() {
         "--bw-output",
         "--bw-channel",
         "--gray-world",
-        "--dust",
     ] {
         assert!(text.contains(option), "{option} missing in:\n{text}");
     }
@@ -199,7 +198,7 @@ fn bw_roll_converts_with_its_settings() {
 }
 
 #[test]
-fn e6_roll_converts_with_gray_world_and_dust_removal() {
+fn e6_roll_converts_with_gray_world() {
     let dir = test_dir("e6");
     let scans = write_roll(&dir);
     let out = dir.join("positives");
@@ -208,14 +207,7 @@ fn e6_roll_converts_with_gray_world_and_dust_removal() {
     cli()
         .arg("convert")
         .arg(&scans)
-        .args([
-            "--type",
-            "e6",
-            "--gray-world",
-            "--dust",
-            "medium",
-            "--no-detect",
-        ])
+        .args(["--type", "e6", "--gray-world", "--no-detect"])
         .arg("--out")
         .arg(&out)
         .arg("--save-project")
@@ -225,11 +217,7 @@ fn e6_roll_converts_with_gray_world_and_dust_removal() {
 
     assert_eq!(tif_count(&out), FRAME_COUNT);
     let text = fs::read_to_string(&project).unwrap();
-    for expected in [
-        "film = \"e6\"",
-        "gray_world = true",
-        "dust_strength = \"medium\"",
-    ] {
+    for expected in ["film = \"e6\"", "gray_world = true"] {
         assert!(text.contains(expected), "{expected} is not in {text}");
     }
 }

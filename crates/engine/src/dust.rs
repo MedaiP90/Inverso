@@ -1,109 +1,53 @@
-//! Dust removal of one frame: the automatic mask, the manual corrections of
-//! the user, and the fill of the masked pixels.
+//! Dust removal of one frame: the manual corrections of the user and the
+//! fill of the masked pixels.
 
-use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
-use inverso_core::{DustStrength, LinearImage, NormRect};
+use inverso_core::NormRect;
 use inverso_project::{DustSpot, Frame, Roll};
-use inverso_retouch::{Disc, DustMask, detect_dust, inpaint};
+use inverso_retouch::{Disc, DustMask, inpaint};
 
-use crate::params::{effective_params, frame_dust_strength};
+use crate::params::effective_params;
 use crate::pipeline::Rendered;
 
-/// Number of automatic masks that the cache keeps. A viewer moves between
-/// a few frames, each at the preview and the full size.
-const CACHE_SIZE: usize = 16;
-
-/// The values that the automatic mask of a frame depends on.
-#[derive(Clone, Debug, PartialEq)]
-struct MaskKey {
-    source: PathBuf,
-    flat_field: Option<PathBuf>,
-    crop: Option<(NormRect, f32)>,
-    strength: DustStrength,
-    width: usize,
-    height: usize,
-}
-
-/// The last automatic dust masks, because the detection is slow and the
-/// mask does not change with the manual corrections or the conversion.
-#[derive(Debug, Default)]
-pub(crate) struct DustCache {
-    masks: Mutex<VecDeque<(MaskKey, Arc<DustMask>)>>,
-}
-
-impl DustCache {
-    /// Repairs the dust of `rendered`, the cropped frame at its rendered
-    /// size, before the conversion. The automatic mask (none if the
-    /// strength of the frame is `Off`) loses the spots that the user
-    /// removed and gets the spots that the user added. `scan_size` is the
-    /// pixel size of the full scan. The result keeps the spots for a viewer.
-    pub fn remove(
-        &self,
-        roll: &Roll,
-        frame: &Frame,
-        scan_size: (usize, usize),
-        rendered: Rendered,
-    ) -> Rendered {
-        let strength = frame_dust_strength(roll, frame);
-        let params = effective_params(roll, frame);
-        let crop = params.crop;
-        let mapping = SpotMapping::new(
-            scan_size,
-            crop,
-            params.mirror,
-            params.orientation.quarter_turns(),
-            &rendered,
-        );
-        let image = &rendered.image;
-        let mask = if strength == DustStrength::Off {
-            // No detection, but the size of the image clips the added spots.
-            Arc::new(detect_dust(image, strength))
-        } else {
-            let key = MaskKey {
-                source: frame.source.clone(),
-                flat_field: roll.flat_field.clone(),
-                crop,
-                strength,
-                width: image.width(),
-                height: image.height(),
-            };
-            self.mask(key, image)
-        };
-        let manual = &frame.overrides.manual_dust;
-        let discs = |spots: &[DustSpot]| spots.iter().map(|s| mapping.disc(s)).collect::<Vec<_>>();
-        let runs = mask.corrected(&discs(&manual.removed), &discs(&manual.added));
-        tracing::debug!(
-            frame = frame.number,
-            ?strength,
-            spots = mask.spots.len(),
-            "dust removal"
-        );
-        Rendered {
-            image: inpaint(rendered.image, &runs),
-            dust: Some(DustSpots { mapping, mask }),
-            ..rendered
-        }
-    }
-
-    /// The automatic mask of `key`, from the cache or found in `image`.
-    fn mask(&self, key: MaskKey, image: &LinearImage) -> Arc<DustMask> {
-        // A panic while the lock is held leaves a valid list, so a
-        // poisoned lock is safe to use.
-        let lock = || self.masks.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, mask)) = lock().iter().find(|(cached, _)| *cached == key) {
-            return Arc::clone(mask);
-        }
-        // The detection runs without the lock, so other frames can render.
-        let mask = Arc::new(detect_dust(image, key.strength));
-        let mut masks = lock();
-        if masks.len() == CACHE_SIZE {
-            masks.pop_front();
-        }
-        masks.push_back((key, Arc::clone(&mask)));
-        mask
+/// Repairs the dust of `rendered`, the cropped frame at its rendered size,
+/// before the conversion. Only the spots that the user added are repaired:
+/// no automatic detection runs yet, so the removed spots of the user stay
+/// stored but have no effect. `scan_size` is the pixel size of the full
+/// scan. The result keeps the spots for a viewer.
+pub(crate) fn remove_dust(
+    roll: &Roll,
+    frame: &Frame,
+    scan_size: (usize, usize),
+    rendered: Rendered,
+) -> Rendered {
+    let params = effective_params(roll, frame);
+    let mapping = SpotMapping::new(
+        scan_size,
+        params.crop,
+        params.mirror,
+        params.orientation.quarter_turns(),
+        &rendered,
+    );
+    // An empty mask: its size clips the added spots.
+    let mask = Arc::new(DustMask::new(
+        rendered.image.width(),
+        rendered.image.height(),
+        Vec::new(),
+        0,
+    ));
+    let manual = &frame.overrides.manual_dust;
+    let discs = |spots: &[DustSpot]| spots.iter().map(|s| mapping.disc(s)).collect::<Vec<_>>();
+    let runs = mask.corrected(&discs(&manual.removed), &discs(&manual.added));
+    tracing::debug!(
+        frame = frame.number,
+        added = manual.added.len(),
+        "dust removal"
+    );
+    Rendered {
+        image: inpaint(rendered.image, &runs),
+        dust: Some(DustSpots { mapping, mask }),
+        ..rendered
     }
 }
 
@@ -157,7 +101,7 @@ impl DustSpots {
     /// The spots of a frame at full resolution without automatic
     /// detection, for the tests of a viewer.
     pub fn undetected(scan_size: (usize, usize), crop: Option<(NormRect, f32)>) -> Self {
-        let pixel = LinearImage::try_new(1, 1, vec![0.0; inverso_core::CHANNELS])
+        let pixel = inverso_core::LinearImage::try_new(1, 1, vec![0.0; inverso_core::CHANNELS])
             .expect("one pixel is a valid image");
         let rendered = Rendered {
             image: pixel,
@@ -318,7 +262,7 @@ impl SpotMapping {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::CHANNELS;
+    use inverso_core::{CHANNELS, LinearImage};
     use inverso_project::{FilmFormat, FilmType};
 
     use super::*;
@@ -346,48 +290,54 @@ mod tests {
         }
     }
 
-    fn roll(strength: DustStrength) -> Roll {
-        let mut roll = Roll::new(
+    fn roll() -> Roll {
+        Roll::new(
             FilmType::C41,
             FilmFormat::Mm35,
             vec![inverso_project::Frame::new(1, "1.raf")],
-        );
-        roll.dust_strength = strength;
-        roll
+        )
+    }
+
+    fn render(roll: &Roll) -> Rendered {
+        remove_dust(roll, &roll.frames[0], (SIZE, SIZE), rendered(speckled()))
     }
 
     fn speck_value(roll: &Roll) -> f32 {
-        let result =
-            DustCache::default().remove(roll, &roll.frames[0], (SIZE, SIZE), rendered(speckled()));
-        result.image.pixel(40, 60).unwrap()[0]
+        render(roll).image.pixel(40, 60).unwrap()[0]
     }
 
-    #[test]
-    fn the_automatic_mask_repairs_a_speck() {
-        assert_eq!(speck_value(&roll(DustStrength::Off)), 0.2);
-        assert!((speck_value(&roll(DustStrength::Medium)) - 0.5).abs() < 1e-3);
-    }
-
-    #[test]
-    fn a_removed_spot_wins_over_the_automatic_detection() {
-        let mut roll = roll(DustStrength::Medium);
-        roll.frames[0].overrides.manual_dust.removed.push(DustSpot {
+    fn speck_spot(radius_px: f32) -> DustSpot {
+        DustSpot {
             x: 40.5 / SIZE as f32,
             y: 60.5 / SIZE as f32,
-            radius: 1.0 / SIZE as f32,
-        });
-
-        assert_eq!(speck_value(&roll), 0.2);
+            radius: radius_px / SIZE as f32,
+        }
     }
 
     #[test]
-    fn an_added_spot_repairs_with_the_removal_off() {
-        let mut roll = roll(DustStrength::Off);
-        roll.frames[0].overrides.manual_dust.added.push(DustSpot {
-            x: 40.5 / SIZE as f32,
-            y: 60.5 / SIZE as f32,
-            radius: 3.0 / SIZE as f32,
-        });
+    fn without_added_spots_the_render_does_not_change() {
+        let mut roll = roll();
+        // A removed spot alone changes nothing either.
+        roll.frames[0]
+            .overrides
+            .manual_dust
+            .removed
+            .push(speck_spot(3.0));
+
+        let result = render(&roll);
+
+        assert_eq!(result.image, speckled());
+        assert!(result.dust.unwrap().detected(&[]).is_empty());
+    }
+
+    #[test]
+    fn an_added_spot_is_repaired() {
+        let mut roll = roll();
+        roll.frames[0]
+            .overrides
+            .manual_dust
+            .added
+            .push(speck_spot(3.0));
 
         assert!((speck_value(&roll) - 0.5).abs() < 1e-3);
     }
@@ -487,21 +437,15 @@ mod tests {
 
     #[test]
     fn a_manual_spot_stays_on_its_scan_position_after_a_turn_and_a_mirror() {
-        let mut roll = roll(DustStrength::Off);
+        let mut roll = roll();
         let frame = &mut roll.frames[0];
-        frame.overrides.manual_dust.added.push(DustSpot {
-            x: 40.5 / SIZE as f32,
-            y: 60.5 / SIZE as f32,
-            radius: 3.0 / SIZE as f32,
-        });
+        frame.overrides.manual_dust.added.push(speck_spot(3.0));
         frame.overrides.orientation = Some(inverso_project::Orientation::Cw90);
         frame.overrides.mirror = true;
 
         assert!((speck_value(&roll) - 0.5).abs() < 1e-3);
         // The brush on the frame on screen gives back the same spot.
-        let result =
-            DustCache::default().remove(&roll, &roll.frames[0], (SIZE, SIZE), rendered(speckled()));
-        let spots = result.dust.unwrap();
+        let spots = render(&roll).dust.unwrap();
         let added = roll.frames[0].overrides.manual_dust.added[0];
         let disc = spots.disc(&added);
         let back = spots.spot_at(disc.x, disc.y, disc.radius);
@@ -510,19 +454,37 @@ mod tests {
     }
 
     #[test]
-    fn the_render_keeps_the_spots_and_marks_the_removed_ones() {
-        let roll = roll(DustStrength::Medium);
-        let result =
-            DustCache::default().remove(&roll, &roll.frames[0], (SIZE, SIZE), rendered(speckled()));
-        let spots = result.dust.unwrap();
+    fn the_render_spots_mark_the_removed_ones() {
+        use inverso_retouch::{BoundingBox, DustCandidate, Run};
+
+        let rendered = rendered(speckled());
+        let mapping = SpotMapping::new((SIZE, SIZE), None, false, 0, &rendered);
+        let spot = DustCandidate {
+            id: 0,
+            runs: vec![Run {
+                y: 60,
+                x_start: 39,
+                x_end: 42,
+            }],
+            area: 3,
+            bounding_box: BoundingBox {
+                left: 39,
+                top: 60,
+                right: 42,
+                bottom: 61,
+            },
+            contrast: 0.4,
+        };
+        let spots = DustSpots {
+            mapping,
+            mask: Arc::new(DustMask::new(SIZE, SIZE, vec![spot], 1)),
+        };
+
         let detected = spots.detected(&[]);
         assert_eq!(detected.len(), 1);
         let (disc, repaired) = detected[0];
         assert!(repaired);
-        assert!(
-            (disc.x - 40.5).abs() < 1.0 && (disc.y - 60.5).abs() < 1.0,
-            "{disc:?}"
-        );
+        assert_eq!((disc.x, disc.y), (40.5, 60.5));
 
         let removed = spots.spot_at(disc.x, disc.y, 1.0);
         assert!(!spots.detected(&[removed])[0].1);

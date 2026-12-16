@@ -196,11 +196,6 @@ fn apply_settings(
             frame.overrides.gray_world = Some(true);
         }
     }
-    if let Some(dust) = args.dust {
-        // Dust removal comes before the conversion; it does not change
-        // the analysis.
-        roll.dust_strength = dust.strength();
-    }
     if let Some(rect) = args.crop {
         roll.crop = Some(rect);
         // The manual crop must apply to all frames, not only to the

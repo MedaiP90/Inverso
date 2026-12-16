@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use inverso_core::{DustStrength, EndPoints, FilmBase, ToneCurve};
+use inverso_core::{EndPoints, FilmBase, ToneCurve};
 use inverso_engine::{crop_offset, effective_params, frame_curve};
 use inverso_project::{CropOffset, FrameOverrides, NormRect, Orientation, Roll};
 
@@ -23,7 +23,6 @@ struct RollValues {
     crop_offset: Option<CropOffset>,
     end_points: Option<EndPoints>,
     curve: ToneCurve,
-    dust_strength: DustStrength,
 }
 
 impl RollValues {
@@ -34,7 +33,6 @@ impl RollValues {
             crop_offset: roll.crop_offset,
             end_points: roll.end_points,
             curve: roll.curve.clone(),
-            dust_strength: roll.dust_strength,
         }
     }
 
@@ -44,7 +42,6 @@ impl RollValues {
         mem::swap(&mut self.crop_offset, &mut roll.crop_offset);
         mem::swap(&mut self.end_points, &mut roll.end_points);
         mem::swap(&mut self.curve, &mut roll.curve);
-        mem::swap(&mut self.dust_strength, &mut roll.dust_strength);
     }
 }
 
@@ -242,17 +239,6 @@ impl Command {
             })
             .collect();
         Self { changes }
-    }
-
-    /// Sets the dust removal strength of the roll. All frames without
-    /// their own strength change.
-    pub fn set_dust_strength(roll: &Roll, strength: DustStrength) -> Self {
-        Self {
-            changes: vec![Change::Roll(RollValues {
-                dust_strength: strength,
-                ..RollValues::of(roll)
-            })],
-        }
     }
 
     /// Marks the detected crop of the frame at `index` as accepted, so the
@@ -669,7 +655,7 @@ impl History {
 mod tests {
     use inverso_core::DensityRange;
     use inverso_engine::{ConfidenceFactors, FrameGeometry};
-    use inverso_project::{DustStrength, FilmFormat, FilmType, Frame};
+    use inverso_project::{FilmFormat, FilmType, Frame};
 
     use super::*;
 
@@ -1076,7 +1062,16 @@ mod tests {
     #[test]
     fn apply_to_roll_without_overrides_does_nothing() {
         let mut roll = roll(1);
-        roll.frames[0].overrides.dust_removal = Some(DustStrength::Off);
+        // Manual dust spots belong to one frame, so they are no roll value.
+        roll.frames[0]
+            .overrides
+            .manual_dust
+            .added
+            .push(inverso_project::DustSpot {
+                x: 0.5,
+                y: 0.5,
+                radius: 0.01,
+            });
 
         assert_eq!(Command::apply_to_roll(&roll, 0), None);
         assert_eq!(Command::apply_to_roll(&roll, 5), None);
@@ -1091,7 +1086,6 @@ mod tests {
             radius: 0.01,
         };
         roll.frames[0].overrides.exposure = Some(0.5);
-        roll.frames[0].overrides.dust_removal = Some(DustStrength::Off);
         roll.frames[0].overrides.manual_dust.added.push(spot(0.1));
         roll.frames[1].overrides.manual_dust.added.push(spot(0.9));
         roll.frames[0].overrides.mirror = true;
@@ -1102,7 +1096,6 @@ mod tests {
 
         let pasted = &roll.frames[1].overrides;
         assert_eq!(pasted.exposure, Some(0.5));
-        assert_eq!(pasted.dust_removal, Some(DustStrength::Off));
         assert_eq!(pasted.manual_dust.added, vec![spot(0.9)]);
         // The orientation and the mirror also belong to one image.
         assert_eq!(
@@ -1126,19 +1119,5 @@ mod tests {
             (reset.orientation, reset.mirror),
             (Some(Orientation::Cw270), true)
         );
-    }
-
-    #[test]
-    fn a_roll_dust_strength_change_affects_all_frames_and_undoes() {
-        let mut roll = roll(3);
-        let mut history = History::default();
-
-        let command = Command::set_dust_strength(&roll, DustStrength::High);
-        let affected = history.apply(&mut roll, command);
-
-        assert_eq!(roll.dust_strength, DustStrength::High);
-        assert_eq!(affected, vec![0, 1, 2]);
-        history.undo(&mut roll);
-        assert_eq!(roll.dust_strength, DustStrength::Off);
     }
 }

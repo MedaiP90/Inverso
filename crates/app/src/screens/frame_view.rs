@@ -24,9 +24,9 @@ use inverso_core::{
 };
 use inverso_engine::{
     DustSpots, Engine, RenderSize, effective_params, format_aspect_ratio, frame_curve,
-    frame_dust_strength, frame_end_points,
+    frame_end_points,
 };
-use inverso_project::{DustStrength, Frame, NormRect, Roll};
+use inverso_project::{Frame, NormRect, Roll};
 
 use super::roll_grid::check_reason;
 use super::{Action, Destination, error_text};
@@ -267,9 +267,6 @@ pub enum Message {
     /// Gives the frames selected in the grid the corrections of the frame
     /// on screen.
     ApplyCorrectionsToSelected,
-    /// The dust removal strength of the frame on screen; `Off` turns the
-    /// dust removal of the frame off.
-    FrameDustSelected(DustStrength),
     ShowMaskToggled(bool),
     /// Turns a brush on, or off if it is on.
     BrushSelected(Brush),
@@ -582,11 +579,6 @@ impl State {
                 let selection = self.selection.iter().copied();
                 return Command::apply_corrections_to(&self.roll, self.wanted.frame, selection)
                     .map_or(Action::None, Action::Edit);
-            }
-            Message::FrameDustSelected(strength) => {
-                // An override only where the frame differs from the roll.
-                return self
-                    .set_frame_dust((strength != self.roll.dust_strength).then_some(strength));
             }
             Message::ShowMaskToggled(show) => {
                 self.show_mask = show;
@@ -1493,19 +1485,8 @@ impl State {
         .into()
     }
 
-    /// The mask, the dust strength of the frame on screen, and the brush.
+    /// The mask and the brush of the frame on screen.
     fn dust_controls(&self) -> Element<'_, Message> {
-        let frame_strength = self.current_frame().map_or(DustStrength::Off, |frame| {
-            frame_dust_strength(&self.roll, frame)
-        });
-        let strengths = row(DustStrength::ALL.map(|strength| {
-            segment(
-                strength.to_string(),
-                strength == frame_strength,
-                Message::FrameDustSelected(strength),
-            )
-        }))
-        .spacing(4);
         let brush_button = |brush, glyph, label| {
             let style = if self.brush == Some(brush) {
                 theme::segment_on
@@ -1537,8 +1518,6 @@ impl State {
             toggler(self.show_mask)
                 .label("Show mask")
                 .on_toggle(Message::ShowMaskToggled),
-            text("Strength").size(12),
-            strengths,
             row![
                 brush_button(Brush::Add, Icon::Brush, "Repair"),
                 brush_button(Brush::Remove, Icon::Eraser, "Keep"),
@@ -1652,17 +1631,6 @@ impl State {
         let (min, max) = BRUSH_RADIUS_RANGE;
         self.brush_radius = radius.round().clamp(min, max);
         self.set_brush(self.brush);
-    }
-
-    /// Sets the dust strength of the frame on screen; `None` uses the roll
-    /// strength. The manual spots stay.
-    fn set_frame_dust(&self, strength: Option<DustStrength>) -> Action<Message> {
-        let Some(frame) = self.current_frame() else {
-            return Action::None;
-        };
-        let mut overrides = frame.overrides.clone();
-        overrides.dust_removal = strength;
-        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
     }
 
     /// The crop shows only on the uncropped negative.
@@ -2631,32 +2599,6 @@ mod tests {
         command.clone().apply(&mut roll);
         let _ = state.set_roll(roll, &[0]);
         command
-    }
-
-    #[test]
-    fn the_frame_dust_strength_keeps_the_manual_spots() {
-        let mut roll = analyzed_roll(1);
-        roll.dust_strength = DustStrength::Medium;
-        let spot = inverso_project::DustSpot {
-            x: 0.5,
-            y: 0.5,
-            radius: 0.01,
-        };
-        roll.frames[0].overrides.manual_dust.added.push(spot);
-        let (mut state, _) = State::open(roll, 0, HashMap::new());
-
-        let off = state.update(Message::FrameDustSelected(DustStrength::Off));
-        apply_edit(&mut state, off);
-        let overrides = &state.roll.frames[0].overrides;
-        assert_eq!(overrides.dust_removal, Some(DustStrength::Off));
-        assert_eq!(overrides.manual_dust.added, vec![spot]);
-
-        // The strength of the roll removes the override.
-        let roll_strength = state.update(Message::FrameDustSelected(DustStrength::Medium));
-        apply_edit(&mut state, roll_strength);
-        let overrides = &state.roll.frames[0].overrides;
-        assert_eq!(overrides.dust_removal, None);
-        assert_eq!(overrides.manual_dust.added, vec![spot]);
     }
 
     #[test]

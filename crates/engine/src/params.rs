@@ -2,8 +2,7 @@
 //! frame overrides merged into one value.
 
 use inverso_core::{
-    Corrections, DustStrength, EndPoints, FilmBase, NegativeParams, NormRect, ToneCurve,
-    rebase_slide_points,
+    Corrections, EndPoints, FilmBase, NegativeParams, NormRect, ToneCurve, rebase_slide_points,
 };
 use inverso_project::{CropOffset, Frame, Orientation, Roll};
 
@@ -93,12 +92,6 @@ pub fn frame_end_points(roll: &Roll, frame: &Frame, params: &NegativeParams) -> 
 /// Tone curve of `frame`: its own curve, else the roll curve.
 pub fn frame_curve<'a>(roll: &'a Roll, frame: &'a Frame) -> &'a ToneCurve {
     frame.overrides.curve.as_ref().unwrap_or(&roll.curve)
-}
-
-/// Dust removal strength of `frame`: its own strength, else the roll
-/// strength.
-pub fn frame_dust_strength(roll: &Roll, frame: &Frame) -> DustStrength {
-    frame.overrides.dust_removal.unwrap_or(roll.dust_strength)
 }
 
 /// The difference from the `detected` crop to the `edited` crop, both with
@@ -225,36 +218,6 @@ mod tests {
 
         assert_eq!(frame_curve(&roll, &roll.frames[0]), &roll.curve);
         assert_eq!(frame_curve(&roll, &roll.frames[1]), &frame_curve_value);
-    }
-
-    #[test]
-    fn the_frame_dust_strength_wins_over_the_roll_strength() {
-        let mut roll = roll();
-        assert_eq!(
-            frame_dust_strength(&roll, &roll.frames[0]),
-            DustStrength::Off
-        );
-
-        roll.frames[0].overrides.dust_removal = Some(DustStrength::Medium);
-        assert_eq!(
-            frame_dust_strength(&roll, &roll.frames[0]),
-            DustStrength::Medium
-        );
-        assert_eq!(
-            frame_dust_strength(&roll, &roll.frames[1]),
-            DustStrength::Off
-        );
-
-        roll.dust_strength = DustStrength::High;
-        roll.frames[0].overrides.dust_removal = Some(DustStrength::Off);
-        assert_eq!(
-            frame_dust_strength(&roll, &roll.frames[0]),
-            DustStrength::Off
-        );
-        assert_eq!(
-            frame_dust_strength(&roll, &roll.frames[1]),
-            DustStrength::High
-        );
     }
 
     #[test]

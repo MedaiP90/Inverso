@@ -17,7 +17,10 @@ use inverso_core::{CHANNELS, LinearImage};
 use rayon::prelude::*;
 
 use crate::components::{BoundingBox, Component, MarkedRun, Run, connected_components};
-use crate::dust::REFERENCE_LONG_SIDE;
+
+/// Long side of a 24 MP 3:2 scan. The fill sizes are set for it and scale
+/// with the long side, so 24 MP and 60 MP scans give similar results.
+const REFERENCE_LONG_SIDE: f32 = 6000.0;
 
 /// Radius in pixels of the known pixels that give the value of a new pixel.
 const TELEA_RADIUS: usize = 5;
