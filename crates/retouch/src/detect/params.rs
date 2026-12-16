@@ -3,8 +3,8 @@
 /// Pixel count of the reference scan that the pixel parameters are for.
 const REFERENCE_PIXELS: f64 = 24.0e6;
 
-/// Parameters of the candidate steps. All pixel values are for a 24 MP
-/// scan; [`pixel_scale`] adapts them to other scan sizes.
+/// Parameters of the detector. All pixel values are for a 24 MP scan;
+/// [`pixel_scale`] adapts them to other scan sizes (areas with its square).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DetectParams {
     /// Side of the blocks that sample the grain noise.
@@ -23,6 +23,48 @@ pub(crate) struct DetectParams {
     pub line_z_low: f32,
     /// Runs the line filter at full resolution, for 1 px scratches.
     pub line_full_res: bool,
+    /// Smallest region area.
+    pub min_area_px: f32,
+    /// Largest area of a spot component (about 34 px diameter).
+    pub max_spot_area_px: f32,
+    /// Largest ratio of the main axes of a dust spot.
+    pub max_dust_elongation: f32,
+    pub hair_min_length_px: f32,
+    pub scratch_min_length_px: f32,
+    /// Largest RMS distance of a scratch skeleton from a straight line.
+    pub scratch_max_fit_residual_px: f32,
+    /// Smallest side of the feature box around a region.
+    pub feature_box_min_px: f32,
+    /// Radius of the box mean of the texture high-pass.
+    pub texture_radius_px: f32,
+    /// Distance from the region in which the context feature looks for
+    /// background gradients.
+    pub context_reach_px: f32,
+    /// Neutrality spread `c` at which `f_n` falls to 0.
+    pub neutrality_c_max: f32,
+    /// Axis alignment is 1 up to this angle from the film axis.
+    pub axis_full_deg: f32,
+    /// Axis alignment falls to 0 at this angle from the film axis.
+    pub axis_zero_deg: f32,
+    /// Lowest accepted score.
+    pub accept_threshold: f32,
+    /// Spot candidates per megapixel of a low-density cell that mark it as
+    /// a star field.
+    pub star_field_density_per_mp: f32,
+    /// Side of the cells of the star field rule.
+    pub star_cell_px: f32,
+    /// A cell has a low density if its background is in this lowest part
+    /// of the frame density range.
+    pub star_low_density_fraction: f32,
+    /// Smallest group of parallel hairs that is rejected.
+    pub parallel_group_size: usize,
+    /// Largest distance between the hairs of a parallel group.
+    pub parallel_distance_px: f32,
+    /// Largest angle between two hairs that are parallel.
+    pub parallel_angle_deg: f32,
+    /// Part of the scored regions that must fail because of texture to
+    /// flag a frame with high texture.
+    pub high_texture_fraction: f32,
 }
 
 impl Default for DetectParams {
@@ -38,6 +80,26 @@ impl Default for DetectParams {
             line_z_high: 5.0,
             line_z_low: 3.0,
             line_full_res: false,
+            min_area_px: 4.0,
+            max_spot_area_px: 900.0,
+            max_dust_elongation: 3.0,
+            hair_min_length_px: 60.0,
+            scratch_min_length_px: 100.0,
+            scratch_max_fit_residual_px: 1.5,
+            feature_box_min_px: 32.0,
+            texture_radius_px: 3.0,
+            context_reach_px: 10.0,
+            neutrality_c_max: 0.35,
+            axis_full_deg: 3.0,
+            axis_zero_deg: 15.0,
+            accept_threshold: 0.5,
+            star_field_density_per_mp: 30.0,
+            star_cell_px: 512.0,
+            star_low_density_fraction: 0.3,
+            parallel_group_size: 3,
+            parallel_distance_px: 20.0,
+            parallel_angle_deg: 10.0,
+            high_texture_fraction: 0.4,
         }
     }
 }

@@ -117,12 +117,14 @@ impl NoiseModel {
     }
 
     /// Noise `σ_c` of `channel` at the `D_w` level `level`.
+    #[cfg(test)]
     pub(crate) fn sigma_channel(&self, channel: usize, level: f32) -> f32 {
         self.lookup(&self.sigma_channels[channel], level)
     }
 
     /// Weights of the channels in `D_w`: the inverse of the channel noise
     /// variance, normalized to a sum of 1.
+    #[cfg(test)]
     pub(crate) fn weights(&self) -> [f32; CHANNELS] {
         self.weights
     }
@@ -344,6 +346,17 @@ pub(crate) fn median_of(values: &mut [f32]) -> Option<f32> {
     }
     let middle = values.len() / 2;
     let (_, value, _) = values.select_nth_unstable_by(middle, f32::total_cmp);
+    Some(*value)
+}
+
+/// Value at the fraction `q` (0 to 1) of the sorted values, or `None`
+/// without values. Reorders `values`.
+pub(crate) fn percentile_of(values: &mut [f32], q: f32) -> Option<f32> {
+    if values.is_empty() {
+        return None;
+    }
+    let index = ((values.len() - 1) as f32 * q.clamp(0.0, 1.0)).round() as usize;
+    let (_, value, _) = values.select_nth_unstable_by(index, f32::total_cmp);
     Some(*value)
 }
 

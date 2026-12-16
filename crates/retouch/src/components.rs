@@ -48,9 +48,52 @@ impl BoundingBox {
 
     fn include(&mut self, run: &Run) {
         self.left = self.left.min(run.x_start);
+        self.top = self.top.min(run.y);
         self.right = self.right.max(run.x_end);
         self.bottom = self.bottom.max(run.y + 1);
     }
+
+    /// Box of `runs`; `None` without runs.
+    pub(crate) fn of_runs(runs: &[Run]) -> Option<Self> {
+        let (first, rest) = runs.split_first()?;
+        let mut bounds = Self::of_run(first);
+        rest.iter().for_each(|run| bounds.include(run));
+        Some(bounds)
+    }
+
+    pub fn width(&self) -> u32 {
+        self.right - self.left
+    }
+
+    pub fn height(&self) -> u32 {
+        self.bottom - self.top
+    }
+
+    /// Returns `true` if the boxes are at most `gap` pixels apart.
+    pub(crate) fn is_near(&self, other: &Self, gap: u32) -> bool {
+        self.left <= other.right + gap
+            && other.left <= self.right + gap
+            && self.top <= other.bottom + gap
+            && other.top <= self.bottom + gap
+    }
+}
+
+/// Returns `true` if the two run lists share a pixel. Both lists are sorted
+/// by row and column, with no overlap inside a list.
+pub(crate) fn runs_overlap(first: &[Run], second: &[Run]) -> bool {
+    let (mut i, mut j) = (0, 0);
+    while i < first.len() && j < second.len() {
+        let (a, b) = (first[i], second[j]);
+        if a.y == b.y && a.x_start < b.x_end && b.x_start < a.x_end {
+            return true;
+        }
+        if (a.y, a.x_end) < (b.y, b.x_end) {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    false
 }
 
 /// Run with the highest contrast of its pixels.

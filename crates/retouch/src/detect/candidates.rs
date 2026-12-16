@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use inverso_core::{FilmBase, LinearImage};
 
 use super::background::Background;
-use super::density::{Density, PerPolarity};
+use super::density::{Density, PerPolarity, Polarity};
 use super::lines::{LineCandidate, line_candidates};
 use super::noise::NoiseModel;
 use super::params::{DetectParams, pixel_scale, scaled_px};
@@ -20,7 +20,6 @@ use crate::components::Component;
 pub(crate) struct Candidates {
     pub density: Density,
     pub d_w: Plane,
-    pub noise: NoiseModel,
     pub background: Background,
     /// Noise `σ_w` at the background level of each pixel.
     pub sigma: Plane,
@@ -72,7 +71,7 @@ impl Candidates {
         timed("background and z-maps", start);
 
         let start = Instant::now();
-        let spots = PerPolarity::from_fn(|polarity| {
+        let spots_of = |polarity| {
             spot_candidates(
                 &d_w,
                 &sigma,
@@ -82,7 +81,13 @@ impl Candidates {
                 params,
                 scale,
             )
-        });
+        };
+        // The two passes run together: each alone does not use all cores.
+        let (up, down) = rayon::join(
+            || spots_of(Polarity::DensityUp),
+            || spots_of(Polarity::DensityDown),
+        );
+        let spots = PerPolarity { up, down };
         timed("spot candidates", start);
 
         let start = Instant::now();
@@ -92,7 +97,6 @@ impl Candidates {
         Self {
             density,
             d_w,
-            noise,
             background,
             sigma,
             z_maps,

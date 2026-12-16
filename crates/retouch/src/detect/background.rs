@@ -9,7 +9,7 @@ use super::noise::NoiseModel;
 use super::plane::Plane;
 
 /// The background is estimated at quarter resolution.
-const FACTOR: usize = 4;
+pub(crate) const FACTOR: usize = 4;
 
 /// Detail-less version of `D_w` from two estimators, at quarter resolution.
 ///
@@ -39,6 +39,11 @@ impl Background {
             median: median_filter(&quarter, radius),
             morphology,
         }
+    }
+
+    /// Median background at quarter resolution.
+    pub(crate) fn median(&self) -> &Plane {
+        &self.median
     }
 
     /// Noise `σ_w` at the background level of each pixel. The lookup runs

@@ -1,0 +1,232 @@
+//! Gated logistic score of a region (design 7.2, 7.3).
+//!
+//! The area and length limits of each class are already applied when the
+//! region gets its first class, so the only gate here is the contrast.
+
+use inverso_core::{FilmType, Sensitivity};
+
+use super::features::Features;
+use super::output::{DefectClass, ScratchKind};
+
+/// Weight changes of the B&W films, where neutrality is not available: its
+/// weight moves to the isolation and the edge sharpness, and the bias grows.
+const BW_ISOLATION: f32 = 1.5;
+const BW_SHARPNESS: f32 = 1.0;
+const BW_BIAS: f32 = 0.5;
+/// Bias added to dust in a star field cell.
+const STAR_FIELD_BIAS: f32 = 1.5;
+
+/// Weights, bias and contrast gate of one class.
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct Weights {
+    contrast: f32,
+    neutrality: f32,
+    isolation: f32,
+    sharpness: f32,
+    shape: f32,
+    axis: f32,
+    /// Subtracted.
+    texture: f32,
+    /// Subtracted.
+    context: f32,
+    /// Bias `b` at `Medium` sensitivity.
+    bias: f32,
+    /// Lowest contrast feature `f_z`.
+    gate: f32,
+}
+
+// The biases and gates are start values: tune them with the synthetic test
+// set (M6-07), together with the weights of design 7.3.
+const DUST: Weights = Weights {
+    contrast: 2.0,
+    neutrality: 3.0,
+    isolation: 2.0,
+    sharpness: 1.0,
+    shape: 1.0,
+    axis: 0.0,
+    texture: 2.0,
+    context: 1.5,
+    bias: 4.0,
+    gate: 0.5,
+};
+
+const HAIR: Weights = Weights {
+    contrast: 1.5,
+    neutrality: 2.5,
+    isolation: 1.0,
+    sharpness: 0.5,
+    shape: 2.0,
+    axis: 0.0,
+    texture: 1.5,
+    context: 1.0,
+    bias: 3.5,
+    gate: 0.4,
+};
+
+const SCRATCH: Weights = Weights {
+    contrast: 1.5,
+    neutrality: 1.0,
+    isolation: 1.0,
+    sharpness: 1.0,
+    shape: 2.0,
+    axis: 1.5,
+    texture: 1.0,
+    context: 0.5,
+    bias: 3.0,
+    gate: 0.4,
+};
+
+/// Score rule of one class for one frame: the class weights after the film
+/// type changes, and the bias after the sensitivity and the hard cases.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct ScoreRule {
+    weights: Weights,
+}
+
+impl ScoreRule {
+    pub(crate) fn new(
+        class: DefectClass,
+        film_type: FilmType,
+        sensitivity: Sensitivity,
+        star_field: bool,
+    ) -> Self {
+        let mut weights = match class {
+            DefectClass::Dust => DUST,
+            DefectClass::Hair => HAIR,
+            DefectClass::Scratch(_) => SCRATCH,
+        };
+        // An emulsion scratch can remove one dye layer only: not neutral.
+        if class == DefectClass::Scratch(ScratchKind::Emulsion) {
+            weights.neutrality = 0.0;
+        }
+        if film_type.is_gray() {
+            weights.neutrality = 0.0;
+            weights.isolation += BW_ISOLATION;
+            weights.sharpness += BW_SHARPNESS;
+            weights.bias += BW_BIAS;
+        }
+        weights.bias += match sensitivity {
+            Sensitivity::Low => 1.0,
+            Sensitivity::Medium => 0.0,
+            Sensitivity::High => -1.0,
+        };
+        if star_field && class == DefectClass::Dust {
+            weights.bias += STAR_FIELD_BIAS;
+        }
+        Self { weights }
+    }
+
+    /// Score from 0 to 1, or `None` if the contrast gate fails.
+    pub(crate) fn score(&self, features: &Features) -> Option<f32> {
+        self.score_with_texture(features, features.texture)
+    }
+
+    /// Returns `true` if the region is rejected only because of its
+    /// background texture: it would pass with no texture.
+    pub(crate) fn fails_by_texture(&self, features: &Features, threshold: f32) -> bool {
+        let rejected = self.score(features).is_some_and(|score| score < threshold);
+        let without = self.score_with_texture(features, 0.0);
+        rejected && without.is_some_and(|score| score >= threshold)
+    }
+
+    fn score_with_texture(&self, features: &Features, texture: f32) -> Option<f32> {
+        let w = &self.weights;
+        if features.contrast < w.gate {
+            return None;
+        }
+        let sum = w.contrast * features.contrast
+            + w.neutrality * features.neutrality.unwrap_or(0.0)
+            + w.isolation * features.isolation
+            + w.sharpness * features.sharpness
+            + w.shape * features.shape
+            + w.axis * features.axis
+            - w.texture * texture
+            - w.context * features.context
+            - w.bias;
+        Some(1.0 / (1.0 + (-sum).exp()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn features(contrast: f32, texture: f32) -> Features {
+        Features {
+            contrast,
+            neutrality: Some(0.9),
+            isolation: 0.8,
+            sharpness: 0.7,
+            texture,
+            context: 0.0,
+            shape: 0.8,
+            axis: 0.0,
+        }
+    }
+
+    #[test]
+    fn higher_sensitivity_gives_a_higher_score() {
+        let rule = |sensitivity| {
+            ScoreRule::new(DefectClass::Dust, FilmType::C41, sensitivity, false)
+                .score(&features(0.6, 0.0))
+                .unwrap()
+        };
+        assert!(rule(Sensitivity::Low) < rule(Sensitivity::Medium));
+        assert!(rule(Sensitivity::Medium) < rule(Sensitivity::High));
+    }
+
+    #[test]
+    fn low_contrast_fails_the_gate() {
+        let rule = ScoreRule::new(DefectClass::Dust, FilmType::C41, Sensitivity::High, false);
+        assert_eq!(rule.score(&features(0.3, 0.0)), None);
+    }
+
+    #[test]
+    fn star_field_lowers_only_dust() {
+        let score = |class, star_field| {
+            ScoreRule::new(class, FilmType::C41, Sensitivity::Medium, star_field)
+                .score(&features(0.6, 0.0))
+                .unwrap()
+        };
+        assert!(score(DefectClass::Dust, true) < score(DefectClass::Dust, false));
+        assert_eq!(
+            score(DefectClass::Hair, true),
+            score(DefectClass::Hair, false)
+        );
+    }
+
+    #[test]
+    fn texture_failure_needs_a_pass_without_texture() {
+        let rule = ScoreRule::new(DefectClass::Dust, FilmType::C41, Sensitivity::Low, false);
+        let with_neutrality = |texture| Features {
+            neutrality: Some(0.3),
+            ..features(0.8, texture)
+        };
+        assert!(!rule.fails_by_texture(&with_neutrality(0.0), 0.5));
+        assert!(rule.fails_by_texture(&with_neutrality(1.0), 0.5));
+    }
+
+    #[test]
+    fn emulsion_scratch_and_bw_ignore_neutrality() {
+        let mut colored = features(0.8, 0.0);
+        colored.neutrality = Some(0.0);
+        let mut neutral = colored;
+        neutral.neutrality = Some(1.0);
+        let emulsion = ScoreRule::new(
+            DefectClass::Scratch(ScratchKind::Emulsion),
+            FilmType::C41,
+            Sensitivity::Medium,
+            false,
+        );
+        assert_eq!(emulsion.score(&colored), emulsion.score(&neutral));
+        let base = ScoreRule::new(
+            DefectClass::Scratch(ScratchKind::Base),
+            FilmType::C41,
+            Sensitivity::Medium,
+            false,
+        );
+        assert!(base.score(&colored) < base.score(&neutral));
+        let bw = ScoreRule::new(DefectClass::Dust, FilmType::Bw, Sensitivity::Medium, false);
+        assert_eq!(bw.score(&colored), bw.score(&neutral));
+    }
+}

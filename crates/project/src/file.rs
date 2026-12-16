@@ -216,8 +216,9 @@ mod tests {
     use inverso_detect::{ConfidenceFactors, DetectionFlag, FrameGeometry, RollMedians, Side};
 
     use super::*;
+    use crate::FilmType;
     use crate::roll::{
-        CropOffset, DustSpot, FilmFormat, FilmType, Frame, FrameOverrides, ManualDust, Orientation,
+        CropOffset, DustSpot, FilmFormat, Frame, FrameOverrides, ManualDust, Orientation,
     };
 
     fn test_dir(name: &str) -> PathBuf {

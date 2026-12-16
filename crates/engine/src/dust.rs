@@ -455,7 +455,7 @@ mod tests {
 
     #[test]
     fn the_render_spots_mark_the_removed_ones() {
-        use inverso_retouch::{BoundingBox, DustCandidate, Run};
+        use inverso_retouch::{BoundingBox, DefectClass, DustCandidate, Run};
 
         let rendered = rendered(speckled());
         let mapping = SpotMapping::new((SIZE, SIZE), None, false, 0, &rendered);
@@ -473,7 +473,8 @@ mod tests {
                 right: 42,
                 bottom: 61,
             },
-            contrast: 0.4,
+            class: DefectClass::Dust,
+            score: 1.0,
         };
         let spots = DustSpots {
             mapping,

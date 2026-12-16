@@ -2,13 +2,210 @@
 
 mod background;
 mod candidates;
+mod debug;
 mod density;
+mod features;
+mod hard_cases;
 mod lines;
 mod morph;
 mod noise;
+mod output;
 mod params;
 mod plane;
+mod regions;
+mod score;
 mod spots;
 
 #[cfg(test)]
 mod test_support;
+
+use inverso_core::{ClassSettings, DefectSettings, FilmBase, FilmType, LinearImage};
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
+
+use candidates::Candidates;
+use features::{FeatureMeter, Features};
+use hard_cases::{StarField, reject_parallel_hairs};
+use params::{DetectParams, pixel_scale};
+use regions::{Region, extract_regions};
+use score::ScoreRule;
+
+pub use debug::write_debug_images;
+pub use density::Polarity;
+pub use output::{CredibilityMap, DefectClass, DefectFlag, DefectMap, DefectRegion, ScratchKind};
+
+/// Direction of the film length in the image that the detector gets.
+/// Transport scratches are almost always parallel to it.
+#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
+pub enum FilmAxis {
+    Horizontal,
+    Vertical,
+}
+
+/// Finds the dust, hairs and scratches of one frame (design sections 6, 7).
+///
+/// `image` is the linear frame inside its crop, before the film base
+/// division. `scan_size` is the width and height of the full scan: it sets
+/// the pixel scale of the parameters. A class that `settings` turns off
+/// gives no region.
+pub fn detect_defects(
+    image: &LinearImage,
+    film_base: &FilmBase,
+    film_type: FilmType,
+    film_axis: FilmAxis,
+    scan_size: (usize, usize),
+    settings: &DefectSettings,
+) -> DefectMap {
+    let input = Input {
+        film_type,
+        film_axis,
+        scan_size,
+        settings,
+    };
+    match Detection::run(image, film_base, &input, &DetectParams::default()) {
+        Some(detection) => detection.into_map(),
+        None => DefectMap::new(image.width(), image.height(), Vec::new(), Vec::new()),
+    }
+}
+
+/// The inputs of the detection besides the image and the film base.
+#[derive(Copy, Clone, Debug)]
+struct Input<'a> {
+    film_type: FilmType,
+    film_axis: FilmAxis,
+    scan_size: (usize, usize),
+    settings: &'a DefectSettings,
+}
+
+impl Input<'_> {
+    fn class_settings(&self, class: DefectClass) -> ClassSettings {
+        match class {
+            DefectClass::Dust => self.settings.dust,
+            DefectClass::Hair => self.settings.hair,
+            DefectClass::Scratch(_) => self.settings.scratch,
+        }
+    }
+}
+
+/// One region with its features and its score (`None`: the gate failed).
+#[derive(Clone, Debug)]
+struct Scored {
+    region: Region,
+    features: Features,
+    score: Option<f32>,
+    fails_by_texture: bool,
+}
+
+/// All results of one detection, also the intermediate ones for the debug
+/// images.
+#[derive(Clone, Debug)]
+struct Detection {
+    candidates: Candidates,
+    scored: Vec<Scored>,
+    flags: Vec<DefectFlag>,
+    accept_threshold: f32,
+}
+
+impl Detection {
+    /// Runs the detector; `None` if every class is off.
+    fn run(
+        image: &LinearImage,
+        film_base: &FilmBase,
+        input: &Input,
+        params: &DetectParams,
+    ) -> Option<Self> {
+        let settings = input.settings;
+        if ![settings.dust, settings.hair, settings.scratch]
+            .iter()
+            .any(|class| class.enabled)
+        {
+            return None;
+        }
+        let (scan_width, scan_height) = input.scan_size;
+        let scale = pixel_scale(scan_width, scan_height);
+        let candidates = Candidates::find(image, film_base, scan_width, scan_height, params);
+
+        let mut regions = extract_regions(&candidates, params, scale);
+        regions.retain(|region| input.class_settings(region.class).enabled);
+        reject_parallel_hairs(&mut regions, params, scale);
+        let star_field = StarField::find(&candidates, input.film_type, params, scale);
+
+        let meter = FeatureMeter {
+            candidates: &candidates,
+            film_type: input.film_type,
+            film_axis: input.film_axis,
+            params,
+            scale,
+        };
+        let threshold = params.accept_threshold;
+        let scored: Vec<Scored> = regions
+            .into_par_iter()
+            .map(|region| {
+                let rule = ScoreRule::new(
+                    region.class,
+                    input.film_type,
+                    input.class_settings(region.class).sensitivity,
+                    star_field.contains(&region),
+                );
+                let features = meter.measure(&region);
+                Scored {
+                    score: rule.score(&features),
+                    fails_by_texture: rule.fails_by_texture(&features, threshold),
+                    region,
+                    features,
+                }
+            })
+            .collect();
+
+        let mut flags = Vec::new();
+        if settings.dust.enabled && !star_field.is_empty() {
+            flags.push(DefectFlag::StarFieldSuspected);
+        }
+        let gated = scored.iter().filter(|s| s.score.is_some()).count();
+        let texture_failures = scored.iter().filter(|s| s.fails_by_texture).count();
+        if gated > 0 && texture_failures as f32 > params.high_texture_fraction * gated as f32 {
+            flags.push(DefectFlag::HighTextureFrame);
+        }
+        Some(Self {
+            candidates,
+            scored,
+            flags,
+            accept_threshold: threshold,
+        })
+    }
+
+    /// The accepted regions with their scores.
+    fn accepted(&self) -> impl Iterator<Item = (&Region, f32)> {
+        self.scored.iter().filter_map(|scored| {
+            let score = scored
+                .score
+                .filter(|&score| score >= self.accept_threshold)?;
+            Some((&scored.region, score))
+        })
+    }
+
+    fn into_map(self) -> DefectMap {
+        let regions = self
+            .accepted()
+            .enumerate()
+            .map(|(id, (region, score))| DefectRegion {
+                id: id as u32,
+                class: region.class,
+                polarity: region.polarity,
+                score,
+                bbox: region.bounding_box,
+                area_px: region.area as u32,
+                length_px: region.length_px,
+                runs: region.runs.clone(),
+            })
+            .collect();
+        DefectMap::new(
+            self.candidates.d_w.width(),
+            self.candidates.d_w.height(),
+            regions,
+            self.flags,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

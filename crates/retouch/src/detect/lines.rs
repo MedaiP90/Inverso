@@ -206,7 +206,7 @@ fn measure(component: &Component, factor: usize, width: usize, height: usize) ->
 }
 
 /// Pixels of the Zhang-Suen thinning of the component.
-fn skeleton(component: &Component) -> Vec<(usize, usize)> {
+pub(crate) fn skeleton(component: &Component) -> Vec<(usize, usize)> {
     let bounds = component.bounding_box;
     let (left, top) = (bounds.left as usize, bounds.top as usize);
     // One empty pixel around the box, so every pixel has 8 neighbors.

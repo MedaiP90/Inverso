@@ -12,7 +12,7 @@ const MIN_TRANSMISSION: f32 = 1e-4;
 
 /// Direction of the density change that a defect makes.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) enum Polarity {
+pub enum Polarity {
     /// The defect adds density: dust, hair, base scratches.
     DensityUp,
     /// The defect removes density: emulsion scratches.

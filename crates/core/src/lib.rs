@@ -7,6 +7,7 @@ pub mod corrections;
 pub mod defects;
 pub mod density;
 pub mod film_base;
+pub mod film_type;
 pub mod flat_field;
 pub mod image;
 pub mod negative;
@@ -29,6 +30,7 @@ pub use film_base::{
     DEFAULT_BASE_PERCENTILE, FAR_BASE_DENSITY, FilmBase, FilmBaseError, frame_sample_in_rect,
     frame_sample_percentile,
 };
+pub use film_type::FilmType;
 pub use flat_field::{FlatField, FlatFieldError};
 pub use image::{CHANNELS, CameraImage, ImageError, LinearImage};
 pub use negative::NegativeParams;

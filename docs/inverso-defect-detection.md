@@ -215,6 +215,8 @@ Full resolution.
 Use the van Herk/Gil-Werman algorithm. It has constant cost per pixel for any line length. Build the octagon from four line kernels (0°, 45°, 90°, 135°).
 
 > **Changed (D-153, D-154).** The top-hat is by reconstruction from the erosion, lifted by the grain depth of the erosion, and only the largest octagon runs (it holds the smaller ones). `z_spot = min(top-hat / σ_w, z)` with the z-map of 6.4.
+>
+> **Changed (D-159).** The octagon is not built with van Herk/Gil-Werman line kernels: its four short lines are a max or min of shifted rows, in cache-sized tiles. This is faster for lines of radius 6 or less.
 
 ### 6.6 Line candidates (hairs and scratches)
 
@@ -269,6 +271,8 @@ All features are measured inside a box around the region. The box is 3 × the re
 | Shape | `f_shape` | Class-specific: roundness for dust, length and width constancy for hair, straightness for scratch |
 | Axis alignment | `f_a` | Scratch only. 1.0 if the line is within ±3° of the film axis, falls to 0 at ±15°. |
 
+> **Changed (D-156, D-158).** The film axis is an input of `detect_defects`. D-158 gives the exact definitions of `f_i`, `f_s`, `f_t`, `f_c` and `f_shape`.
+
 ### 7.2 Score formula
 
 Each class uses a gated logistic score:
@@ -313,6 +317,8 @@ These weights are a start. Tune them with the synthetic test set (section 11).
 | Out-of-focus areas | All | No special rule. Defects are sharper than the image, so detection is easier here. |
 
 If more than 40% of the candidates in a frame fail because of `f_t`, set `HighTextureFrame`.
+
+> **Changed (D-157, D-158).** The star field area is a grid of 512 px cells. The parallel hair rule runs before the score, on hairs within 10° of each other.
 
 ---
 
@@ -460,7 +466,7 @@ This target is a guideline, not a hard limit. A time near 2 s is acceptable. The
 Rules that make the budget possible:
 
 - Features run only inside candidate boxes.
-- Morphology uses van Herk/Gil-Werman line kernels.
+- Morphology runs in cache-sized tiles, with vectorized line steps (D-159).
 - Each class runs at the lowest resolution that keeps it visible.
 - Image operations run in tiles with overlap, in parallel (`rayon`).
 
@@ -520,7 +526,7 @@ crates/retouch/src/detect/
   density.rs      // 6.1
   noise.rs        // 6.2
   background.rs   // 6.3, 6.4
-  morph.rs        // van Herk/Gil-Werman, octagon kernels
+  morph.rs        // octagon filter (tiled), reconstruction
   spots.rs        // 6.5
   lines.rs        // 6.6 Hessian, Frangi, skeleton
   regions.rs      // 6.7

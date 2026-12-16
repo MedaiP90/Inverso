@@ -1,6 +1,7 @@
 //! Dust mask of one frame.
 
 use crate::components::{BoundingBox, Run};
+use crate::detect::DefectClass;
 
 /// One group of connected pixels that looks like dust, a scratch, or a hair.
 #[derive(Clone, Debug, PartialEq)]
@@ -12,9 +13,9 @@ pub struct DustCandidate {
     /// Number of pixels.
     pub area: usize,
     pub bounding_box: BoundingBox,
-    /// Highest darkening against the surroundings, in log10 units (a
-    /// density: 0.3 means half of the surrounding light).
-    pub contrast: f32,
+    pub class: DefectClass,
+    /// Detection score from 0 to 1.
+    pub score: f32,
 }
 
 /// Pixels to repair in one frame, and the dust spots they come from.
@@ -134,7 +135,12 @@ impl DustMask {
 
 /// The runs that cover `run` grown by a disc of radius `margin`, clipped
 /// to the image.
-fn grow(run: &Run, margin: u32, width: u32, height: u32) -> impl Iterator<Item = Run> + '_ {
+pub(crate) fn grow(
+    run: &Run,
+    margin: u32,
+    width: u32,
+    height: u32,
+) -> impl Iterator<Item = Run> + '_ {
     let margin = margin as i64;
     (-margin..=margin).filter_map(move |dy| {
         let y = u32::try_from(run.y as i64 + dy)
@@ -150,7 +156,7 @@ fn grow(run: &Run, margin: u32, width: u32, height: u32) -> impl Iterator<Item =
 }
 
 /// Sorts the runs and joins the runs of a row that overlap or touch.
-fn merged(mut runs: Vec<Run>) -> Vec<Run> {
+pub(crate) fn merged(mut runs: Vec<Run>) -> Vec<Run> {
     runs.sort_unstable_by_key(|run| (run.y, run.x_start));
     let mut result: Vec<Run> = Vec::with_capacity(runs.len());
     for run in runs {
@@ -179,7 +185,8 @@ mod tests {
                 right: 1,
                 bottom: 1,
             },
-            contrast: 0.1,
+            class: DefectClass::Dust,
+            score: 1.0,
         }
     }
 
