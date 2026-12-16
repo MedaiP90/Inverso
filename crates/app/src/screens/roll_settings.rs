@@ -1,5 +1,5 @@
 //! New roll dialog: import of the scan files and the roll settings (film
-//! type and its B&W settings, format, flat field, inner margin, advanced
+//! type and its B&W settings, format, dust removal, flat field, inner margin, advanced
 //! detection parameters).
 
 mod advanced;
@@ -12,7 +12,9 @@ use iced::widget::{
 };
 use iced::{Center, Element, Fill, Task};
 use inverso_engine::{DecodeWarning, DetectParams, SourceKind};
-use inverso_project::{BwOutput, BwSource, FilmFormat, FilmType, Frame, PROJECT_FILE_NAME, Roll};
+use inverso_project::{
+    BwOutput, BwSource, DustStrength, FilmFormat, FilmType, Frame, PROJECT_FILE_NAME, Roll,
+};
 
 use self::advanced::Advanced;
 use super::{Action, Destination, Project};
@@ -52,6 +54,7 @@ pub struct State {
     /// come from more than one folder.
     project_folder: Option<Folder>,
     advanced: Advanced,
+    dust_strength: DustStrength,
 }
 
 /// A scan folder in the project folder list.
@@ -77,6 +80,7 @@ impl Default for State {
             inner_margin: format!("{:.1}", DetectParams::default().inner_margin * 100.0),
             project_folder: None,
             advanced: Advanced::default(),
+            dust_strength: DustStrength::default(),
         }
     }
 }
@@ -94,6 +98,7 @@ pub enum Message {
     BwSourceSelected(BwSource),
     BwOutputSelected(BwOutput),
     FormatSelected(FilmFormat),
+    DustStrengthSelected(DustStrength),
     PickFlatField,
     /// Result of the flat-field dialog: `None` if the user cancelled it.
     FlatFieldPicked(Option<Import>),
@@ -108,6 +113,15 @@ pub enum Message {
 }
 
 impl State {
+    /// An empty form whose dust strength is `dust_strength`, the default of
+    /// the app settings.
+    pub fn new(dust_strength: DustStrength) -> Self {
+        Self {
+            dust_strength,
+            ..Self::default()
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Action<Message> {
         match message {
             Message::Back => Action::Navigate(Destination::Welcome),
@@ -158,6 +172,10 @@ impl State {
             }
             Message::FormatSelected(format) => {
                 self.format = format;
+                Action::None
+            }
+            Message::DustStrengthSelected(strength) => {
+                self.dust_strength = strength;
                 Action::None
             }
             Message::PickFlatField => Action::Run(Task::perform(
@@ -235,6 +253,7 @@ impl State {
         roll.bw_source = self.bw_source;
         roll.bw_output = self.bw_output;
         roll.flat_field = self.flat_field.clone();
+        roll.dust_strength = self.dust_strength;
         roll.detect_params.inner_margin = inner_margin;
         self.advanced.apply(self.film, &mut roll.detect_params)?;
         Some(Project { roll, file })
@@ -262,6 +281,14 @@ impl State {
             field(
                 "Format",
                 pick_list(FilmFormat::ALL, Some(self.format), Message::FormatSelected),
+            ),
+            field(
+                "Dust removal",
+                pick_list(
+                    DustStrength::ALL,
+                    Some(self.dust_strength),
+                    Message::DustStrengthSelected,
+                ),
             ),
             field(
                 "Inner margin (%)",

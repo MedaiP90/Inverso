@@ -8,6 +8,7 @@ mod pipeline;
 
 use std::path::Path;
 
+pub use dust::DustSpots;
 pub use engine::{
     Analysis, Engine, EngineOptions, ExportReport, Progress, Step, detect_images,
     format_aspect_ratio, frame_format,
@@ -21,6 +22,7 @@ pub use inverso_io::{
     DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,
     probe,
 };
+pub use inverso_retouch::Disc;
 pub use params::{
     FrameParams, crop_offset, effective_params, frame_curve, frame_dust_strength, frame_end_points,
 };

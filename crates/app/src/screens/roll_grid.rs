@@ -14,7 +14,7 @@ use iced::widget::{
 };
 use iced::{ContentFit, Element, Fill, Subscription, window};
 use inverso_engine::{DetectionFlag, FrameGeometry};
-use inverso_project::Frame;
+use inverso_project::{DustStrength, Frame};
 
 use super::{Action, Destination};
 use crate::edit::Command;
@@ -63,6 +63,8 @@ pub struct Tile {
     error: Option<String>,
     /// The frame has its own settings.
     edited: bool,
+    /// The user turned the dust removal of this frame off.
+    dust_off: bool,
 }
 
 impl Tile {
@@ -80,6 +82,7 @@ impl Tile {
             check: check_reason(frame),
             error,
             edited: !frame.overrides.is_empty(),
+            dust_off: is_dust_off(frame),
         }
     }
 
@@ -190,6 +193,7 @@ impl State {
         if let Some(tile) = self.tiles.iter_mut().find(|tile| tile.index == index) {
             tile.check = check_reason(frame);
             tile.edited = !frame.overrides.is_empty();
+            tile.dust_off = is_dust_off(frame);
         }
         sort_tiles(&mut self.tiles, self.check_first);
     }
@@ -610,6 +614,15 @@ impl State {
                 tooltip::Position::Bottom,
             ));
         }
+        if tile.dust_off {
+            marks = marks.push(tooltip(
+                icon(Icon::BrushCleaning).size(12).color(AMBER),
+                container(text("Dust removal off for this frame").size(12))
+                    .padding(8)
+                    .style(container::rounded_box),
+                tooltip::Position::Bottom,
+            ));
+        }
         marks = marks.push(space().width(Fill));
         if let Some(reason) = &tile.check {
             marks = marks.push(badge(text("Check"), reason, container::warning));
@@ -677,6 +690,11 @@ fn scroll_target(row: usize, top: f32, height: f32, strip_height: f32) -> Option
     } else {
         None
     }
+}
+
+/// Returns `true` if the frame has its own dust strength `Off`.
+fn is_dust_off(frame: &Frame) -> bool {
+    frame.overrides.dust_removal == Some(DustStrength::Off)
 }
 
 /// A small label with `details` as tooltip.
@@ -780,6 +798,7 @@ mod tests {
             check: check.then(|| "check".to_owned()),
             error: None,
             edited: false,
+            dust_off: false,
         }
     }
 

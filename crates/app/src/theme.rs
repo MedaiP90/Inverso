@@ -66,6 +66,11 @@ pub const EDGE_PRINT: Color = color!(0xf0a15a);
 pub const NEUTRAL_SURROUND: Color = color!(0x2b2b2b);
 /// The metal of the easel blades.
 pub const EASEL_BLADE: Color = color!(0xc9c5be);
+/// The dust spots that the app repairs, on the dust mask overlay. The
+/// mask is a tool that the user turns on, so it can be a strong color.
+pub const DUST_REPAIRED: Color = Color::from_rgba(1.0, 0.23, 0.19, 0.5);
+/// The spots and strokes that the user marked for repair.
+pub const DUST_ADDED: Color = Color::from_rgba(1.0, 0.8, 0.0, 0.55);
 /// The dark layer between a dialog and the screen behind it.
 pub const SCRIM: Color = Color::from_rgba(0.04, 0.03, 0.03, 0.72);
 

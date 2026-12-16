@@ -1,5 +1,7 @@
 //! Parameters of the dust removal.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 /// Strength of the automatic dust removal.
@@ -15,4 +17,20 @@ pub enum DustStrength {
     Low,
     Medium,
     High,
+}
+
+impl DustStrength {
+    /// All strengths, from off to the strongest.
+    pub const ALL: [Self; 4] = [Self::Off, Self::Low, Self::Medium, Self::High];
+}
+
+impl fmt::Display for DustStrength {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Off => "Off",
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+        })
+    }
 }

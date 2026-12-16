@@ -13,7 +13,7 @@ use inverso_core::{
 use inverso_io::TiffOptions;
 use inverso_project::{BwOutput, FilmType, Frame, Roll};
 
-use crate::dust::DustCache;
+use crate::dust::{DustCache, DustSpots};
 use crate::error::{EngineError, FrameError};
 use crate::params::{effective_params, frame_curve, frame_end_points};
 
@@ -33,6 +33,8 @@ pub struct Rendered {
     pub image: LinearImage,
     pub full_width: usize,
     pub full_height: usize,
+    /// The dust spots of a converted frame; `None` for a negative.
+    pub dust: Option<DustSpots>,
 }
 
 impl Rendered {
@@ -47,6 +49,7 @@ impl Rendered {
             image,
             full_width,
             full_height,
+            dust: None,
         }
     }
 }

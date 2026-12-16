@@ -4,8 +4,10 @@
 
 use std::path::Path;
 
-use iced::widget::{button, column, row, space, text, toggler};
+use iced::widget::{button, column, pick_list, row, space, text, toggler};
 use iced::{Element, Fill};
+
+use inverso_project::DustStrength;
 
 use super::Action;
 use crate::settings::Settings;
@@ -19,6 +21,7 @@ pub enum Message {
     Close,
     AutoSaveToggled(bool),
     CheckFirstToggled(bool),
+    DustStrengthSelected(DustStrength),
 }
 
 /// Applies `message` to a copy of `settings`. A change asks the app to save
@@ -29,6 +32,7 @@ pub fn update(message: Message, settings: &Settings) -> Action<Message> {
         Message::Close => return Action::Back,
         Message::AutoSaveToggled(auto_save) => changed.auto_save = auto_save,
         Message::CheckFirstToggled(first) => changed.frames_to_check_first = first,
+        Message::DustStrengthSelected(strength) => changed.dust_strength = strength,
     }
     Action::SaveSettings(changed)
 }
@@ -56,6 +60,26 @@ pub fn view<'a>(settings: &'a Settings, path: Option<&'a Path>) -> Element<'a, M
             settings.frames_to_check_first,
             Message::CheckFirstToggled,
         ),
+        space().height(14),
+        section_label("New rolls"),
+        row![
+            column![
+                text("Dust removal default strength").size(14),
+                text("Automatic dust removal of a new roll. Off: only the brush repairs spots.")
+                    .size(12)
+                    .color(MUTED)
+            ]
+            .spacing(2)
+            .width(Fill),
+            pick_list(
+                DustStrength::ALL,
+                Some(settings.dust_strength),
+                Message::DustStrengthSelected
+            ),
+        ]
+        .spacing(16)
+        .align_y(iced::Center)
+        .padding([12, 0]),
     ];
 
     let file = path.map_or_else(

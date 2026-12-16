@@ -39,7 +39,7 @@ impl DustCache {
     /// size, before the conversion. The automatic mask (none if the
     /// strength of the frame is `Off`) loses the spots that the user
     /// removed and gets the spots that the user added. `scan_size` is the
-    /// pixel size of the full scan.
+    /// pixel size of the full scan. The result keeps the spots for a viewer.
     pub fn remove(
         &self,
         roll: &Roll,
@@ -48,21 +48,24 @@ impl DustCache {
         rendered: Rendered,
     ) -> Rendered {
         let strength = frame_dust_strength(roll, frame);
-        let manual = &frame.overrides.manual_dust;
-        if strength == DustStrength::Off && manual.added.is_empty() {
-            return rendered;
-        }
         let crop = effective_params(roll, frame).crop;
-        let key = MaskKey {
-            source: frame.source.clone(),
-            flat_field: roll.flat_field.clone(),
-            crop,
-            strength,
-            width: rendered.image.width(),
-            height: rendered.image.height(),
-        };
-        let mask = self.mask(key, &rendered.image);
         let mapping = SpotMapping::new(scan_size, crop, &rendered);
+        let image = &rendered.image;
+        let mask = if strength == DustStrength::Off {
+            // No detection, but the size of the image clips the added spots.
+            Arc::new(detect_dust(image, strength))
+        } else {
+            let key = MaskKey {
+                source: frame.source.clone(),
+                flat_field: roll.flat_field.clone(),
+                crop,
+                strength,
+                width: image.width(),
+                height: image.height(),
+            };
+            self.mask(key, image)
+        };
+        let manual = &frame.overrides.manual_dust;
         let discs = |spots: &[DustSpot]| spots.iter().map(|s| mapping.disc(s)).collect::<Vec<_>>();
         let runs = mask.corrected(&discs(&manual.removed), &discs(&manual.added));
         tracing::debug!(
@@ -73,6 +76,7 @@ impl DustCache {
         );
         Rendered {
             image: inpaint(rendered.image, &runs),
+            dust: Some(DustSpots { mapping, mask }),
             ..rendered
         }
     }
@@ -96,9 +100,75 @@ impl DustCache {
     }
 }
 
+/// The dust spots of a rendered frame, for the mask overlay and the brush
+/// of a viewer. Positions and radii are in pixels of the frame at full
+/// resolution, after the crop and the turn: the size that
+/// [`Rendered::full_width`] and [`Rendered::full_height`] give.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DustSpots {
+    mapping: SpotMapping,
+    mask: Arc<DustMask>,
+}
+
+impl DustSpots {
+    /// A disc around each automatically detected spot, with `true` if the
+    /// spot is repaired and `false` if one of the `removed` spots of the
+    /// user drops it.
+    pub fn detected(&self, removed: &[DustSpot]) -> Vec<(Disc, bool)> {
+        let removed: Vec<Disc> = removed.iter().map(|s| self.mapping.disc(s)).collect();
+        self.mask
+            .spots
+            .iter()
+            .map(|spot| {
+                let bounds = &spot.bounding_box;
+                let width = (bounds.right - bounds.left) as f32;
+                let height = (bounds.bottom - bounds.top) as f32;
+                let disc = Disc {
+                    x: bounds.left as f32 + width / 2.0,
+                    y: bounds.top as f32 + height / 2.0,
+                    radius: width.hypot(height) / 2.0,
+                };
+                let repaired = !DustMask::is_removed(spot, &removed);
+                (self.mapping.to_full(disc), repaired)
+            })
+            .collect()
+    }
+
+    /// The disc of a spot that the user marked.
+    pub fn disc(&self, spot: &DustSpot) -> Disc {
+        self.mapping.to_full(self.mapping.disc(spot))
+    }
+
+    /// The spot of the user for a disc at (`x`, `y`) with `radius`.
+    pub fn spot_at(&self, x: f32, y: f32, radius: f32) -> DustSpot {
+        self.mapping.spot(x, y, radius)
+    }
+}
+
+#[cfg(any(test, feature = "test-utils"))]
+impl DustSpots {
+    /// The spots of a frame at full resolution without automatic
+    /// detection, for the tests of a viewer.
+    pub fn undetected(scan_size: (usize, usize), crop: Option<(NormRect, f32)>) -> Self {
+        let pixel = LinearImage::try_new(1, 1, vec![0.0; inverso_core::CHANNELS])
+            .expect("one pixel is a valid image");
+        let rendered = Rendered {
+            image: pixel,
+            full_width: 1,
+            full_height: 1,
+            dust: None,
+        };
+        Self {
+            mapping: SpotMapping::new(scan_size, crop, &rendered),
+            mask: Arc::default(),
+        }
+    }
+}
+
 /// Maps the spots of the user, in normalized scan coordinates, to pixel
 /// discs of a rendered frame: through the crop and its rotation, the turn
 /// that makes the long side horizontal, and the downscale.
+#[derive(Clone, Debug, PartialEq)]
 struct SpotMapping {
     scan_width: f32,
     scan_height: f32,
@@ -132,12 +202,21 @@ impl SpotMapping {
         }
     }
 
+    /// Center of the crop in scan pixels.
+    fn crop_center(rect: NormRect, scan_width: f32, scan_height: f32) -> (f32, f32) {
+        (
+            (rect.x + rect.width / 2.0) * scan_width,
+            (rect.y + rect.height / 2.0) * scan_height,
+        )
+    }
+
+    /// The pixel disc of `spot` in the rendered frame.
     fn disc(&self, spot: &DustSpot) -> Disc {
         let (x, y) = (spot.x * self.scan_width, spot.y * self.scan_height);
         let (x, y) = match self.crop {
             Some((rect, angle_deg)) => {
-                let center_x = (rect.x + rect.width / 2.0) * self.scan_width;
-                let center_y = (rect.y + rect.height / 2.0) * self.scan_height;
+                let (center_x, center_y) =
+                    Self::crop_center(rect, self.scan_width, self.scan_height);
                 let (dx, dy) = (x - center_x, y - center_y);
                 // The inverse of the rotation of the crop step.
                 let (sin, cos) = angle_deg.to_radians().sin_cos();
@@ -158,6 +237,40 @@ impl SpotMapping {
             x: x * self.scale,
             y: y * self.scale,
             radius: spot.radius * self.scan_width.max(self.scan_height) * self.scale,
+        }
+    }
+
+    /// The opposite of [`Self::disc`] for a disc in full-resolution pixels
+    /// of the frame: back through the turn and the rotation of the crop.
+    fn spot(&self, x: f32, y: f32, radius: f32) -> DustSpot {
+        let (x, y) = if self.turned {
+            (y, self.crop_height - x)
+        } else {
+            (x, y)
+        };
+        let (x, y) = match self.crop {
+            Some((rect, angle_deg)) => {
+                let (center_x, center_y) =
+                    Self::crop_center(rect, self.scan_width, self.scan_height);
+                let (u, v) = (x - self.crop_width / 2.0, y - self.crop_height / 2.0);
+                let (sin, cos) = angle_deg.to_radians().sin_cos();
+                (center_x + u * cos - v * sin, center_y + u * sin + v * cos)
+            }
+            None => (x, y),
+        };
+        DustSpot {
+            x: x / self.scan_width,
+            y: y / self.scan_height,
+            radius: radius / self.scan_width.max(self.scan_height),
+        }
+    }
+
+    /// A disc of the rendered frame in full-resolution pixels.
+    fn to_full(&self, disc: Disc) -> Disc {
+        Disc {
+            x: disc.x / self.scale,
+            y: disc.y / self.scale,
+            radius: disc.radius / self.scale,
         }
     }
 }
@@ -188,6 +301,7 @@ mod tests {
             full_width: image.width(),
             full_height: image.height(),
             image,
+            dust: None,
         }
     }
 
@@ -252,6 +366,7 @@ mod tests {
             image,
             full_width: 100,
             full_height: 50,
+            dust: None,
         };
         let mapping = SpotMapping::new((200, 100), Some((crop, 0.0)), &rendered);
 
@@ -264,5 +379,50 @@ mod tests {
 
         assert_eq!((disc.x, disc.y), (50.0, 0.0));
         assert_eq!(disc.radius, 0.01 * 200.0 * 0.5);
+    }
+
+    #[test]
+    fn a_spot_from_the_brush_maps_back_to_the_same_disc() {
+        // A tall, turned crop of a 200 × 100 scan: 60 × 80 crop pixels,
+        // turned to 80 × 60, rendered at half size.
+        let crop = NormRect {
+            x: 0.2,
+            y: 0.1,
+            width: 0.3,
+            height: 0.8,
+        };
+        let image = LinearImage::try_new(40, 30, vec![0.0; 40 * 30 * CHANNELS]).unwrap();
+        let rendered = Rendered {
+            image,
+            full_width: 80,
+            full_height: 60,
+            dust: None,
+        };
+        let mapping = SpotMapping::new((200, 100), Some((crop, 2.5)), &rendered);
+
+        let disc = mapping.to_full(mapping.disc(&mapping.spot(30.0, 20.0, 4.0)));
+
+        assert!((disc.x - 30.0).abs() < 1e-3, "{disc:?}");
+        assert!((disc.y - 20.0).abs() < 1e-3, "{disc:?}");
+        assert!((disc.radius - 4.0).abs() < 1e-3, "{disc:?}");
+    }
+
+    #[test]
+    fn the_render_keeps_the_spots_and_marks_the_removed_ones() {
+        let roll = roll(DustStrength::Medium);
+        let result =
+            DustCache::default().remove(&roll, &roll.frames[0], (SIZE, SIZE), rendered(speckled()));
+        let spots = result.dust.unwrap();
+        let detected = spots.detected(&[]);
+        assert_eq!(detected.len(), 1);
+        let (disc, repaired) = detected[0];
+        assert!(repaired);
+        assert!(
+            (disc.x - 40.5).abs() < 1.0 && (disc.y - 60.5).abs() < 1.0,
+            "{disc:?}"
+        );
+
+        let removed = spots.spot_at(disc.x, disc.y, 1.0);
+        assert!(!spots.detected(&[removed])[0].1);
     }
 }

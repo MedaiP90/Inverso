@@ -89,16 +89,23 @@ impl DustMask {
     /// `added` discs. The runs are in row order, with no overlap.
     pub fn corrected(&self, removed: &[Disc], added: &[Disc]) -> Vec<Run> {
         let (width, height) = (self.width as u32, self.height as u32);
-        let kept = self.spots.iter().filter(|spot| {
-            !removed
-                .iter()
-                .any(|disc| spot.runs.iter().any(|run| disc.touches(run)))
-        });
+        let kept = self
+            .spots
+            .iter()
+            .filter(|spot| !Self::is_removed(spot, removed));
         let grown = kept
             .flat_map(|spot| &spot.runs)
             .flat_map(|run| grow(run, self.margin, width, height));
         let painted = added.iter().flat_map(|disc| disc.runs(width, height));
         merged(grown.chain(painted).collect())
+    }
+
+    /// Returns `true` if a `removed` disc touches `spot`: then the spot is
+    /// image detail and stays as it is.
+    pub fn is_removed(spot: &DustCandidate, removed: &[Disc]) -> bool {
+        removed
+            .iter()
+            .any(|disc| spot.runs.iter().any(|run| disc.touches(run)))
     }
 
     /// Number of pixels to repair.

@@ -68,6 +68,22 @@ impl Viewport {
         Rectangle::new(origin, size)
     }
 
+    /// Changes the zoom by one mouse wheel step of `delta` at `cursor`
+    /// (canvas coordinates), as [`Self::zoomed`] does.
+    pub fn wheel_zoomed(
+        self,
+        delta: ScrollDelta,
+        cursor: Point,
+        bounds: Size,
+        image: Size,
+    ) -> Self {
+        let lines = match delta {
+            ScrollDelta::Lines { y, .. } => y,
+            ScrollDelta::Pixels { y, .. } => y / PIXELS_PER_LINE,
+        };
+        self.zoomed(WHEEL_STEP.powf(lines), cursor, bounds, image)
+    }
+
     /// Changes the zoom by `factor`. The image point under `cursor` (canvas
     /// coordinates) stays in place. The zoom stays between the fit and
     /// [`MAX_SCALE`].
@@ -168,13 +184,9 @@ impl canvas::Program<Viewport> for ImageView<'_> {
         match event {
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let position = cursor.position_in(bounds)?;
-                let lines = match delta {
-                    ScrollDelta::Lines { y, .. } => *y,
-                    ScrollDelta::Pixels { y, .. } => y / PIXELS_PER_LINE,
-                };
-                let viewport =
-                    self.viewport
-                        .zoomed(WHEEL_STEP.powf(lines), position, size, self.size);
+                let viewport = self
+                    .viewport
+                    .wheel_zoomed(*delta, position, size, self.size);
                 Some(Action::publish(viewport).and_capture())
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {

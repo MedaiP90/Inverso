@@ -4,7 +4,9 @@
 //! crop and the rotation, and picks the film base with the eyedropper. The
 //! full scan shows what the crop can include. The density histogram of the
 //! positive has markers for the channel end points. The tone curve editor
-//! shows the final curve of the frame with its filmic sliders.
+//! shows the final curve of the frame with its filmic sliders. On the
+//! positive, the dust mask overlay shows the dust spots, and a tool marks
+//! spots or strokes to repair or to keep.
 
 use std::collections::HashMap;
 use std::thread;
@@ -21,9 +23,10 @@ use inverso_core::{
     FilmicCurve, PerChannel, ToneCurve,
 };
 use inverso_engine::{
-    Engine, RenderSize, effective_params, format_aspect_ratio, frame_curve, frame_end_points,
+    DustSpots, Engine, RenderSize, effective_params, format_aspect_ratio, frame_curve,
+    frame_dust_strength, frame_end_points,
 };
-use inverso_project::{Frame, NormRect, Roll};
+use inverso_project::{DustStrength, Frame, NormRect, Roll};
 
 use super::roll_grid::check_reason;
 use super::{Action, Destination, error_text};
@@ -36,8 +39,9 @@ use crate::theme::{
 use crate::widgets::curve_editor::{CurveEvent, luminance_bins};
 use crate::widgets::histogram::{Axis, HistogramEvent, Marker, Markers, Scale};
 use crate::widgets::{
-    Crop, CropEvent, CropOverlay, CurveEditor, Histogram, ImageView, SampleOverlay, Viewport,
-    XyPad, XyPadEvent, on_double_click, rotate_inside, sprocket_band,
+    Crop, CropEvent, CropOverlay, CurveEditor, DustEvent, DustOverlay, Histogram, ImageView, Mark,
+    MarkKind, SampleOverlay, Tool, Viewport, XyPad, XyPadEvent, on_double_click, rotate_inside,
+    sprocket_band,
 };
 
 /// Long side of the preview render in pixels: sharp on a large screen and
@@ -80,6 +84,14 @@ const EXPOSURE_STEP: f32 = 0.05;
 const WHITE_BALANCE_HEIGHT: f32 = 120.0;
 /// The white balance values show from -100 to 100.
 const WHITE_BALANCE_SCALE: f32 = 100.0;
+/// Brush radius in pixels of the full-resolution frame: the size of a
+/// common dust speck on a 24 MP scan.
+const DEFAULT_BRUSH_RADIUS: f32 = 10.0;
+const BRUSH_RADIUS_RANGE: (f32, f32) = (2.0, 200.0);
+/// Factor of one brush size step (`[` and `]`).
+const BRUSH_STEP: f32 = 1.25;
+/// Strength of a frame that the user turns on while the roll is off.
+const FRAME_ON_STRENGTH: DustStrength = DustStrength::Medium;
 
 /// The processing stage that the view shows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -88,6 +100,16 @@ pub enum Stage {
     Before,
     /// The converted and cropped positive.
     After,
+}
+
+/// What the dust brush does to the spots under it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Brush {
+    /// Marks a spot that the app must repair.
+    Add,
+    /// Marks a detected spot as image detail, and removes the spots that
+    /// the user added there.
+    Remove,
 }
 
 /// An image that the view asks the engine for.
@@ -109,6 +131,8 @@ pub struct Shown {
     histogram: Option<Box<DensityHistogram>>,
     /// Luminance histogram of the positive; `None` for the negative.
     luminance: Option<Vec<u32>>,
+    /// Dust spots of the positive; `None` for the negative.
+    dust: Option<DustSpots>,
 }
 
 #[derive(Debug)]
@@ -161,6 +185,14 @@ pub struct State {
     /// The frames selected in the roll grid; "Apply to selected" gives
     /// them the corrections of the frame on screen.
     selection: Vec<usize>,
+    dust_overlay: DustOverlay,
+    show_mask: bool,
+    /// The dust brush that is on, if any.
+    brush: Option<Brush>,
+    /// Brush radius in pixels of the full-resolution frame.
+    brush_radius: f32,
+    /// A drag paints a stroke; else each click marks one spot.
+    stroke: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -232,6 +264,21 @@ pub enum Message {
     /// Gives the frames selected in the grid the corrections of the frame
     /// on screen.
     ApplyCorrectionsToSelected,
+    /// The dust removal strength of the roll.
+    RollDustSelected(DustStrength),
+    /// Turns the dust removal of the frame on screen on or off.
+    FrameDustToggled(bool),
+    /// The dust removal strength of the frame on screen.
+    FrameDustSelected(DustStrength),
+    ShowMaskToggled(bool),
+    /// Turns a brush on, or off if it is on.
+    BrushSelected(Brush),
+    /// Multiplies the brush radius by this factor.
+    BrushResized(f32),
+    /// Selects strokes (`true`) or single spots (`false`).
+    StrokeSelected(bool),
+    /// The disc centers of a finished spot or stroke.
+    Painted(Vec<Point>),
 }
 
 impl State {
@@ -277,6 +324,11 @@ impl State {
             log_scale: false,
             curve_editor: CurveEditor::default(),
             selection: Vec::new(),
+            dust_overlay: DustOverlay::default(),
+            show_mask: false,
+            brush: None,
+            brush_radius: DEFAULT_BRUSH_RADIUS,
+            stroke: false,
         };
         let task = state.ask(wanted);
         (state, task)
@@ -297,6 +349,7 @@ impl State {
             }
             Message::BeforeToggled(before) => {
                 self.eyedropper = false;
+                self.set_brush(None);
                 let stage = if before { Stage::Before } else { Stage::After };
                 self.ask(Request {
                     stage,
@@ -529,6 +582,44 @@ impl State {
                 return Command::apply_corrections_to(&self.roll, self.wanted.frame, selection)
                     .map_or(Action::None, Action::Edit);
             }
+            Message::RollDustSelected(strength) => {
+                return Action::Edit(Command::set_dust_strength(&self.roll, strength));
+            }
+            Message::FrameDustToggled(on) => {
+                let roll_on = self.roll.dust_strength != DustStrength::Off;
+                // An override only where the frame differs from the roll.
+                let strength = match (on, roll_on) {
+                    (true, true) | (false, false) => None,
+                    (true, false) => Some(FRAME_ON_STRENGTH),
+                    (false, true) => Some(DustStrength::Off),
+                };
+                return self.set_frame_dust(strength);
+            }
+            Message::FrameDustSelected(strength) => {
+                return self
+                    .set_frame_dust((strength != self.roll.dust_strength).then_some(strength));
+            }
+            Message::ShowMaskToggled(show) => {
+                self.show_mask = show;
+                self.dust_overlay.set_show_marks(show);
+                Task::none()
+            }
+            Message::BrushSelected(brush) => {
+                self.set_brush((self.brush != Some(brush)).then_some(brush));
+                Task::none()
+            }
+            Message::BrushResized(factor) => {
+                let (min, max) = BRUSH_RADIUS_RANGE;
+                self.brush_radius = (self.brush_radius * factor).round().clamp(min, max);
+                self.set_brush(self.brush);
+                Task::none()
+            }
+            Message::StrokeSelected(stroke) => {
+                self.stroke = stroke;
+                self.set_brush(self.brush);
+                Task::none()
+            }
+            Message::Painted(points) => return self.paint(&points),
         };
         Action::Run(task)
     }
@@ -582,6 +673,7 @@ impl State {
         self.sync_fields();
         self.refresh_histogram();
         self.refresh_curve();
+        self.refresh_dust_marks();
         // The negative does not change with the edits, so a crop drag does
         // not wait for renders.
         if self.wanted.stage == Stage::Before {
@@ -609,6 +701,15 @@ impl State {
                     .into()
                 } else if self.shows_crop(shown) {
                     stack![image, self.overlay.view().map(Message::Crop)].into()
+                } else if self.shows_dust_overlay(shown) {
+                    stack![
+                        image,
+                        self.dust_overlay.view().map(|event| match event {
+                            DustEvent::Painted(points) => Message::Painted(points),
+                            DustEvent::Zoomed(viewport) => Message::ViewportChanged(viewport),
+                        })
+                    ]
+                    .into()
                 } else {
                     image
                 };
@@ -840,6 +941,13 @@ impl State {
             theme::rule(),
             section_label("Tone curve"),
             self.curve_controls(),
+            theme::rule(),
+            section_label("Dust"),
+            print_only(
+                before,
+                self.dust_controls(),
+                "The dust mask shows only on the print.",
+            ),
         ]
         .spacing(14)
         .padding(16)
@@ -1370,6 +1478,207 @@ impl State {
         .into()
     }
 
+    /// The dust strength of the roll and of the frame on screen, the mask,
+    /// and the brush.
+    fn dust_controls(&self) -> Element<'_, Message> {
+        let frame_strength = self.current_frame().map_or(DustStrength::Off, |frame| {
+            frame_dust_strength(&self.roll, frame)
+        });
+        let roll_strength = row(DustStrength::ALL.map(|strength| {
+            segment(
+                strength.to_string(),
+                strength == self.roll.dust_strength,
+                Message::RollDustSelected(strength),
+            )
+        }))
+        .spacing(4);
+        let frame_on = frame_strength != DustStrength::Off;
+        let mut controls = column![
+            text("Roll strength").size(12),
+            roll_strength,
+            toggler(frame_on)
+                .label("Dust removal for this frame")
+                .on_toggle(Message::FrameDustToggled),
+        ]
+        .spacing(8);
+        if frame_on {
+            let strengths = [DustStrength::Low, DustStrength::Medium, DustStrength::High];
+            controls = controls.push(
+                row(strengths.map(|strength| {
+                    segment(
+                        strength.to_string(),
+                        strength == frame_strength,
+                        Message::FrameDustSelected(strength),
+                    )
+                }))
+                .spacing(4),
+            );
+        }
+        let selected = |on: bool| {
+            if on {
+                theme::segment_on
+            } else {
+                theme::segment_off
+            }
+        };
+        let brush_button = |brush, glyph, label| {
+            button(
+                container(
+                    row![icon(glyph), text(label)]
+                        .spacing(6)
+                        .align_y(iced::Center),
+                )
+                .center_x(Length::Fill),
+            )
+            .width(Length::Fill)
+            .style(selected(self.brush == Some(brush)))
+            .on_press(Message::BrushSelected(brush))
+        };
+        controls
+            .push(
+                toggler(self.show_mask)
+                    .label("Show mask")
+                    .on_toggle(Message::ShowMaskToggled),
+            )
+            .push(
+                row![
+                    brush_button(Brush::Add, Icon::Brush, "Repair"),
+                    brush_button(Brush::Remove, Icon::Eraser, "Keep"),
+                ]
+                .spacing(4),
+            )
+            .push(
+                row![
+                    segment("Spot", !self.stroke, Message::StrokeSelected(false)),
+                    segment("Brush", self.stroke, Message::StrokeSelected(true)),
+                ]
+                .spacing(4),
+            )
+            .push(
+                row![
+                    value_row("Size (px)", format!("{:.0}", self.brush_radius)),
+                    tool_button(
+                        Icon::Minus,
+                        "Smaller ([)",
+                        Some(Message::BrushResized(1.0 / BRUSH_STEP))
+                    ),
+                    tool_button(
+                        Icon::Plus,
+                        "Larger (])",
+                        Some(Message::BrushResized(BRUSH_STEP))
+                    ),
+                ]
+                .spacing(8)
+                .align_y(iced::Center),
+            )
+            .push(
+                text(
+                    "Repair: the app fills the marked area. Keep: detected spots there stay. \
+                     Spot: one click. Brush: drag a stroke. Mask: red = found, yellow = \
+                     marked by hand. Wheel: zoom. [ and ]: size.",
+                )
+                .size(12),
+            )
+            .into()
+    }
+
+    /// The dust overlay shows on the positive of the frame on screen while
+    /// the mask or a brush is on.
+    fn shows_dust_overlay(&self, shown: &Shown) -> bool {
+        self.dust_spots()
+            .is_some_and(|_| shown.request.stage == Stage::After)
+            && (self.show_mask || self.brush.is_some())
+    }
+
+    /// The dust spots of the positive of the frame on screen; `None` if it
+    /// does not show.
+    fn dust_spots(&self) -> Option<&DustSpots> {
+        self.shown
+            .as_ref()
+            .filter(|shown| shown.request.frame == self.wanted.frame)
+            .and_then(|shown| shown.dust.as_ref())
+    }
+
+    fn set_brush(&mut self, brush: Option<Brush>) {
+        self.brush = brush;
+        self.dust_overlay.set_tool(brush.map(|brush| Tool {
+            radius: self.brush_radius,
+            stroke: self.stroke,
+            repairs: brush == Brush::Add,
+        }));
+    }
+
+    /// Shows the dust spots of the frame on screen with the manual spots of
+    /// the roll, so a brush stroke shows before the next render.
+    fn refresh_dust_marks(&mut self) {
+        let (Some(spots), Some(frame)) = (self.dust_spots(), self.current_frame()) else {
+            self.dust_overlay.set_marks(Vec::new());
+            return;
+        };
+        let manual = &frame.overrides.manual_dust;
+        let mark = |disc: inverso_engine::Disc, kind| Mark {
+            center: Point::new(disc.x, disc.y),
+            radius: disc.radius,
+            kind,
+        };
+        // A spot that the user keeps is not repaired, so it has no mark.
+        let detected = spots
+            .detected(&manual.removed)
+            .into_iter()
+            .filter(|&(_, repaired)| repaired)
+            .map(|(disc, _)| mark(disc, MarkKind::Detected));
+        let added = manual
+            .added
+            .iter()
+            .map(|spot| mark(spots.disc(spot), MarkKind::Added));
+        let marks = detected.chain(added).collect();
+        self.dust_overlay.set_marks(marks);
+    }
+
+    /// Marks a finished spot or stroke: the discs at `points` (pixels of
+    /// the full-resolution positive). One spot or stroke is one undo step,
+    /// and the frame renders again once, after the stroke.
+    fn paint(&self, points: &[Point]) -> Action<Message> {
+        let (Some(brush), Some(spots), Some(frame)) =
+            (self.brush, self.dust_spots(), self.current_frame())
+        else {
+            return Action::None;
+        };
+        let radius = self.brush_radius;
+        let marked = points
+            .iter()
+            .map(|point| spots.spot_at(point.x, point.y, radius));
+        let mut overrides = frame.overrides.clone();
+        let manual = &mut overrides.manual_dust;
+        match brush {
+            Brush::Add => manual.added.extend(marked),
+            Brush::Remove => {
+                // Added spots under the tool go; detected spots stay as
+                // image detail.
+                manual.added.retain(|added| {
+                    let disc = spots.disc(added);
+                    let center = Point::new(disc.x, disc.y);
+                    points
+                        .iter()
+                        .all(|point| center.distance(*point) > disc.radius + radius)
+                });
+                manual.removed.extend(marked);
+            }
+        }
+        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+    }
+
+    /// Sets the dust strength of the frame on screen; `None` uses the roll
+    /// strength. The manual spots stay.
+    fn set_frame_dust(&self, strength: Option<DustStrength>) -> Action<Message> {
+        let Some(frame) = self.current_frame() else {
+            return Action::None;
+        };
+        let mut overrides = frame.overrides.clone();
+        overrides.dust_removal = strength;
+        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+    }
+
     /// The crop shows only on the uncropped negative.
     fn shows_crop(&self, shown: &Shown) -> bool {
         shown.request.stage == Stage::Before
@@ -1511,6 +1820,7 @@ impl State {
         if let Some(shown) = &self.shown {
             self.overlay.set_viewport(viewport, shown.size);
             self.eyedropper_overlay.set_viewport(viewport, shown.size);
+            self.dust_overlay.set_viewport(viewport, shown.size);
         }
         // shortcut: renders the full frame, not only the visible part; render tiles if the full render is too slow.
         let actual_size = viewport.chosen_scale().is_some_and(|scale| scale >= 1.0);
@@ -1573,6 +1883,7 @@ impl State {
         self.overlay.set_viewport(self.viewport, shown.size);
         self.eyedropper_overlay
             .set_viewport(self.viewport, shown.size);
+        self.dust_overlay.set_viewport(self.viewport, shown.size);
         if let Some(histogram) = shown.histogram.clone() {
             self.density = Some((shown.request.frame, histogram));
         }
@@ -1583,19 +1894,33 @@ impl State {
         self.sync_fields();
         self.refresh_histogram();
         self.refresh_curve();
+        self.refresh_dust_marks();
     }
 
     fn key(&mut self, event: keyboard::Event) -> Action<Message> {
-        let keyboard::Event::KeyPressed {
-            key: Key::Named(named),
-            ..
-        } = event
-        else {
+        let keyboard::Event::KeyPressed { key, .. } = event else {
             return Action::None;
+        };
+        let named = match key {
+            Key::Named(named) => named,
+            // The brush size keys work only while a brush is on, so they do
+            // not change it while the user types in a field.
+            Key::Character(character) if self.brush.is_some() => {
+                return match character.as_str() {
+                    "[" => self.update(Message::BrushResized(1.0 / BRUSH_STEP)),
+                    "]" => self.update(Message::BrushResized(BRUSH_STEP)),
+                    _ => Action::None,
+                };
+            }
+            _ => return Action::None,
         };
         match named {
             Named::Escape if self.menu_open => self.update(Message::MenuToggled(false)),
             Named::Escape if self.eyedropper => self.update(Message::EyedropperToggled(false)),
+            Named::Escape if self.brush.is_some() => {
+                self.set_brush(None);
+                Action::None
+            }
             Named::ArrowLeft => self.update(Message::Previous),
             Named::ArrowRight => self.update(Message::Next),
             Named::Escape => self.update(Message::BackToGrid),
@@ -1643,6 +1968,25 @@ fn negative_only<'a>(
     }
 }
 
+/// A panel section that works only on the print: on the negative it is
+/// locked, with `reason` and a button that switches to the print.
+fn print_only<'a>(
+    before: bool,
+    section: impl Into<Element<'a, Message>>,
+    reason: &'a str,
+) -> Element<'a, Message> {
+    if before {
+        theme::locked(
+            section,
+            reason,
+            "Switch to Print",
+            Message::BeforeToggled(false),
+        )
+    } else {
+        section.into()
+    }
+}
+
 fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown, String> {
     let size = if request.full_resolution {
         RenderSize::Full
@@ -1673,6 +2017,7 @@ fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown,
         size: Size::new(rendered.full_width as f32, rendered.full_height as f32),
         histogram,
         luminance,
+        dust: rendered.dust,
     })
 }
 
@@ -1777,7 +2122,11 @@ fn is_menu_command(message: &Message) -> bool {
 }
 
 /// One button of a segmented control: amber when `selected`.
-fn segment(label: &str, selected: bool, message: Message) -> Element<'_, Message> {
+fn segment<'a>(
+    label: impl text::IntoFragment<'a>,
+    selected: bool,
+    message: Message,
+) -> Element<'a, Message> {
     let style = if selected {
         theme::segment_on
     } else {
@@ -1842,6 +2191,8 @@ mod tests {
             size: Size::new(3000.0, 2000.0),
             histogram: (request.stage == Stage::After).then(Box::default),
             luminance: None,
+            dust: (request.stage == Stage::After)
+                .then(|| DustSpots::undetected((3000, 2000), None)),
         };
         Message::Rendered(request, Ok(shown))
     }
@@ -2247,5 +2598,88 @@ mod tests {
         let (mut state, _) = State::open(roll(1), 0, HashMap::new());
         let _ = state.update(Message::EyedropperToggled(true));
         assert!(!state.eyedropper);
+    }
+
+    /// Applies the edit of `action` to the roll of `state`, as the app
+    /// does, and returns the command for the history.
+    fn apply_edit(state: &mut State, action: Action<Message>) -> Command {
+        let (Action::Edit(command) | Action::Drag(command)) = action else {
+            panic!("expected an edit");
+        };
+        let mut roll = state.roll.clone();
+        command.clone().apply(&mut roll);
+        let _ = state.set_roll(roll, &[0]);
+        command
+    }
+
+    #[test]
+    fn the_frame_dust_switch_keeps_the_manual_spots() {
+        let mut roll = analyzed_roll(1);
+        roll.dust_strength = DustStrength::Medium;
+        let spot = inverso_project::DustSpot {
+            x: 0.5,
+            y: 0.5,
+            radius: 0.01,
+        };
+        roll.frames[0].overrides.manual_dust.added.push(spot);
+        let (mut state, _) = State::open(roll, 0, HashMap::new());
+
+        let off = state.update(Message::FrameDustToggled(false));
+        apply_edit(&mut state, off);
+        let overrides = &state.roll.frames[0].overrides;
+        assert_eq!(overrides.dust_removal, Some(DustStrength::Off));
+        assert_eq!(overrides.manual_dust.added, vec![spot]);
+
+        let on = state.update(Message::FrameDustToggled(true));
+        apply_edit(&mut state, on);
+        let overrides = &state.roll.frames[0].overrides;
+        assert_eq!(overrides.dust_removal, None);
+        assert_eq!(overrides.manual_dust.added, vec![spot]);
+
+        // On a roll that is off, the switch turns the frame on alone.
+        state.roll.dust_strength = DustStrength::Off;
+        let on = state.update(Message::FrameDustToggled(true));
+        apply_edit(&mut state, on);
+        assert_eq!(
+            state.roll.frames[0].overrides.dust_removal,
+            Some(FRAME_ON_STRENGTH)
+        );
+    }
+
+    #[test]
+    fn a_brush_stroke_is_one_undo_step() {
+        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
+        let _ = state.update(rendered(request(0, Stage::After, false)));
+        let _ = state.update(Message::BrushSelected(Brush::Add));
+        let _ = state.update(Message::StrokeSelected(true));
+        let mut history = crate::edit::History::default();
+        let mut roll = state.roll.clone();
+
+        let stroke = [100.0, 105.0, 110.0].map(|x| Point::new(x, 50.0)).to_vec();
+        let edit = state.update(Message::Painted(stroke));
+        history.apply(&mut roll, apply_edit(&mut state, edit));
+
+        assert_eq!(roll.frames[0].overrides.manual_dust.added.len(), 3);
+        assert_eq!(state.dust_overlay.marks().len(), 3);
+        history.undo(&mut roll);
+        assert!(roll.frames[0].overrides.manual_dust.is_empty());
+    }
+
+    #[test]
+    fn keep_drops_the_added_spots_under_it() {
+        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
+        let _ = state.update(rendered(request(0, Stage::After, false)));
+        let point = Point::new(100.0, 50.0);
+        for brush in [Brush::Add, Brush::Remove] {
+            let _ = state.update(Message::BrushSelected(brush));
+            let edit = state.update(Message::Painted(vec![point]));
+            apply_edit(&mut state, edit);
+        }
+
+        let manual = &state.roll.frames[0].overrides.manual_dust;
+        assert!(manual.added.is_empty());
+        assert_eq!(manual.removed.len(), 1);
+        // Keep removes marks and draws none.
+        assert!(state.dust_overlay.marks().is_empty());
     }
 }

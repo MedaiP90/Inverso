@@ -430,8 +430,10 @@ impl State {
                 let Some(copied) = self.clipboard.clone() else {
                     return Task::none();
                 };
-                let command = Command::set_overrides(frames, &copied);
-                return self.edit(|history, roll| Some(history.apply(roll, command)));
+                return self.edit(|history, roll| {
+                    let command = Command::paste(roll, frames, &copied);
+                    Some(history.apply(roll, command))
+                });
             }
             Action::ApplyToRoll {
                 frame,
@@ -693,7 +695,9 @@ impl State {
                 Screen::Welcome(welcome::State::new(self.settings.recent_projects.clone()))
             }
             Destination::RollSettings => Screen::RollSettings(
-                self.before_analysis.take().unwrap_or_default(),
+                self.before_analysis
+                    .take()
+                    .unwrap_or_else(|| roll_settings::State::new(self.settings.dust_strength)),
                 welcome::State::new(self.settings.recent_projects.clone()),
             ),
             Destination::Analysis => Screen::Analysis(analysis::State::default()),
@@ -938,7 +942,7 @@ fn error_banner(error: &str) -> Element<'_, Message> {
 mod tests {
     use inverso_core::{DensityRange, EndPoints, FilmBase, NegativeParams};
     use inverso_engine::SourceKind;
-    use inverso_project::{FilmFormat, FilmType, Frame, Roll};
+    use inverso_project::{DustStrength, FilmFormat, FilmType, Frame, Roll};
 
     use super::*;
     use crate::import::Import;
@@ -1090,6 +1094,21 @@ mod tests {
         assert!(after_undo[1..].iter().all(FrameOverrides::is_empty));
         let _ = state.update(Message::Redo);
         assert!(frame_overrides(&state).iter().all(|o| o.tint == Some(0.2)));
+    }
+
+    #[test]
+    fn a_roll_dust_strength_change_marks_all_previews_stale() {
+        let mut state = state_with_roll(3);
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(1)));
+
+        let strength = frame_view::Message::RollDustSelected(DustStrength::Low);
+        let _ = state.update(Message::FrameView(strength));
+
+        assert_eq!(
+            state.project.as_ref().unwrap().roll.dust_strength,
+            DustStrength::Low
+        );
+        assert_eq!(state.stale.len(), 3);
     }
 
     #[test]
