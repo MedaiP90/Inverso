@@ -3,10 +3,13 @@
 mod components;
 mod dust;
 mod filter;
+mod inpaint;
 mod mask;
 mod median;
 mod shape;
 
 pub use components::{BoundingBox, Run};
-pub use dust::{DustCandidate, Strength, detect_dust};
-pub use mask::DustMask;
+pub use dust::{DustCandidate, detect_dust};
+pub use inpaint::inpaint;
+pub use inverso_core::DustStrength;
+pub use mask::{Disc, DustMask};

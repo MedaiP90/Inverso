@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use inverso_core::LinearImage;
-use inverso_retouch::{DustCandidate, DustMask, Strength, detect_dust};
+use inverso_retouch::{DustCandidate, DustMask, DustStrength, detect_dust};
 
 const SPOT_COUNT: usize = 20;
 
@@ -96,7 +96,7 @@ fn spotted_scan() -> (LinearImage, Vec<(usize, usize)>) {
 #[test]
 fn finds_most_spots_on_textured_scan() {
     let (image, centers) = spotted_scan();
-    for strength in [Strength::Low, Strength::Medium, Strength::High] {
+    for strength in [DustStrength::Low, DustStrength::Medium, DustStrength::High] {
         let found = found_spots(&detect_dust(&image, strength), &centers);
         assert!(
             found >= 18,
@@ -108,14 +108,14 @@ fn finds_most_spots_on_textured_scan() {
 #[test]
 fn off_finds_nothing() {
     let (image, _) = spotted_scan();
-    let mask = detect_dust(&image, Strength::Off);
+    let mask = detect_dust(&image, DustStrength::Off);
     assert!(mask.spots.is_empty() && mask.runs.is_empty());
 }
 
 #[test]
 fn higher_strength_never_finds_fewer_spots() {
     let (image, centers) = spotted_scan();
-    let found: Vec<usize> = [Strength::Low, Strength::Medium, Strength::High]
+    let found: Vec<usize> = [DustStrength::Low, DustStrength::Medium, DustStrength::High]
         .into_iter()
         .map(|strength| found_spots(&detect_dust(&image, strength), &centers))
         .collect();
@@ -125,7 +125,7 @@ fn higher_strength_never_finds_fewer_spots() {
 #[test]
 fn candidates_describe_their_pixels() {
     let (image, _) = spotted_scan();
-    for (index, candidate) in detect_dust(&image, Strength::Medium)
+    for (index, candidate) in detect_dust(&image, DustStrength::Medium)
         .spots
         .iter()
         .enumerate()
@@ -148,7 +148,7 @@ fn detects_24_megapixel_scan_in_one_second() {
     add_spots(&mut data, width, height);
     let image = LinearImage::try_new(width, height, data).unwrap();
     let start = Instant::now();
-    let mask = detect_dust(&image, Strength::High);
+    let mask = detect_dust(&image, DustStrength::High);
     let elapsed = start.elapsed();
     println!("24 MP detection: {elapsed:?}, {} spots", mask.spots.len());
     assert!(elapsed.as_secs_f32() < 1.0, "took {elapsed:?}");
@@ -157,7 +157,7 @@ fn detects_24_megapixel_scan_in_one_second() {
 #[test]
 fn mask_covers_each_spot_with_a_margin() {
     let (image, _) = spotted_scan();
-    let mask = detect_dust(&image, Strength::Medium);
+    let mask = detect_dust(&image, DustStrength::Medium);
     let spot_area: usize = mask.spots.iter().map(|spot| spot.area).sum();
     assert!(mask.area() > spot_area, "the mask grows the spots");
     for spot in &mask.spots {
@@ -193,7 +193,7 @@ fn keeps_line(mask: &DustMask, point: (usize, usize)) -> bool {
 #[test]
 fn high_keeps_thin_scratches_and_hairs() {
     let (image, points) = scratched_scan();
-    let mask = detect_dust(&image, Strength::High);
+    let mask = detect_dust(&image, DustStrength::High);
     for point in points {
         assert!(keeps_line(&mask, point), "misses the line at {point:?}");
     }
@@ -202,7 +202,7 @@ fn high_keeps_thin_scratches_and_hairs() {
 #[test]
 fn lower_strengths_keep_no_lines() {
     let (image, points) = scratched_scan();
-    for strength in [Strength::Low, Strength::Medium] {
+    for strength in [DustStrength::Low, DustStrength::Medium] {
         let mask = detect_dust(&image, strength);
         for point in points {
             assert!(
@@ -235,6 +235,6 @@ fn fabric_scan(width: usize, height: usize) -> LinearImage {
 #[test]
 fn fine_texture_gives_few_false_spots() {
     let image = fabric_scan(1200, 800);
-    let count = detect_dust(&image, Strength::Medium).spots.len();
+    let count = detect_dust(&image, DustStrength::Medium).spots.len();
     assert!(count < 5, "{count} false spots on the fabric texture");
 }

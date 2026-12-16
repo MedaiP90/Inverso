@@ -13,6 +13,7 @@ use inverso_detect::{DetectParams, FrameFormat, FrameMasks, Polarity, RollDetect
 use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 use rayon::prelude::*;
 
+use crate::dust::DustCache;
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::params::frame_curve;
 use crate::pipeline::{
@@ -107,6 +108,8 @@ pub struct Engine {
     /// The last flat field, by the path of its photo. A viewer renders many
     /// frames, and the decode of the photo takes as long as a frame.
     flat_cache: Arc<Mutex<Option<CachedFlatField>>>,
+    /// The last automatic dust masks, shared by all renders.
+    dust_cache: Arc<DustCache>,
 }
 
 impl Engine {
@@ -115,6 +118,7 @@ impl Engine {
         Self {
             options,
             flat_cache: Arc::default(),
+            dust_cache: Arc::default(),
         }
     }
 
@@ -293,7 +297,7 @@ impl Engine {
         frame_index: usize,
         size: RenderSize,
     ) -> Result<Rendered, EngineError> {
-        let pipeline = Pipeline::new(roll, self.flat_field(roll)?)?;
+        let pipeline = Pipeline::new(roll, self.flat_field(roll)?, &self.dust_cache)?;
         Ok(pipeline.develop(pipeline.frame(frame_index)?, size, None)?)
     }
 
@@ -311,7 +315,7 @@ impl Engine {
         frame_index: usize,
         size: RenderSize,
     ) -> Result<(Rendered, DensityHistogram), EngineError> {
-        let pipeline = Pipeline::new(roll, self.flat_field(roll)?)?;
+        let pipeline = Pipeline::new(roll, self.flat_field(roll)?, &self.dust_cache)?;
         let mut histogram = DensityHistogram::default();
         let rendered =
             pipeline.develop(pipeline.frame(frame_index)?, size, Some(&mut histogram))?;
@@ -397,7 +401,7 @@ impl Engine {
         progress: impl Fn(Progress) + Sync,
         cancel: &AtomicBool,
     ) -> Result<ExportReport, EngineError> {
-        let pipeline = Pipeline::new(roll, self.flat_field(roll)?)?;
+        let pipeline = Pipeline::new(roll, self.flat_field(roll)?, &self.dust_cache)?;
         for &index in frames {
             pipeline.frame(index)?;
         }

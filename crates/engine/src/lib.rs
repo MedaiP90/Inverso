@@ -1,5 +1,6 @@
 //! Roll operations shared by the command line and the app: analyze, render, export.
 
+mod dust;
 mod engine;
 mod error;
 mod params;
@@ -20,7 +21,9 @@ pub use inverso_io::{
     DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,
     probe,
 };
-pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_end_points};
+pub use params::{
+    FrameParams, crop_offset, effective_params, frame_curve, frame_dust_strength, frame_end_points,
+};
 pub use pipeline::{RenderSize, Rendered, exposure_gain, reference_exposure};
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.

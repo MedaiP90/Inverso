@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
-use inverso_project::{FilmFormat, NormRect};
+use inverso_project::{DustStrength, FilmFormat, NormRect};
 
 /// Batch conversion of scanned film negatives without the GUI.
 #[derive(Debug, Parser)]
@@ -90,6 +90,11 @@ pub struct ConvertArgs {
     /// roll (off by default, because slides already have their colors).
     #[arg(long)]
     pub gray_world: bool,
+
+    /// Strength of the automatic dust removal of all frames [default for a
+    /// new roll: off]. Frames with their own strength in the project keep it.
+    #[arg(long, value_enum)]
+    pub dust: Option<DustArg>,
 
     /// Output folder. It is created if it does not exist.
     #[arg(long, value_name = "DIR")]
@@ -178,6 +183,29 @@ pub enum BwOutputArg {
     Gray,
     /// The gray value in all three channels with the RGB profile.
     Rgb,
+}
+
+/// Strengths of the automatic dust removal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum DustArg {
+    Off,
+    /// Only clear, small round spots.
+    Low,
+    Medium,
+    /// Also fainter spots, and thin long scratches and hairs.
+    High,
+}
+
+impl DustArg {
+    /// The strength in the roll settings.
+    pub fn strength(self) -> DustStrength {
+        match self {
+            Self::Off => DustStrength::Off,
+            Self::Low => DustStrength::Low,
+            Self::Medium => DustStrength::Medium,
+            Self::High => DustStrength::High,
+        }
+    }
 }
 
 /// Camera value of a B&W conversion.

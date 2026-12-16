@@ -1878,6 +1878,7 @@ dependencies = [
  "inverso-detect",
  "inverso-io",
  "inverso-project",
+ "inverso-retouch",
  "rayon",
  "thiserror 2.0.21",
  "tiff",

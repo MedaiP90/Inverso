@@ -4,7 +4,8 @@ use std::fmt;
 use std::path::PathBuf;
 
 use inverso_core::{
-    BwSource, EndPointPercentiles, EndPoints, FilmBase, NegativeParams, NormRect, ToneCurve,
+    BwSource, DustStrength, EndPointPercentiles, EndPoints, FilmBase, NegativeParams, NormRect,
+    ToneCurve,
 };
 use inverso_detect::{DetectParams, FrameGeometry, RollMedians};
 use serde::{Deserialize, Serialize};
@@ -114,9 +115,35 @@ pub enum Orientation {
     Cw270,
 }
 
-/// Manual dust corrections of one frame.
+/// A round spot that the user marked on the scan.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DustSpot {
+    /// Center in normalized source coordinates, before the rotation.
+    pub x: f32,
+    pub y: f32,
+    /// Radius as a fraction of the long side of the scan.
+    pub radius: f32,
+}
+
+/// Manual dust corrections of one frame. They stay stored when the dust
+/// removal of the frame is off, so they come back when it is on again.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct DustCorrections {}
+pub struct ManualDust {
+    /// Spots to repair that the automatic detection did not find.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<DustSpot>,
+    /// Spots that the automatic detection found, but that are image
+    /// detail. Each detected spot that one of them touches stays as it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<DustSpot>,
+}
+
+impl ManualDust {
+    /// Returns `true` if the user marked no spot.
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty()
+    }
+}
 
 /// Changes of one frame relative to the roll parameters. Each field stores
 /// only a difference: `None` means the roll value or the automatic value.
@@ -159,10 +186,13 @@ pub struct FrameOverrides {
     /// Tone curve of this frame. It replaces the roll curve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curve: Option<ToneCurve>,
+    /// Dust removal strength of this frame. It replaces the roll strength:
+    /// `Off` turns one frame off, another value turns it on or changes its
+    /// strength.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dust_removal: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dust_corrections: Option<DustCorrections>,
+    pub dust_removal: Option<DustStrength>,
+    #[serde(default, skip_serializing_if = "ManualDust::is_empty")]
+    pub manual_dust: ManualDust,
 }
 
 impl FrameOverrides {
@@ -261,6 +291,9 @@ pub struct Roll {
     pub end_point_percentiles: EndPointPercentiles,
     #[serde(default)]
     pub curve: ToneCurve,
+    /// Strength of the automatic dust removal of all frames.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub dust_strength: DustStrength,
     /// Parameters of the frame detection.
     #[serde(default)]
     pub detect_params: DetectParams,
@@ -294,6 +327,7 @@ impl Roll {
             end_points: None,
             end_point_percentiles: EndPointPercentiles::default(),
             curve: ToneCurve::default(),
+            dust_strength: DustStrength::default(),
             detect_params: DetectParams::default(),
             detect_medians: None,
             negative: None,

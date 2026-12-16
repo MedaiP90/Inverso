@@ -71,6 +71,12 @@ impl LinearImage {
         })
     }
 
+    /// Gives back the interleaved RGB data, so a step can change the
+    /// pixels in place and make a new image from it with [`Self::try_new`].
+    pub fn into_data(self) -> Vec<f32> {
+        self.data
+    }
+
     /// Width in pixels.
     pub fn width(&self) -> usize {
         self.width

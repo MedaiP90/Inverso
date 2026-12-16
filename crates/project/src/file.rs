@@ -11,7 +11,7 @@ use crate::roll::Roll;
 pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 
 /// Version of the project file format that this code writes and reads.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Error of the project file save and load.
 #[derive(Debug, thiserror::Error)]
@@ -142,7 +142,9 @@ fn migrate(file: &mut toml::Table, version: u32) {
     // save would drop the overrides. Version 4 adds B&W rolls: gray film
     // bases and end points, and the analysis key `negative` (`c41` before,
     // still read). Older versions refuse it, because they cannot read gray
-    // values and would drop the analysis.
+    // values and would drop the analysis. Version 5 adds the dust removal:
+    // the roll strength and the per-frame strength and manual spots. Older
+    // versions refuse it, because their save would drop the manual spots.
     if version < SCHEMA_VERSION {
         file.insert("schema_version".into(), i64::from(SCHEMA_VERSION).into());
     }
@@ -202,12 +204,14 @@ fn normalize(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::{CurvePoint, DensityRange, EndPoints, FilmBase, NegativeParams, NormRect};
+    use inverso_core::{
+        CurvePoint, DensityRange, DustStrength, EndPoints, FilmBase, NegativeParams, NormRect,
+    };
     use inverso_detect::{ConfidenceFactors, DetectionFlag, FrameGeometry, RollMedians, Side};
 
     use super::*;
     use crate::roll::{
-        CropOffset, DustCorrections, FilmFormat, FilmType, Frame, FrameOverrides, Orientation,
+        CropOffset, DustSpot, FilmFormat, FilmType, Frame, FrameOverrides, ManualDust, Orientation,
     };
 
     fn test_dir(name: &str) -> PathBuf {
@@ -291,9 +295,21 @@ mod tests {
                 },
                 points: vec![CurvePoint::new(0.6, 0.7)],
             }),
-            dust_removal: Some(false),
-            dust_corrections: Some(DustCorrections::default()),
+            dust_removal: Some(DustStrength::Off),
+            manual_dust: ManualDust {
+                added: vec![DustSpot {
+                    x: 0.4,
+                    y: 0.6,
+                    radius: 0.002,
+                }],
+                removed: vec![DustSpot {
+                    x: 0.1,
+                    y: 0.2,
+                    radius: 0.001,
+                }],
+            },
         };
+        roll.dust_strength = DustStrength::Medium;
         roll.negative = Some(NegativeParams {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
             end_points: EndPoints::Rgb([
@@ -315,7 +331,14 @@ mod tests {
         save(&roll, &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
-        assert!(text.starts_with("schema_version = 4\n"), "{text}");
+        assert!(text.starts_with("schema_version = 5\n"), "{text}");
+        assert!(text.contains("dust_strength = \"medium\""), "{text}");
+        assert!(text.contains("dust_removal = \"off\""), "{text}");
+        // A frame with dust removal off keeps its manual spots.
+        assert!(
+            text.contains("[[frames.overrides.manual_dust.added]]"),
+            "{text}"
+        );
         assert!(text.contains("source = \"scans/001.raf\""), "{text}");
         assert!(text.contains("flat_field = \"../flat.raf\""), "{text}");
         assert!(text.contains("rotation = -0.5"), "{text}");
@@ -350,7 +373,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 4\n")
+                .starts_with("schema_version = 5\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -373,7 +396,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 4\n")
+                .starts_with("schema_version = 5\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -418,14 +441,14 @@ mod tests {
     fn load_refuses_a_newer_schema_version() {
         let dir = test_dir("future");
         let path = dir.join(PROJECT_FILE_NAME);
-        fs::write(&path, "schema_version = 5\nnew_field = true\n").unwrap();
+        fs::write(&path, "schema_version = 6\nnew_field = true\n").unwrap();
 
         let result = load(&path);
 
         assert!(
             matches!(
                 result,
-                Err(ProjectError::UnsupportedVersion { found: 5, .. })
+                Err(ProjectError::UnsupportedVersion { found: 6, .. })
             ),
             "{result:?}"
         );

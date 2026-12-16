@@ -19,6 +19,52 @@ pub struct DustMask {
     pub runs: Vec<Run>,
     /// The kept spots with only their own pixels, for the UI.
     pub spots: Vec<DustCandidate>,
+    /// Growth of the spots in `runs`, in pixels.
+    margin: u32,
+}
+
+/// Circle in pixel coordinates of the image. Pixel (x, y) covers the area
+/// from x to x + 1 and from y to y + 1.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct Disc {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+}
+
+/// Smallest disc radius: half the pixel diagonal, so a disc always holds
+/// the pixel under its center, also in a small preview.
+const MIN_DISC_RADIUS: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+impl Disc {
+    fn radius(&self) -> f32 {
+        self.radius.max(MIN_DISC_RADIUS)
+    }
+
+    /// Returns `true` if the center of a pixel of `run` is in the disc.
+    fn touches(&self, run: &Run) -> bool {
+        let center_x = self
+            .x
+            .clamp(run.x_start as f32 + 0.5, run.x_end as f32 - 0.5);
+        let (dx, dy) = (center_x - self.x, run.y as f32 + 0.5 - self.y);
+        dx * dx + dy * dy <= self.radius() * self.radius()
+    }
+
+    /// The runs of the pixels with their center in the disc, clipped to a
+    /// `width` × `height` image.
+    fn runs(&self, width: u32, height: u32) -> impl Iterator<Item = Run> + '_ {
+        let radius = self.radius();
+        let first = (self.y - radius).floor().max(0.0) as u32;
+        let last = ((self.y + radius).ceil().max(0.0) as u32).min(height);
+        (first..last).filter_map(move |y| {
+            let dy = y as f32 + 0.5 - self.y;
+            let half = (radius * radius - dy * dy).sqrt();
+            // NaN (the row misses the disc) gives an empty run below.
+            let x_start = (self.x - half - 0.5).ceil().max(0.0) as u32;
+            let x_end = (((self.x + half - 0.5).floor() + 1.0).max(0.0) as u32).min(width);
+            (x_start < x_end).then_some(Run { y, x_start, x_end })
+        })
+    }
 }
 
 impl DustMask {
@@ -34,7 +80,25 @@ impl DustMask {
             height,
             runs: merged(grown.collect()),
             spots,
+            margin,
         }
+    }
+
+    /// Pixels to repair after the manual corrections of the user: without
+    /// the spots that a `removed` disc touches, and with the pixels of the
+    /// `added` discs. The runs are in row order, with no overlap.
+    pub fn corrected(&self, removed: &[Disc], added: &[Disc]) -> Vec<Run> {
+        let (width, height) = (self.width as u32, self.height as u32);
+        let kept = self.spots.iter().filter(|spot| {
+            !removed
+                .iter()
+                .any(|disc| spot.runs.iter().any(|run| disc.touches(run)))
+        });
+        let grown = kept
+            .flat_map(|spot| &spot.runs)
+            .flat_map(|run| grow(run, self.margin, width, height));
+        let painted = added.iter().flat_map(|disc| disc.runs(width, height));
+        merged(grown.chain(painted).collect())
     }
 
     /// Number of pixels to repair.
@@ -111,6 +175,36 @@ mod tests {
         assert_eq!(mask.area(), 1 + 3 + 5 + 3 + 1);
         assert_eq!(mask.runs.len(), 5);
         assert!(mask.runs.is_sorted_by_key(|run| run.y));
+    }
+
+    #[test]
+    fn a_removed_disc_drops_the_whole_spot_and_an_added_disc_paints() {
+        let one = |x| Run {
+            y: 10,
+            x_start: x,
+            x_end: x + 2,
+        };
+        let mask = DustMask::new(40, 20, vec![spot(vec![one(5)]), spot(vec![one(30)])], 1);
+        // The disc touches only one pixel of the first spot.
+        let removed = Disc {
+            x: 5.5,
+            y: 10.5,
+            radius: 0.5,
+        };
+        let added = Disc {
+            x: 20.0,
+            y: 5.0,
+            radius: 2.0,
+        };
+
+        let runs = mask.corrected(&[removed], &[added]);
+
+        assert!(runs.iter().all(|run| run.x_end <= 4 || run.x_start >= 18));
+        assert!(runs.iter().any(|run| run.x_start >= 29));
+        let painted: usize = runs.iter().filter(|r| r.x_end <= 23).map(Run::len).sum();
+        // Pixel centers within 2 px of (20, 5): 12 pixels.
+        assert_eq!(painted, 12);
+        assert_eq!(mask.corrected(&[], &[]), mask.runs);
     }
 
     #[test]

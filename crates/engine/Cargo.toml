@@ -17,6 +17,7 @@ inverso-core = { path = "../core" }
 inverso-detect = { path = "../detect" }
 inverso-io = { path = "../io" }
 inverso-project = { path = "../project" }
+inverso-retouch = { path = "../retouch" }
 rayon.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

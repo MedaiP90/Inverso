@@ -557,7 +557,7 @@ impl History {
 mod tests {
     use inverso_core::DensityRange;
     use inverso_engine::{ConfidenceFactors, FrameGeometry};
-    use inverso_project::{FilmFormat, FilmType, Frame};
+    use inverso_project::{DustStrength, FilmFormat, FilmType, Frame};
 
     use super::*;
 
@@ -962,7 +962,7 @@ mod tests {
     #[test]
     fn apply_to_roll_without_overrides_does_nothing() {
         let mut roll = roll(1);
-        roll.frames[0].overrides.dust_removal = Some(false);
+        roll.frames[0].overrides.dust_removal = Some(DustStrength::Off);
 
         assert_eq!(Command::apply_to_roll(&roll, 0), None);
         assert_eq!(Command::apply_to_roll(&roll, 5), None);

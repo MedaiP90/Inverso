@@ -6,7 +6,7 @@
 //! spot on a slide. This step works on the scan data before the inversion,
 //! so it always looks for dark spots and does not need the film type.
 
-use inverso_core::{CHANNELS, LinearImage};
+use inverso_core::{CHANNELS, DustStrength, LinearImage};
 use rayon::prelude::*;
 
 use crate::components::{BoundingBox, MarkedRun, Run, connected_components};
@@ -16,7 +16,7 @@ use crate::median::{LEVELS, separable_median};
 
 /// Long side of a 24 MP 3:2 scan. The detection sizes are set for it and
 /// scale with the long side, so 24 MP and 60 MP scans give similar results.
-const REFERENCE_LONG_SIDE: f32 = 6000.0;
+pub(crate) const REFERENCE_LONG_SIDE: f32 = 6000.0;
 
 /// Median radius at the reference size. The separable median removes spots
 /// up to about this width, so wider dust stays undetected.
@@ -39,68 +39,55 @@ const NOISE_FLOOR: f32 = 0.003;
 /// Gaussian noise.
 const MAD_TO_SIGMA: f32 = 1.4826;
 
-/// Strength of the dust removal, set for the roll.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub enum Strength {
-    /// No detection.
-    #[default]
-    Off,
-    Low,
-    Medium,
-    High,
-}
-
-impl Strength {
-    /// Detection and filter thresholds, or `None` for `Off`.
-    ///
-    /// The median window does not change with the strength. Each threshold
-    /// gets looser from `Low` to `High`, so a higher strength keeps a
-    /// superset of the spots of a lower strength.
-    fn thresholds(self) -> Option<Thresholds> {
-        let (noise_multiple, filter) = match self {
-            Self::Off => return None,
-            Self::Low => (
-                7.0,
-                FilterLimits {
-                    min_area_factor: 0.12,
-                    max_spot_area_factor: 4.0,
-                    min_roundness: 0.55,
-                    max_spot_elongation: 1.8,
-                    lines: None,
-                    max_rival_fraction: 0.01,
-                },
-            ),
-            Self::Medium => (
-                5.5,
-                FilterLimits {
-                    min_area_factor: 0.06,
-                    max_spot_area_factor: 6.0,
-                    min_roundness: 0.45,
-                    max_spot_elongation: 2.2,
-                    lines: None,
-                    max_rival_fraction: 0.02,
-                },
-            ),
-            Self::High => (
-                4.0,
-                FilterLimits {
-                    min_area_factor: 0.03,
-                    max_spot_area_factor: 8.0,
-                    min_roundness: 0.35,
-                    max_spot_elongation: 2.6,
-                    lines: Some(LineLimits {
-                        min_aspect: 15.0,
-                        max_area_factor: 80.0,
-                    }),
-                    max_rival_fraction: 0.04,
-                },
-            ),
-        };
-        Some(Thresholds {
-            noise_multiple,
-            filter,
-        })
-    }
+/// Detection and filter thresholds of `strength`, or `None` for `Off`.
+///
+/// The median window does not change with the strength. Each threshold
+/// gets looser from `Low` to `High`, so a higher strength keeps a superset
+/// of the spots of a lower strength.
+fn thresholds(strength: DustStrength) -> Option<Thresholds> {
+    let (noise_multiple, filter) = match strength {
+        DustStrength::Off => return None,
+        DustStrength::Low => (
+            7.0,
+            FilterLimits {
+                min_area_factor: 0.12,
+                max_spot_area_factor: 4.0,
+                min_roundness: 0.55,
+                max_spot_elongation: 1.8,
+                lines: None,
+                max_rival_fraction: 0.01,
+            },
+        ),
+        DustStrength::Medium => (
+            5.5,
+            FilterLimits {
+                min_area_factor: 0.06,
+                max_spot_area_factor: 6.0,
+                min_roundness: 0.45,
+                max_spot_elongation: 2.2,
+                lines: None,
+                max_rival_fraction: 0.02,
+            },
+        ),
+        DustStrength::High => (
+            4.0,
+            FilterLimits {
+                min_area_factor: 0.03,
+                max_spot_area_factor: 8.0,
+                min_roundness: 0.35,
+                max_spot_elongation: 2.6,
+                lines: Some(LineLimits {
+                    min_aspect: 15.0,
+                    max_area_factor: 80.0,
+                }),
+                max_rival_fraction: 0.04,
+            },
+        ),
+    };
+    Some(Thresholds {
+        noise_multiple,
+        filter,
+    })
 }
 
 /// Thresholds of one strength.
@@ -141,9 +128,9 @@ pub struct DustCandidate {
 /// long lines (scratches and hairs), that do not sit in fine texture and
 /// do not follow an image edge. Pen strokes and line art look like hairs,
 /// so the lower strengths keep no lines.
-pub fn detect_dust(image: &LinearImage, strength: Strength) -> DustMask {
+pub fn detect_dust(image: &LinearImage, strength: DustStrength) -> DustMask {
     let (width, height) = (image.width(), image.height());
-    let Some(thresholds) = strength.thresholds() else {
+    let Some(thresholds) = thresholds(strength) else {
         return DustMask::new(width, height, Vec::new(), 0);
     };
     let radius = median_radius(width.max(height));
