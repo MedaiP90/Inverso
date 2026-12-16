@@ -260,12 +260,11 @@ pub fn locked<'a, M: Clone + 'a>(
     stack![content.into(), opaque(cover)].into()
 }
 
-/// The frame of a dialog: a film strip on top, `glyph` and `title` with a
-/// close button that sends `close`, the `body`, a line, and the `footer`.
+/// The frame of a dialog: a film strip on top, `glyph` and `title`, the
+/// `body`, a line, and the `footer`. The footer buttons close the dialog.
 pub fn dialog<'a, M: Clone + 'a>(
     glyph: Icon,
     title: &'a str,
-    close: M,
     width: f32,
     body: impl Into<Element<'a, M>>,
     footer: impl Into<Element<'a, M>>,
@@ -273,10 +272,6 @@ pub fn dialog<'a, M: Clone + 'a>(
     let title = row![
         icon(glyph).color(AMBER),
         text(title).size(20).font(SANS_SEMIBOLD),
-        space().width(Fill),
-        button(icon(Icon::X))
-            .style(button::secondary)
-            .on_press(close),
     ]
     .spacing(10)
     .align_y(iced::Center);

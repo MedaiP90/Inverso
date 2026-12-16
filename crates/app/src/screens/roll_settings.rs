@@ -254,14 +254,7 @@ impl State {
             .padding(iced::Padding::ZERO.bottom(12)),
         );
         let body = container(body).max_height(MAX_BODY_HEIGHT);
-        theme::dialog(
-            Icon::Film,
-            "New roll",
-            Message::Back,
-            WIDTH,
-            body,
-            self.footer(),
-        )
+        theme::dialog(Icon::Film, "New roll", WIDTH, body, self.footer())
     }
 
     /// The project file and the buttons that close the dialog.

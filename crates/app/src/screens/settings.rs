@@ -71,14 +71,7 @@ pub fn view<'a>(settings: &'a Settings, path: Option<&'a Path>) -> Element<'a, M
     .spacing(12)
     .align_y(iced::Center);
 
-    theme::dialog(
-        Icon::Settings,
-        "Settings",
-        Message::Close,
-        WIDTH,
-        options,
-        footer,
-    )
+    theme::dialog(Icon::Settings, "Settings", WIDTH, options, footer)
 }
 
 /// One on/off setting with a short description and a separator under it.

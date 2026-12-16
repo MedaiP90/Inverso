@@ -11,7 +11,7 @@ use std::time::Duration;
 use iced::futures::channel::oneshot;
 use iced::keyboard::Key;
 use iced::widget::{button, column, container, image, row, text};
-use iced::{Element, Event, Length, Subscription, Task, Theme, event, keyboard, window};
+use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
 use inverso_project::{FrameOverrides, Roll};
 
 use crate::edit::{Command, History};
@@ -19,7 +19,7 @@ use crate::screens::{
     Action, BuildCommand, Destination, Project, analysis, error_text, frame_view, roll_grid,
     roll_settings, settings, welcome,
 };
-use crate::settings::Settings;
+use crate::settings::{Settings, WindowSize};
 use crate::theme::{self, amber};
 
 /// The screen that the window shows, with its state.
@@ -67,8 +67,9 @@ pub struct State {
     clipboard: Option<FrameOverrides>,
     /// Frames that failed in the last analysis: index and error text.
     frame_errors: Vec<(usize, String)>,
-    /// Width of the window in logical pixels; the roll grid fits its columns to it.
-    window_width: f32,
+    /// Size of the window in logical pixels. The roll grid fits its columns
+    /// to the width, and the settings keep the size for the next start.
+    window_size: Size,
     /// The open roll has changes that are not in its project file.
     unsaved: bool,
     /// Increases with each change of the roll. Only the auto-save of the
@@ -86,7 +87,7 @@ pub enum Message {
     FrameView(frame_view::Message),
     Settings(settings::Message),
     FileDropped(PathBuf),
-    WindowResized(f32),
+    WindowResized(Size),
     ErrorDismissed,
     /// Save the open project now (Ctrl/Cmd+S).
     Save,
@@ -131,9 +132,9 @@ pub enum SaveChoice {
 }
 
 impl State {
-    /// Loads the app settings, makes the start state, and starts a roll
-    /// import with `file` if there is one.
-    pub fn boot(file: Option<PathBuf>) -> (Self, Task<Message>) {
+    /// Loads the app settings and gives the path of their file. The window
+    /// needs them before the app starts, for its size.
+    pub fn load_settings() -> (Settings, Option<PathBuf>) {
         let settings_path = Settings::default_path();
         if settings_path.is_none() {
             tracing::warn!("no config folder: settings are not loaded or saved");
@@ -142,6 +143,16 @@ impl State {
             .as_deref()
             .map(Settings::load)
             .unwrap_or_default();
+        (settings, settings_path)
+    }
+
+    /// Makes the start state and starts a roll import with `file` if there
+    /// is one.
+    pub fn boot(
+        settings: Settings,
+        settings_path: Option<PathBuf>,
+        file: Option<PathBuf>,
+    ) -> (Self, Task<Message>) {
         let mut state = Self::new(settings, settings_path);
         let task = file.map_or_else(Task::none, |file| state.import_dropped(file));
         (state, task)
@@ -149,6 +160,7 @@ impl State {
 
     /// Makes the state on the welcome screen.
     pub fn new(settings: Settings, settings_path: Option<PathBuf>) -> Self {
+        let window_size = settings.window_size.map_or(DEFAULT_WINDOW_SIZE, Size::from);
         Self {
             screen: Screen::Welcome(welcome::State::new(settings.recent_projects.clone())),
             settings_open: false,
@@ -165,7 +177,7 @@ impl State {
             history: History::default(),
             clipboard: None,
             frame_errors: Vec::new(),
-            window_width: DEFAULT_WINDOW_WIDTH,
+            window_size,
             unsaved: false,
             save_generation: 0,
         }
@@ -230,10 +242,10 @@ impl State {
                 settings::update(message, &self.settings).map(Message::Settings)
             }
             (_, Message::FileDropped(path)) => return self.import_dropped(path),
-            (screen, Message::WindowResized(width)) => {
-                self.window_width = width;
+            (screen, Message::WindowResized(size)) => {
+                self.window_size = size;
                 if let Screen::RollGrid(grid) = screen {
-                    let _ = grid.update(roll_grid::Message::Resized(width));
+                    let _ = grid.update(roll_grid::Message::Resized(size.width));
                 }
                 Action::None
             }
@@ -342,7 +354,7 @@ impl State {
                 Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
                 Event::Window(
                     window::Event::Opened { size, .. } | window::Event::Resized(size),
-                ) => Some(Message::WindowResized(size.width)),
+                ) => Some(Message::WindowResized(size)),
                 Event::Keyboard(keyboard::Event::KeyPressed {
                     key: Key::Character(key),
                     modifiers,
@@ -637,7 +649,10 @@ impl State {
             }
             Leave::OpenProject(file) => self.open_project(file),
             Leave::Analyze(project) => self.start_analysis(*project),
-            Leave::Exit => iced::exit(),
+            Leave::Exit => {
+                self.save_window_size();
+                iced::exit()
+            }
         }
     }
 
@@ -684,7 +699,7 @@ impl State {
             Destination::Analysis => Screen::Analysis(analysis::State::default()),
             Destination::RollGrid => Screen::RollGrid(match self.before_frame_view.take() {
                 Some(mut grid) => {
-                    let _ = grid.update(roll_grid::Message::Resized(self.window_width));
+                    let _ = grid.update(roll_grid::Message::Resized(self.window_size.width));
                     grid
                 }
                 None => self.roll_grid(),
@@ -721,7 +736,7 @@ impl State {
             .collect();
         roll_grid::State::new(
             tiles,
-            self.window_width,
+            self.window_size.width,
             self.settings.frames_to_check_first,
         )
     }
@@ -760,6 +775,18 @@ impl State {
         task.map(Message::FrameView)
     }
 
+    /// Keeps the window size in the settings for the next start.
+    fn save_window_size(&mut self) {
+        let window_size = Some(WindowSize {
+            width: self.window_size.width.round() as u32,
+            height: self.window_size.height.round() as u32,
+        });
+        self.save_settings(Settings {
+            window_size,
+            ..self.settings.clone()
+        });
+    }
+
     fn save_settings(&mut self, settings: Settings) {
         if settings == self.settings {
             return;
@@ -783,8 +810,8 @@ impl State {
     }
 }
 
-/// Window width until the window reports its size.
-const DEFAULT_WINDOW_WIDTH: f32 = 1024.0;
+/// Window size of the first start, before the settings have one.
+pub const DEFAULT_WINDOW_SIZE: Size = Size::new(1024.0, 768.0);
 
 /// Time without edits before the stale thumbnails render again.
 const RERENDER_DELAY: Duration = Duration::from_millis(300);
@@ -1186,6 +1213,21 @@ mod tests {
         let _ = state.perform(Action::SaveSettings(changed.clone()));
         assert_eq!(state.settings(), &changed);
         assert_eq!(Settings::load(&path), changed);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exit_saves_the_window_size() {
+        let dir = std::env::temp_dir().join(format!("inverso-app-window-{}", std::process::id()));
+        let path = dir.join("settings.toml");
+        let mut state = State::new(Settings::default(), Some(path.clone()));
+        let _ = state.update(Message::WindowResized(Size::new(1600.4, 900.0)));
+        let _ = state.update(Message::CloseRequested);
+        let expected = Some(WindowSize {
+            width: 1600,
+            height: 900,
+        });
+        assert_eq!(Settings::load(&path).window_size, expected);
         let _ = std::fs::remove_dir_all(dir);
     }
 

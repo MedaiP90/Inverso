@@ -30,6 +30,8 @@ automatic".
 - "Apply to selected frames" in the frame view gives the corrections of the
   frame to the frames selected in the roll grid.
 - The analysis progress shows as film that unrolls from a canister.
+- The app keeps the size of its window: the next start opens it with the
+  same size.
 
 ### Changed
 
@@ -41,6 +43,8 @@ automatic".
   project" has its own panel, and a recent roll that does not load can be
   removed from the list.
 - The crop and film base controls are locked on the print view.
+- The new roll and settings dialogs have no close button in the title: the
+  buttons at the bottom close them.
 - The project file no longer has roll values for exposure, temperature, and
   tint. Older files open; these roll values are dropped (they had no effect).
 

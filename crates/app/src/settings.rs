@@ -27,6 +27,23 @@ pub struct Settings {
     /// Off by default: the strips keep the roll order and the "Check"
     /// badge marks the frames.
     pub frames_to_check_first: bool,
+    /// Size of the window when the app closed last time; `None` gives the
+    /// default size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<WindowSize>,
+}
+
+/// Size of the window in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowSize {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl From<WindowSize> for iced::Size {
+    fn from(size: WindowSize) -> Self {
+        Self::new(size.width as f32, size.height as f32)
+    }
 }
 
 impl Default for Settings {
@@ -36,6 +53,7 @@ impl Default for Settings {
             auto_save: true,
             recent_projects: Vec::new(),
             frames_to_check_first: false,
+            window_size: None,
         }
     }
 }
@@ -144,6 +162,10 @@ mod tests {
             auto_save: false,
             recent_projects: vec![PathBuf::from("/rolls/a/roll.inverso.toml")],
             frames_to_check_first: true,
+            window_size: Some(WindowSize {
+                width: 1600,
+                height: 900,
+            }),
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);
