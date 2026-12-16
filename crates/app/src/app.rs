@@ -419,6 +419,12 @@ impl State {
                 return self.edit(|history, roll| Some(history.drag(roll, command)));
             }
             Action::DragEnd => self.history.end_drag(),
+            Action::SetDustStrength(strength) => {
+                return self.edit(|history, roll| {
+                    let command = Command::set_dust_strength(roll, strength);
+                    Some(history.apply(roll, command))
+                });
+            }
             Action::CopySettings(frame) => {
                 self.clipboard = self
                     .project
@@ -520,7 +526,17 @@ impl State {
         let Some(project) = &mut self.project else {
             return Task::none();
         };
-        let affected = match change(&mut self.history, &mut project.roll) {
+        let changed = change(&mut self.history, &mut project.roll);
+        // A roll value can change without a frame change, so the grid
+        // takes it before the check below.
+        let dust_strength = project.roll.dust_strength;
+        if let Screen::RollGrid(grid) = &mut self.screen {
+            grid.set_dust_strength(dust_strength);
+        }
+        if let Some(grid) = &mut self.before_frame_view {
+            grid.set_dust_strength(dust_strength);
+        }
+        let affected = match changed {
             Some(affected) if !affected.is_empty() => affected,
             _ => return Task::none(),
         };
@@ -701,13 +717,19 @@ impl State {
                 welcome::State::new(self.settings.recent_projects.clone()),
             ),
             Destination::Analysis => Screen::Analysis(analysis::State::default()),
-            Destination::RollGrid => Screen::RollGrid(match self.before_frame_view.take() {
+            Destination::RollGrid => match self.before_frame_view.take() {
                 Some(mut grid) => {
                     let _ = grid.update(roll_grid::Message::Resized(self.window_size.width));
-                    grid
+                    Screen::RollGrid(grid)
                 }
-                None => self.roll_grid(),
-            }),
+                None => {
+                    let Some(grid) = self.roll_grid() else {
+                        tracing::warn!("the roll grid opens only with an open roll");
+                        return;
+                    };
+                    Screen::RollGrid(grid)
+                }
+            },
             Destination::FrameView => {
                 tracing::warn!("the frame view opens only with a frame of the open roll");
                 return;
@@ -725,9 +747,13 @@ impl State {
 
     /// Makes the roll grid of the open roll. The tiles share the cached
     /// thumbnail handles, so the images are not uploaded again.
-    fn roll_grid(&self) -> roll_grid::State {
-        let frames = self.project.iter().flat_map(|project| &project.roll.frames);
-        let tiles = frames
+    /// `None` without an open roll.
+    fn roll_grid(&self) -> Option<roll_grid::State> {
+        let project = self.project.as_ref()?;
+        let tiles = project
+            .roll
+            .frames
+            .iter()
             .enumerate()
             .map(|(index, frame)| {
                 let error = self
@@ -735,14 +761,21 @@ impl State {
                     .iter()
                     .find(|(failed, _)| *failed == index)
                     .map(|(_, error)| error.clone());
-                roll_grid::Tile::new(index, frame, self.thumbnail(index).cloned(), error)
+                roll_grid::Tile::new(
+                    index,
+                    project.roll.film,
+                    frame,
+                    self.thumbnail(index).cloned(),
+                    error,
+                )
             })
             .collect();
-        roll_grid::State::new(
+        Some(roll_grid::State::new(
             tiles,
             self.window_size.width,
             self.settings.frames_to_check_first,
-        )
+            project,
+        ))
     }
 
     /// Opens a dropped project file, or adds a dropped file or folder to the
@@ -1099,10 +1132,9 @@ mod tests {
     #[test]
     fn a_roll_dust_strength_change_marks_all_previews_stale() {
         let mut state = state_with_roll(3);
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(1)));
 
-        let strength = frame_view::Message::RollDustSelected(DustStrength::Low);
-        let _ = state.update(Message::FrameView(strength));
+        let strength = roll_grid::Message::DustStrengthSelected(DustStrength::Low);
+        let _ = state.update(Message::RollGrid(strength));
 
         assert_eq!(
             state.project.as_ref().unwrap().roll.dust_strength,

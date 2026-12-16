@@ -181,8 +181,8 @@ The app does this step on the linear data, before the inversion. Without an infr
 2. **Shape filter.** Keep small round spots (dust) and thin long lines (scratches and hairs). Remove spots that agree with image detail, for example fine textures and specular highlights.
 3. **Mask.** The result is a dust mask for each frame. The UI shows the mask as an overlay.
 4. **Inpainting.** Fill the masked pixels from the pixels around them (for example with the Telea method, or with a patch-based method for larger spots).
-5. **User control.** The user can set the strength (off / low / medium / high) for the roll. The user can add or remove spots manually with a brush.
-6. **Disable for one frame.** If dust removal causes serious errors on a frame, the user can turn it off for that frame only. The other frames of the roll do not change. The roll-level strength does not change. The user can turn it on again at any time, and the app restores the previous manual corrections.
+5. **User control.** The user can set the strength (off / low / medium / high) for the roll in the roll grid side panel. In the single-frame view, the user can give one frame its own strength, and add or remove spots manually with a brush.
+6. **Disable for one frame.** If dust removal causes serious errors on a frame, the user can set the frame strength to "Off". The other frames of the roll do not change. The roll-level strength does not change. The user can turn it on again at any time, and the app restores the previous manual corrections.
 
 For E-6 slides, dust is dark in the scan and stays dark on the positive. The detection uses the opposite polarity.
 
@@ -228,6 +228,10 @@ The app does not guess the orientation of the picture content. Only the user kno
 - Thumbnails that show the converted positives.
 - A "Check" badge on frames with low confidence.
 - Multiple selection, to apply one correction to more than one frame.
+- A **field note** a few pixels under the selected frame, over the strips below (they do not move): the manual edits of the frame as chips (or "Automatic settings"), the reason to check the crop, errors, "Open frame", and "Copy / paste settings" and "Reset to automatic" for the selected frames. The close button or Escape clears the selection and closes the note.
+- The roll name in the top bar.
+- A side panel with the film type and format of the roll, and the editable **roll settings**: the "Show only frames to check" filter and the roll dust removal strength. The roll metadata will also go here.
+- An icon-only "App settings" button in the top bar. There is no menu.
 
 **Single-frame view**
 - A large image with a **crop overlay**: a rectangle with corner handles and a rotation handle. The user can show a grid and the original negative.
@@ -236,8 +240,7 @@ The app does not guess the orientation of the picture content. Only the user kno
   - **Film base swatch**: the detected color, its RGB values, and an eyedropper to select a new sample manually.
   - **Histograms for the R, G, and B channels** in density space, with markers for the curve start and end. The user can drag the markers.
   - **Final tone curve graph** with control points.
-  - **Dust mask overlay** with a strength selector and a brush to add or remove spots.
-  - **"Dust removal for this frame" switch** to turn dust removal off for the current frame only. In the roll grid, a frame with dust removal off shows a small icon.
+  - **Dust section**: the "Show mask" switch first, a frame strength selector (Off / Low / Medium / High, "Off" turns dust removal off for the current frame only), and a brush to add or remove spots, with a size slider. The roll strength is not here: it is in the roll grid side panel. In the roll grid, a frame with dust removal off shows a small icon.
   - **Orientation buttons** (rotate left, rotate right) and the roll-level "Flip horizontally" option.
   - Sliders for small corrections: exposure, fine temperature/tint, contrast.
   - Buttons: "Apply to roll", "Reset to automatic", "Copy / paste settings".
@@ -415,7 +418,7 @@ Each milestone gives a result that you can use.
 
 ### M6 — Dust removal and manual orientation
 - Dust and scratch detection, shape filter, inpainting.
-- Dust mask overlay, brush, and per-frame on/off switch in the UI.
+- Dust mask overlay, brush, and per-frame strength (with "Off") in the UI.
 - Orientation buttons and shortcuts (frame by frame), roll-level mirror option.
 - Metrics on the test dataset: dust detection with few false positives on fine detail.
 
@@ -459,7 +462,7 @@ Each milestone gives a result that you can use.
 | Frame detection fails on low-contrast borders (underexposed negatives, irregular film holders). | Use roll consensus. Fall back to the median. Make manual correction fast. |
 | `rawler` does not support some cameras. | Fall back to LibRaw, or to DNG (Adobe DNG Converter). |
 | Colors are not consistent between frames. | Lock the camera settings. Use roll statistics. Never use automatic white balance. |
-| Dust removal without an infrared channel removes real image detail. | Conservative default strength. Shape filter. Mask overlay and brush for manual correction. Per-frame switch to turn dust removal off. |
+| Dust removal without an infrared channel removes real image detail. | Conservative default strength. Shape filter. Mask overlay and brush for manual correction. Per-frame strength "Off" to turn dust removal off. |
 | GPU output is different from CPU output, or drivers fail on some systems. | CPU pipeline is the reference. Automatic tests compare the two outputs. Automatic CPU fallback. |
 | Code signing and notarization on macOS. | Plan them in M9. The Apple Developer account has an annual cost. |
 

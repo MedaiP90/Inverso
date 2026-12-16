@@ -9,10 +9,10 @@ pub mod roll_settings;
 pub mod settings;
 pub mod welcome;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use iced::Task;
-use inverso_project::Roll;
+use inverso_project::{DustStrength, Roll};
 
 use crate::edit::Command;
 use crate::settings::Settings;
@@ -22,6 +22,22 @@ use crate::settings::Settings;
 pub struct Project {
     pub roll: Roll,
     pub file: PathBuf,
+}
+
+impl Project {
+    /// The name of the roll: the folder that holds its project file.
+    pub fn name(&self) -> String {
+        roll_name(&self.file)
+    }
+}
+
+/// The name of a roll: the folder that holds its project file `file`.
+pub fn roll_name(file: &Path) -> String {
+    file.parent()
+        .and_then(Path::file_name)
+        .unwrap_or(file.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The screens that the app can show.
@@ -68,6 +84,8 @@ pub enum Action<M> {
     Drag(Command),
     /// End the drag: its steps make one undo step.
     DragEnd,
+    /// Set the dust removal strength of the open roll as one undo step.
+    SetDustStrength(DustStrength),
     /// Copy the overrides of the frame at this index.
     CopySettings(usize),
     /// Paste the copied overrides to the frames at these indices.
@@ -106,6 +124,7 @@ impl<M: Send + 'static> Action<M> {
             Self::Edit(command) => Action::Edit(command),
             Self::Drag(command) => Action::Drag(command),
             Self::DragEnd => Action::DragEnd,
+            Self::SetDustStrength(strength) => Action::SetDustStrength(strength),
             Self::CopySettings(frame) => Action::CopySettings(frame),
             Self::PasteSettings(frames) => Action::PasteSettings(frames),
             Self::ApplyToRoll {

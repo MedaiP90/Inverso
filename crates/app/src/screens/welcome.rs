@@ -1,7 +1,7 @@
 //! Start screen: make a new roll or open a project. The recent projects
 //! show as film canisters with a box-end card.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -10,7 +10,7 @@ use iced::widget::{
 use iced::{Background, Border, Center, Color, Element, Fill, Task, Theme, color};
 use inverso_project::{FilmType, PROJECT_FILE_NAME, Roll};
 
-use super::{Action, Destination};
+use super::{Action, Destination, roll_name};
 use crate::theme::{
     self, AMBER, Icon, MONO, MUTED, SANS_SEMIBOLD, icon, icon_button, section_label,
 };
@@ -316,15 +316,6 @@ fn ellipsize(name: &str, max_chars: f32) -> String {
     shown
 }
 
-/// The name of a roll: the folder that holds its project file.
-fn roll_name(file: &Path) -> String {
-    file.parent()
-        .and_then(Path::file_name)
-        .unwrap_or(file.as_os_str())
-        .to_string_lossy()
-        .into_owned()
-}
-
 /// The canister band color of a film type.
 fn film_band(film: FilmType) -> Color {
     match film {
@@ -366,6 +357,8 @@ fn card(theme: &Theme, status: button::Status) -> button::Style {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
