@@ -8,5 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dependencies]
+inverso-core = { path = "../core" }
+rayon.workspace = true
+tracing.workspace = true
+
 [lints]
 workspace = true
