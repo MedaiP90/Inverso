@@ -1817,6 +1817,7 @@ dependencies = [
  "anyhow",
  "directories",
  "iced",
+ "image",
  "inverso-core",
  "inverso-engine",
  "inverso-io",

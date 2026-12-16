@@ -19,6 +19,7 @@ inverso-project = { path = "../project" }
 anyhow.workspace = true
 directories.workspace = true
 iced.workspace = true
+image.workspace = true
 lucide-icons.workspace = true
 rfd.workspace = true
 serde.workspace = true
