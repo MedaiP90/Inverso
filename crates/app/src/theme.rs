@@ -57,6 +57,9 @@ pub const FILM_BASE: Color = color!(0x3a2414);
 pub const SPROCKET_HOLE: Color = color!(0xefe7da);
 /// The band of a B&W film canister: neutral silver, not a color.
 pub const BW_CANISTER: Color = color!(0xd6d2ca);
+/// The band of a slide film canister: a muted blue, so it does not look
+/// like the amber of color negative film.
+pub const E6_CANISTER: Color = color!(0x5f8cb4);
 /// The edge print on the rebate.
 pub const EDGE_PRINT: Color = color!(0xf0a15a);
 /// The neutral grey around a large image.

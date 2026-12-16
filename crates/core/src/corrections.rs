@@ -61,6 +61,18 @@ impl Corrections {
         points.like(shifted)
     }
 
+    /// The slide black and white points (`log10` of linear values) that
+    /// give the levels of `points` with the gain of the corrections: a
+    /// density offset `d` is a gain of `10^d` on the scan. A gain keeps
+    /// grays neutral on a slide, so the offsets need no span scaling.
+    pub fn shift_slide_points(&self, points: &EndPoints) -> EndPoints {
+        let mut shifted = points.channels();
+        for (range, offset) in shifted.iter_mut().zip(self.density_offsets()) {
+            *range = DensityRange::new(range.start - offset, range.end - offset);
+        }
+        points.like(shifted)
+    }
+
     /// Density offset of the exposure, the same on all channels.
     fn exposure_density(&self) -> f32 {
         clamp(self.exposure, EXPOSURE_RANGE) * LOG10_2
@@ -177,6 +189,22 @@ mod tests {
             exposure(5.0).density_offsets(),
             exposure(2.0).density_offsets()
         );
+    }
+
+    #[test]
+    fn slide_exposure_doubles_the_levelled_value() {
+        let points = EndPoints::Rgb([DensityRange::new(0.01f32.log10(), 0.8f32.log10()); 3]);
+        let level = |points: &EndPoints, value: f32| {
+            let range = points.channels()[0];
+            let (black, white) = (10f32.powf(range.start), 10f32.powf(range.end));
+            (value - black) / (white - black)
+        };
+
+        let brighter = exposure(1.0).shift_slide_points(&points);
+
+        // A gain of 2 on the scan: the value of 0.2 levels as 0.4 did.
+        assert!((level(&brighter, 0.2) - level(&points, 0.4)).abs() < 1e-5);
+        assert_eq!(Corrections::default().shift_slide_points(&points), points);
     }
 
     #[test]

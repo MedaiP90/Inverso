@@ -77,6 +77,11 @@ pub struct ConvertArgs {
     #[arg(long, value_enum)]
     pub bw_channel: Option<BwChannelArg>,
 
+    /// Gray-world white balance of the midtones on every frame of an E-6
+    /// roll (off by default, because slides already have their colors).
+    #[arg(long)]
+    pub gray_world: bool,
+
     /// Output folder. It is created if it does not exist.
     #[arg(long, value_name = "DIR")]
     pub out: PathBuf,
@@ -85,7 +90,8 @@ pub struct ConvertArgs {
     #[arg(long, value_name = "FILE")]
     pub flat_field: Option<PathBuf>,
 
-    /// Area with only film base, normalized `x,y,w,h` (0.0–1.0).
+    /// Area with only film base (the dark border of an E-6 slide, for its
+    /// black point), normalized `x,y,w,h` (0.0–1.0).
     #[arg(long, value_name = "X,Y,W,H", value_parser = parse_norm_rect)]
     pub base_rect: Option<NormRect>,
 
@@ -119,7 +125,7 @@ pub enum FilmTypeArg {
     C41,
     /// Black-and-white negative.
     Bw,
-    /// Color slide (not supported yet).
+    /// Color slide.
     E6,
 }
 

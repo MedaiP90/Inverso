@@ -16,8 +16,8 @@ use rayon::prelude::*;
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::params::frame_curve;
 use crate::pipeline::{
-    FrameStats, OUTPUT_SPACE, Pipeline, RenderSize, Rendered, bw_source, convert, crop_frame,
-    frame_at, frame_negative, frame_stats, load_flat_field, negative_density, reference_exposure,
+    FrameStats, OUTPUT_SPACE, Pipeline, Process, RenderSize, Rendered, convert, crop_frame,
+    frame_at, frame_negative, frame_stats, load_flat_field, reference_exposure,
 };
 
 /// Long side of the frame copies that the analysis keeps for the roll
@@ -162,6 +162,11 @@ impl Engine {
     /// A B&W roll gets a gray film base and gray end points of the gray
     /// value of its `bw_source`.
     ///
+    /// A slide roll has no film base: the same sample (the dark border of
+    /// the detection, the film base area, or a low percentile) is its black
+    /// point, and its end points are the black point and a high percentile
+    /// of `log10` of the values.
+    ///
     /// # Errors
     ///
     /// Returns an error if the roll has no frames, if the flat field
@@ -178,6 +183,7 @@ impl Engine {
             return Err(EngineError::NoFrames);
         }
         let flat = self.flat_field(roll)?;
+        let process = Process::of(roll);
         let indices: Vec<usize> = (0..roll.frames.len()).collect();
         let shared: &Roll = roll;
         let results = self.run_frames(Step::Decode, &indices, &progress, cancel, |index| {
@@ -186,6 +192,7 @@ impl Engine {
                 flat.as_deref(),
                 &shared.frames[index],
                 ANALYSIS_LONG_SIDE,
+                process,
             )
             .map(|stats| (index, stats))
         });
@@ -212,10 +219,12 @@ impl Engine {
         }
         roll.detect_medians = detection.as_ref().and_then(|detection| detection.medians);
 
-        let bw = bw_source(roll);
         let camera_to_xyz = stats[0].1.camera_to_xyz;
-        let mut film_base = roll_film_base(roll, &stats, detection.and_then(|d| d.film_base))?;
-        if let Some(source) = bw {
+        let rebate = detection
+            .and_then(|d| d.film_base)
+            .map(|rgb| process.usable_sample(rgb));
+        let mut film_base = roll_film_base(roll, &stats, rebate)?;
+        if let Process::Gray(source) = process {
             film_base = source.gray_base(film_base, camera_to_xyz)?;
         }
         let total = stats.len();
@@ -225,16 +234,15 @@ impl Engine {
         for (done, (index, frame)) in stats.into_iter().enumerate() {
             check_cancel(cancel)?;
             let cropped = crop_frame(roll, &roll.frames[index], frame.proxy);
-            let densities = negative_density(&cropped, &film_base, frame.camera_to_xyz, bw);
+            let densities = process.end_point_values(&cropped, &film_base, frame.camera_to_xyz);
             histogram.add(&densities);
             // shortcut: the frame end points are not measured again after a
             // crop edit; measure them on the new crop if the edges matter.
             let mut own = DensityHistogram::default();
             own.add(&densities);
-            frame_points[index] = own
-                .end_points(roll.end_point_percentiles)
-                .ok()
-                .map(|points| film_base.values().like(points));
+            frame_points[index] = process
+                .end_points(&film_base, &own, roll.end_point_percentiles)
+                .ok();
             crops.push((index, cropped, frame.camera_to_xyz));
             progress(Progress {
                 step: Step::Statistics,
@@ -242,9 +250,7 @@ impl Engine {
                 total,
             });
         }
-        let end_points = film_base
-            .values()
-            .like(histogram.end_points(roll.end_point_percentiles)?);
+        let end_points = process.end_points(&film_base, &histogram, roll.end_point_percentiles)?;
         let params = NegativeParams {
             film_base,
             end_points,
@@ -354,12 +360,19 @@ impl Engine {
     ) -> Result<FilmBase, EngineError> {
         let frame = frame_at(roll, frame_index)?;
         let flat = self.flat_field(roll)?;
-        let mut stats = frame_stats(Some(rect), flat.as_deref(), frame, ANALYSIS_LONG_SIDE)?;
+        let process = Process::of(roll);
+        let mut stats = frame_stats(
+            Some(rect),
+            flat.as_deref(),
+            frame,
+            ANALYSIS_LONG_SIDE,
+            process,
+        )?;
         stats.normalize_exposure(roll.negative.and_then(|params| params.reference_exposure));
         let base = FilmBase::from_frame_samples(&[stats.base_sample])?;
-        Ok(match bw_source(roll) {
-            Some(source) => source.gray_base(base, stats.camera_to_xyz)?,
-            None => base,
+        Ok(match process {
+            Process::Gray(source) => source.gray_base(base, stats.camera_to_xyz)?,
+            Process::Color | Process::Slide => base,
         })
     }
 
@@ -537,14 +550,14 @@ fn render_thumbnails(
         .map(|(index, image, camera_to_xyz)| {
             let small = downscale(&image, long_side);
             let frame = &roll.frames[index];
-            let params = frame_negative(roll, frame, params);
+            let params = frame_negative(roll, frame, params, &small);
             let curve = frame_curve(roll, frame).lut();
             let thumbnail = convert(
                 &params,
                 &curve,
                 &small,
                 camera_to_xyz,
-                bw_source(roll),
+                Process::of(roll),
                 None,
             );
             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -594,6 +607,7 @@ pub fn detect_images(
 fn detection_kind(roll: &Roll) -> (Polarity, FrameFormat) {
     let polarity = match roll.film {
         FilmType::C41 | FilmType::Bw => Polarity::Negative,
+        FilmType::E6 => Polarity::Slide,
     };
     (polarity, frame_format(roll.format))
 }
@@ -633,8 +647,8 @@ fn roll_film_base(
         return Ok(rebate);
     }
     tracing::warn!(
-        "no frame gives a reliable rebate color: the film base comes from a high percentile \
-         of each frame"
+        "no frame gives a reliable rebate color: the film base (or slide black point) comes \
+         from a percentile of each frame"
     );
     Ok(FilmBase::from_frame_samples(&samples)?)
 }

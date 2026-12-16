@@ -13,14 +13,15 @@ use crate::image::{CHANNELS, LinearImage};
 const MIN_TRANSMISSION: f32 = 1e-6;
 
 /// Lower limit of the histogram. Densities below the film base are noise
-/// or a wrong base sample.
-const HISTOGRAM_MIN: f32 = -1.0;
+/// or a wrong base sample. A slide histogram holds `log10` of linear values,
+/// which go down to `log10` of [`MIN_TRANSMISSION`].
+const HISTOGRAM_MIN: f32 = -6.0;
 
 /// Upper limit of the histogram: the density at [`MIN_TRANSMISSION`].
 const HISTOGRAM_MAX: f32 = 6.0;
 
 /// Number of histogram bins: one bin for each 0.001 of density.
-const HISTOGRAM_BINS: usize = 7000;
+const HISTOGRAM_BINS: usize = 12000;
 
 const BIN_WIDTH: f32 = (HISTOGRAM_MAX - HISTOGRAM_MIN) / HISTOGRAM_BINS as f32;
 
@@ -313,7 +314,7 @@ mod tests {
 
     #[test]
     fn percentile_interpolates_and_clamps_out_of_range_values() {
-        let data = [-5.0, 0.5, 9.0, f32::NAN]
+        let data = [-9.0, 0.5, 9.0, f32::NAN]
             .into_iter()
             .flat_map(|value| [value; CHANNELS])
             .collect();

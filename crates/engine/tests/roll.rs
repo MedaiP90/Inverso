@@ -224,6 +224,113 @@ fn bw_roll_exports_gray_files_that_restore_the_positives() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Linear black point of the synthetic slides: the dark rebate between the
+/// holder and the image area.
+const SLIDE_BLACK: [f32; 3] = [0.004, 0.006, 0.01];
+/// Linear value of a positive 1.0 on the synthetic slides.
+const SLIDE_WHITE: [f32; 3] = [0.7, 0.8, 0.6];
+
+/// Writes one synthetic slide scan per exposure (the dark rebate plus each
+/// positive value times the span of its channel) and returns an E-6 roll
+/// of them with the identity curve.
+fn slide_roll(dir: &Path) -> Roll {
+    let black = FilmBase::try_new(SLIDE_BLACK).unwrap();
+    let roll = roll_of(dir, FilmType::E6, [DensityRange::new(0.0, 1.0); 3]);
+    for (frame, &exposure) in roll.frames.iter().zip(&EXPOSURES) {
+        let image = positive(exposure);
+        let data = image
+            .rows()
+            .flatten()
+            .enumerate()
+            .map(|(i, value)| {
+                let c = i % 3;
+                SLIDE_BLACK[c] + value * (SLIDE_WHITE[c] - SLIDE_BLACK[c])
+            })
+            .collect();
+        let slide = LinearImage::try_new(image.width(), image.height(), data).unwrap();
+        inverso_io::export_tiff16(
+            &map(&scan(&slide, &black), srgb_encode),
+            OutputColorSpace::Srgb,
+            &frame.source,
+            &[],
+            TiffOptions::default(),
+        )
+        .unwrap();
+    }
+    roll
+}
+
+/// The positive of a slide in the output encoding: unlike the normalized
+/// density of a negative, the slide levels are linear values.
+fn encoded_positive(exposure: f32) -> LinearImage {
+    map(&positive(exposure), srgb_encode)
+}
+
+#[test]
+fn e6_roll_exports_the_slides_back() {
+    let dir = test_dir("e6");
+    let mut roll = slide_roll(&dir);
+    // shortcut: the frame detection does not find these synthetic slides yet, so
+    // the test uses a manual crop and a black point area; use the detection when
+    // it handles slides.
+    let (left, top) = ((SCAN.0 - IMAGE.0) / 2, (SCAN.1 - IMAGE.1) / 2);
+    let rebate_left = (SCAN.0 - OPENING.0) / 2;
+    roll.crop = Some(NormRect {
+        x: left as f32 / SCAN.0 as f32,
+        y: top as f32 / SCAN.1 as f32,
+        width: IMAGE.0 as f32 / SCAN.0 as f32,
+        height: IMAGE.1 as f32 / SCAN.1 as f32,
+    });
+    roll.film_base_rect = Some(NormRect {
+        x: (rebate_left + 5) as f32 / SCAN.0 as f32,
+        y: 0.3,
+        width: (left - rebate_left - 10) as f32 / SCAN.0 as f32,
+        height: 0.4,
+    });
+    let engine = Engine::new(EngineOptions {
+        detect_frames: false,
+        ..EngineOptions::default()
+    });
+
+    let failures = engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap()
+        .failures;
+    assert!(failures.is_empty(), "{failures:?}");
+    let params = roll.negative.unwrap();
+    for (found, expected) in params.film_base.channels().iter().zip(SLIDE_BLACK) {
+        assert!(
+            (found / expected).log10().abs() < 0.02,
+            "black point {:?}",
+            params.film_base
+        );
+    }
+    roll.end_points = Some(params.end_points);
+    let plain = engine
+        .export(&roll, &[0, 1, 2], &dir.join("plain"), |_| {}, &no_cancel())
+        .unwrap();
+    for frame in &mut roll.frames {
+        frame.overrides.gray_world = Some(true);
+    }
+    let balanced = engine
+        .export(&roll, &[0], &dir.join("gray-world"), |_| {}, &no_cancel())
+        .unwrap();
+
+    for (path, &exposure) in plain.written.iter().zip(&EXPOSURES) {
+        let exported = inverso_io::decode(path).unwrap().camera_image.image;
+        let error = mean_error(&exported, &encoded_positive(exposure));
+        assert!(error < 0.02, "{}: mean error {error}", path.display());
+    }
+    // The slides are neutral, so the gray world changes nothing.
+    let exported = inverso_io::decode(&balanced.written[0])
+        .unwrap()
+        .camera_image
+        .image;
+    let error = mean_error(&exported, &encoded_positive(EXPOSURES[0]));
+    assert!(error < 0.02, "gray world: mean error {error}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_sampled_film_base_changes_only_the_frames_that_use_it() {
     let dir = test_dir("sample-base");

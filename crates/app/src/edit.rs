@@ -100,15 +100,20 @@ fn overrides_of(roll: &Roll, index: usize) -> FrameOverrides {
         .unwrap_or_default()
 }
 
-/// Copies the exposure and white balance corrections of `source`.
+/// Copies the exposure, white balance, and gray-world corrections of
+/// `source`.
 fn copy_corrections(source: &FrameOverrides, target: &mut FrameOverrides) {
     target.exposure = source.exposure;
     target.temperature = source.temperature;
     target.tint = source.tint;
+    target.gray_world = source.gray_world;
 }
 
 fn has_corrections(overrides: &FrameOverrides) -> bool {
-    overrides.exposure.is_some() || overrides.temperature.is_some() || overrides.tint.is_some()
+    overrides.exposure.is_some()
+        || overrides.temperature.is_some()
+        || overrides.tint.is_some()
+        || overrides.gray_world.is_some()
 }
 
 /// A stored correction: `None` for zero, so the project file stays short.
@@ -285,6 +290,24 @@ impl Command {
         }
     }
 
+    /// Turns the gray-world white balance of the slide frame at `index` on
+    /// or off. Off clears it.
+    pub fn set_gray_world(roll: &Roll, index: usize, on: bool) -> Self {
+        let mut overrides = overrides_of(roll, index);
+        overrides.gray_world = on.then_some(true);
+        Self {
+            changes: vec![Change::Frame { index, overrides }],
+        }
+    }
+
+    /// Gives all frames the gray-world setting of the frame at `index`.
+    /// `None` if all frames have the same value.
+    pub fn apply_gray_world_to_roll(roll: &Roll, index: usize) -> Option<Self> {
+        Self::copy_from_frame(roll, index, 0..roll.frames.len(), |source, target| {
+            target.gray_world = source.gray_world;
+        })
+    }
+
     /// Gives all frames the exposure correction of the frame at `index`.
     /// `None` if all frames have the same value.
     pub fn apply_exposure_to_roll(roll: &Roll, index: usize) -> Option<Self> {
@@ -301,8 +324,8 @@ impl Command {
         })
     }
 
-    /// Gives `frames` the exposure and white balance corrections of the
-    /// frame at `index`. `None` if no frame changes.
+    /// Gives `frames` the exposure, white balance, and gray-world
+    /// corrections of the frame at `index`. `None` if no frame changes.
     pub fn apply_corrections_to(
         roll: &Roll,
         index: usize,
@@ -344,7 +367,7 @@ impl Command {
 
     /// Moves the overridden values of the frame at `index` to the roll and
     /// clears these overrides on all frames. The film base, the exposure,
-    /// and the white balance have no roll value, so all frames get the
+    /// the white balance, and the gray world have no roll value, so all frames get the
     /// values of the frame instead. `None`
     /// if the frame has no value that the roll can take.
     ///

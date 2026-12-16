@@ -16,7 +16,7 @@ use crate::import::{Import, import};
 use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, readout, rule, section_label};
 
 // Only the film types and formats that the processing supports.
-const FILM_TYPES: [FilmType; 2] = [FilmType::C41, FilmType::Bw];
+const FILM_TYPES: [FilmType; 3] = [FilmType::C41, FilmType::Bw, FilmType::E6];
 const BW_SOURCES: [BwSource; 2] = [BwSource::Luminance, BwSource::Green];
 const BW_OUTPUTS: [BwOutput; 2] = [BwOutput::Gray, BwOutput::Rgb];
 const FILM_FORMATS: [FilmFormat; 1] = [FilmFormat::Mm35];

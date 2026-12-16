@@ -24,7 +24,7 @@ pub enum Outcome {
 /// Runs the `convert` command. `bar` shows the progress, `cancel` stops it
 /// after the frames that are in work.
 pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow::Result<Outcome> {
-    let film = args.film_type.map(film_type).transpose()?;
+    let film = args.film_type.map(film_type);
     if let Some(jobs) = args.jobs {
         rayon::ThreadPoolBuilder::new()
             .num_threads(jobs.get())
@@ -84,13 +84,12 @@ pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow:
     })
 }
 
-/// The film type of the roll, or an error for a type that the processing
-/// does not support yet.
-fn film_type(film_type: FilmTypeArg) -> anyhow::Result<FilmType> {
+/// The film type of the roll.
+fn film_type(film_type: FilmTypeArg) -> FilmType {
     match film_type {
-        FilmTypeArg::C41 => Ok(FilmType::C41),
-        FilmTypeArg::Bw => Ok(FilmType::Bw),
-        FilmTypeArg::E6 => bail!("film type `e6` is not supported yet; only `c41` and `bw` are"),
+        FilmTypeArg::C41 => FilmType::C41,
+        FilmTypeArg::Bw => FilmType::Bw,
+        FilmTypeArg::E6 => FilmType::E6,
     }
 }
 
@@ -185,6 +184,12 @@ fn apply_settings(
     }
     if let Some(rect) = args.base_rect {
         roll.film_base_rect = Some(rect);
+    }
+    if args.gray_world {
+        // Gray world is a frame value; it does not change the analysis.
+        for frame in &mut roll.frames {
+            frame.overrides.gray_world = Some(true);
+        }
     }
     if let Some(rect) = args.crop {
         roll.crop = Some(rect);

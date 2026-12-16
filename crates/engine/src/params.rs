@@ -1,7 +1,9 @@
 //! The parameters of one frame: roll parameters, detection results, and
 //! frame overrides merged into one value.
 
-use inverso_core::{Corrections, EndPoints, FilmBase, NegativeParams, NormRect, ToneCurve};
+use inverso_core::{
+    Corrections, EndPoints, FilmBase, NegativeParams, NormRect, ToneCurve, rebase_slide_points,
+};
 use inverso_project::{CropOffset, Frame, Orientation, Roll};
 
 /// The whole scan as a crop.
@@ -27,6 +29,8 @@ pub struct FrameParams {
     /// Manual density end points; `None` means the automatic end points of
     /// the roll analysis.
     pub end_points: Option<EndPoints>,
+    /// Gray-world white balance of a slide frame.
+    pub gray_world: bool,
 }
 
 /// Merges the parameters of `frame` in this order, the first that is set
@@ -58,6 +62,7 @@ pub fn effective_params(roll: &Roll, frame: &Frame) -> FrameParams {
         },
         film_base: overrides.film_base,
         end_points: overrides.end_points.or(roll.end_points),
+        gray_world: overrides.gray_world.unwrap_or_default(),
     }
 }
 
@@ -65,14 +70,19 @@ pub fn effective_params(roll: &Roll, frame: &Frame) -> FrameParams {
 /// frame, else the manual ones of the roll, else the automatic ones of the
 /// frame. With a manual film base, the automatic end points found with that
 /// base win over the manual roll end points; see
-/// [`NegativeParams::rebase_end_points`]. A frame from a project analyzed before
+/// [`NegativeParams::rebase_end_points`] (for a slide, the black point of the
+/// manual base: [`rebase_slide_points`]). A frame from a project analyzed before
 /// per-frame end points uses the automatic roll end points of `params`.
 pub fn frame_end_points(roll: &Roll, frame: &Frame, params: &NegativeParams) -> EndPoints {
     let overrides = &frame.overrides;
     let roll_points = roll.end_points.filter(|_| overrides.film_base.is_none());
     overrides.end_points.or(roll_points).unwrap_or_else(|| {
         let automatic = frame.auto_end_points.unwrap_or(params.end_points);
-        params.rebase_end_points(automatic, overrides.film_base)
+        if roll.film.is_slide() {
+            rebase_slide_points(automatic, overrides.film_base)
+        } else {
+            params.rebase_end_points(automatic, overrides.film_base)
+        }
     })
 }
 

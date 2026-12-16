@@ -18,12 +18,19 @@ pub enum FilmType {
     C41,
     /// Black-and-white negative film.
     Bw,
+    /// Color slide (reversal) film.
+    E6,
 }
 
 impl FilmType {
     /// Returns `true` for a film with one gray channel.
     pub fn is_gray(self) -> bool {
         self == Self::Bw
+    }
+
+    /// Returns `true` for a slide film: a positive with a dark border.
+    pub fn is_slide(self) -> bool {
+        self == Self::E6
     }
 }
 
@@ -52,6 +59,7 @@ impl fmt::Display for FilmType {
         f.write_str(match self {
             Self::C41 => "C-41",
             Self::Bw => "B&W",
+            Self::E6 => "E-6",
         })
     }
 }
@@ -115,13 +123,18 @@ pub struct FrameOverrides {
     /// Manual film base of this frame (linear camera RGB at the reference
     /// exposure of the roll). It replaces the automatic film base of the
     /// roll analysis. The film base has no roll value: "Apply to roll" gives
-    /// all frames the same override.
+    /// all frames the same override. On a slide film it is the black point.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub film_base: Option<FilmBase>,
     /// Manual density start and end point of each channel of this frame.
-    /// It replaces the roll end points.
+    /// It replaces the roll end points. On a slide film they are the black
+    /// and white point as `log10` of the linear values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_points: Option<EndPoints>,
+    /// Gray-world white balance of a slide frame: the midtones become
+    /// neutral on average. `None` is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gray_world: Option<bool>,
     /// Tone curve of this frame. It replaces the roll curve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curve: Option<ToneCurve>,
@@ -235,7 +248,8 @@ pub struct Roll {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detect_medians: Option<RollMedians>,
     /// Result of the analysis; `None` until the roll is analyzed. Its film
-    /// base and end points are gray for a B&W roll. Format version 3 and
+    /// base and end points are gray for a B&W roll. On a slide film the film
+    /// base is the black point and the end points are `log10` values. Format version 3 and
     /// earlier call it `c41`.
     #[serde(default, alias = "c41", skip_serializing_if = "Option::is_none")]
     pub negative: Option<NegativeParams>,
@@ -267,8 +281,8 @@ impl Roll {
     }
 
     /// Changes the film type. A new type clears the analysis and the
-    /// manual film base and end points, because a color film and a B&W film
-    /// have a different number of channels.
+    /// manual film base and end points, because each type has its own
+    /// number of channels or its own value space.
     pub fn set_film(&mut self, film: FilmType) {
         if film == self.film {
             return;

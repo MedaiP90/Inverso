@@ -11,6 +11,7 @@ pub mod image;
 pub mod negative;
 pub mod output;
 pub mod resample;
+pub mod slide;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 pub mod tone_curve;
@@ -31,4 +32,8 @@ pub use image::{CHANNELS, CameraImage, ImageError, LinearImage};
 pub use negative::NegativeParams;
 pub use output::{OutputColorSpace, OutputTransform};
 pub use resample::{NormRect, crop_rotate, downscale, rotate_cw90};
+pub use slide::{
+    MIN_SLIDE_VALUE, SLIDE_BLACK_PERCENTILE, gray_world, levels, log_values, rebase_slide_points,
+    slide_end_points,
+};
 pub use tone_curve::{CurvePoint, FilmicCurve, ToneCurve, ToneLut};

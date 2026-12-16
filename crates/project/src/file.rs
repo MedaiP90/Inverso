@@ -283,6 +283,7 @@ mod tests {
             tint: Some(-0.1),
             film_base: Some(FilmBase::try_new([0.75, 0.5, 0.25]).unwrap()),
             end_points: Some(EndPoints::Rgb([DensityRange::new(0.2, 2.0); 3])),
+            gray_world: Some(true),
             curve: Some(inverso_core::ToneCurve {
                 filmic: inverso_core::FilmicCurve {
                     contrast: 2.5,
