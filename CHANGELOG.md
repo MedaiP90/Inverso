@@ -20,10 +20,9 @@ Black-and-white negatives, E-6 slides, and 120 film formats.
 - E-6 color slides: black and white points from the dark slide border or
   a film base area, linear levels, and an optional gray-world white
   balance for each frame. In the CLI: `--type e6`, `--gray-world`.
-- 120 film formats 6x4.5, 6x6, 6x7, and 6x9, and an automatic 120 option
-  that selects the format with the nearest aspect ratio for the roll.
-  Frames that do not match the roll format get the "Check" badge. In the
-  CLI: `--format 35mm|6x45|6x6|6x7|6x9|auto120`.
+- 120 film formats 6x4.5, 6x6, 6x7, and 6x9, selected in the roll
+  settings. Frames that do not match the format get the "Check" badge. In
+  the CLI: `--format 35mm|6x45|6x6|6x7|6x9`.
 - The frame detection works on B&W negatives and on slides (dark rebate,
   bright image area).
 

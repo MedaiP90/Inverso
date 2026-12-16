@@ -63,7 +63,7 @@ Canny gives clean edges, but it does not keep the sign of the gradient. Sobel an
 
 - The linear RGB data of the scan (32-bit float), after the optional flat-field correction.
 - The film type: C-41, B&W, or E-6.
-- The film format: 35mm, or 120 (6x4.5, 6x6, 6x7, 6x9, or "automatic").
+- The film format: 35mm, or 120 (6x4.5, 6x6, 6x7, or 6x9), selected by the user.
 - Optional: the roll estimate of the film base color (from earlier frames).
 - Optional: the roll estimate of the holder mask (see section 7).
 
@@ -277,7 +277,7 @@ Some holders cover the rebate on one or more sides, or leave only a rebate strip
 
 The 120 ratios come from the real image areas (6x4.5 ≈ 56 × 41.5 mm, 6x7 ≈ 56 × 69.5 mm), not from the nominal names (D-138).
 
-3. If the format is "automatic" (120 only), select the nearest expected ratio. The roll format is the 120 format that most frames match (frames with a fallback side do not count). The second pass uses it, and a frame whose crop is not within the tolerance of the roll format gets `AspectRatioMismatch`. In the first pass a weak side does not get an expected size from the aspect ratio, because the format is not known yet.
+3. The user selects the format of the roll; there is no automatic format (D-138).
 4. If the difference is more than 4%, add `DetectionFlag::AspectRatioMismatch`.
 
 Note: the inner margin and camera framing change the ratio a little. Thus the tolerance is 4%, not 0%.

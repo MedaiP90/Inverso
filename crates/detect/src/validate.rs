@@ -68,15 +68,10 @@ impl ConfidenceFactors {
 }
 
 /// Relative difference of the crop ratio (long side / short side) to the
-/// ratio of the format, so portrait and landscape crops are equal. With
-/// [`FrameFormat::Auto120`] it compares with the nearest 120 format.
+/// ratio of the format, so portrait and landscape crops are equal.
 pub(crate) fn aspect_error(width: f32, height: f32, format: FrameFormat) -> f32 {
-    format.ratio_error(crop_ratio(width, height))
-}
-
-/// Ratio of the long side to the short side.
-pub(crate) fn crop_ratio(width: f32, height: f32) -> f32 {
-    width.max(height) / width.min(height)
+    let ratio = width.max(height) / width.min(height);
+    (ratio / format.aspect_ratio() - 1.0).abs()
 }
 
 /// Largest angle difference of two opposite good sides, in degrees. 0.0 if

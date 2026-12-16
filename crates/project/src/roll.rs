@@ -64,22 +64,11 @@ pub enum FilmFormat {
     /// 120 film, 6x9.
     #[serde(rename = "6x9")]
     Mm69,
-    /// 120 film: the detection selects the format with the nearest aspect
-    /// ratio.
-    #[serde(rename = "auto120")]
-    Auto120,
 }
 
 impl FilmFormat {
     /// All formats, in the order of the roll settings.
-    pub const ALL: [Self; 6] = [
-        Self::Mm35,
-        Self::Mm645,
-        Self::Mm66,
-        Self::Mm67,
-        Self::Mm69,
-        Self::Auto120,
-    ];
+    pub const ALL: [Self; 5] = [Self::Mm35, Self::Mm645, Self::Mm66, Self::Mm67, Self::Mm69];
 }
 
 impl fmt::Display for FilmType {
@@ -109,7 +98,6 @@ impl fmt::Display for FilmFormat {
             Self::Mm66 => "6x6",
             Self::Mm67 => "6x7",
             Self::Mm69 => "6x9",
-            Self::Auto120 => "120 (automatic)",
         })
     }
 }
@@ -280,11 +268,6 @@ pub struct Roll {
     /// or with fewer than 4 detected frames.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detect_medians: Option<RollMedians>,
-    /// 120 format that the detection selected for a roll with
-    /// [`FilmFormat::Auto120`]; `None` for other formats, without the
-    /// detection, or if no frame had a measured aspect ratio.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detected_format: Option<FilmFormat>,
     /// Result of the analysis; `None` until the roll is analyzed. Its film
     /// base and end points are gray for a B&W roll. On a slide film the film
     /// base is the black point and the end points are `log10` values. Format version 3 and
@@ -313,7 +296,6 @@ impl Roll {
             curve: ToneCurve::default(),
             detect_params: DetectParams::default(),
             detect_medians: None,
-            detected_format: None,
             negative: None,
             frames,
         }

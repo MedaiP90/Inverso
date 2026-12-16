@@ -70,7 +70,7 @@ impl DatasetRoll {
     }
 
     /// The project format of the free-text format of `roll.json`: `35mm`,
-    /// `120 6x4.5`, `120 6x6`, `120 6x7`, `120 6x9`, or `120` (automatic).
+    /// `120 6x4.5`, `120 6x6`, `120 6x7`, or `120 6x9`.
     ///
     /// # Errors
     ///
@@ -82,7 +82,6 @@ impl DatasetRoll {
             "120 6x6" => FilmFormat::Mm66,
             "120 6x7" => FilmFormat::Mm67,
             "120 6x9" => FilmFormat::Mm69,
-            "120" => FilmFormat::Auto120,
             other => bail!("roll {}: unknown film format {other:?}", self.id),
         })
     }

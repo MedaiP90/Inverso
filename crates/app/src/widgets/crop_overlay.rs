@@ -119,10 +119,9 @@ impl CropOverlay {
         self.cache.clear();
     }
 
-    /// Sets the format ratio (long side / short side) and if a resize keeps
-    /// it. Without a ratio (a 120 format not detected yet) a resize is free.
-    pub fn set_aspect(&mut self, ratio: Option<f32>, locked: bool) {
-        self.aspect_ratio = ratio;
+    /// Sets the format ratio (long side / short side) and if a resize keeps it.
+    pub fn set_aspect(&mut self, ratio: f32, locked: bool) {
+        self.aspect_ratio = Some(ratio);
         self.lock_aspect = locked;
     }
 

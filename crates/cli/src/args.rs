@@ -156,9 +156,6 @@ pub enum FormatArg {
     /// 120 film, 6x9.
     #[value(name = "6x9")]
     Mm69,
-    /// 120 film: select the format with the nearest aspect ratio.
-    #[value(name = "auto120")]
-    Auto120,
 }
 
 impl FormatArg {
@@ -170,7 +167,6 @@ impl FormatArg {
             Self::Mm66 => FilmFormat::Mm66,
             Self::Mm67 => FilmFormat::Mm67,
             Self::Mm69 => FilmFormat::Mm69,
-            Self::Auto120 => FilmFormat::Auto120,
         }
     }
 }

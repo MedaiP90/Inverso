@@ -9,7 +9,6 @@ use inverso_core::{LinearImage, NormRect};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::validate::crop_ratio;
 use crate::{
     DebugRun, DetectParams, DetectionFlag, FrameFormat, FrameGeometry, FrameMasks, Mask, Polarity,
     Proxy, RollEstimates, Side, detect_proxy,
@@ -71,10 +70,6 @@ pub struct RollDetection {
     /// Median film base color (linear RGB) of the frames with a high
     /// confidence. `None` if no frame reaches this confidence.
     pub film_base: Option<[f32; CHANNELS]>,
-    /// Format of the roll. For [`FrameFormat::Auto120`] it is the 120 format
-    /// that most frames match, or `Auto120` if no frame has a measured
-    /// aspect ratio. Else it is the given format.
-    pub format: FrameFormat,
 }
 
 /// Median geometry of the frames near one frame.
@@ -95,8 +90,6 @@ struct FirstPass {
     holder: Option<Mask>,
     /// All masks of the run, only if the caller asks for them.
     masks: Option<FrameMasks>,
-    /// Aspect ratio of the crop; see [`measured_ratio`].
-    ratio: Option<f32>,
 }
 
 /// Detects the rotation and the crop of all frames of a roll.
@@ -188,7 +181,7 @@ fn run_roll(
     if cfg!(not(feature = "debug-images")) && debug_dir.is_some() {
         tracing::warn!("debug images need the `debug-images` feature: none are written");
     }
-    let detect = |index: usize, pass: u8, format: FrameFormat, roll: RollEstimates<'_>| {
+    let detect = |index: usize, pass: u8, roll: RollEstimates<'_>| {
         let image = load(index)?;
         let proxy = Proxy::new(&image, params.proxy_long_side, params.blur_sigma);
         let debug = debug_dir.map(|dir| DebugRun { dir, index, pass });
@@ -197,8 +190,7 @@ fn run_roll(
 
     let all: Vec<usize> = (0..frame_count).collect();
     let first = run_parallel(&all, &progress, |index| {
-        detect(index, 1, format, RollEstimates::default()).map(|(geometry, masks)| FirstPass {
-            ratio: measured_ratio(&geometry, &masks),
+        detect(index, 1, RollEstimates::default()).map(|(geometry, masks)| FirstPass {
             geometry,
             film_base: masks.film_base,
             holder: masks.holder_separated.then(|| masks.holder.clone()),
@@ -207,11 +199,6 @@ fn run_roll(
     });
     let film_base = roll_film_base(&first);
     let holder = roll_holder(&first);
-    let mut ratios: Vec<Option<f32>> = first
-        .iter()
-        .map(|pass| pass.as_ref().and_then(|pass| pass.ratio))
-        .collect();
-    let roll_format = roll_format(format, &ratios);
     let (mut frames, mut masks): (Vec<Option<FrameGeometry>>, Vec<Option<FrameMasks>>) = first
         .into_iter()
         .map(|pass| match pass {
@@ -236,24 +223,18 @@ fn run_roll(
         })
         .collect();
     let second = run_parallel(&retry, &progress, |index| {
-        detect(index, 2, roll_format, estimates(index)).map(|(geometry, frame_masks)| {
-            let ratio = measured_ratio(&geometry, &frame_masks);
-            (geometry, ratio, keep_masks.then_some(frame_masks))
-        })
+        detect(index, 2, estimates(index))
+            .map(|(geometry, frame_masks)| (geometry, keep_masks.then_some(frame_masks)))
     });
     for (index, result) in retry.into_iter().zip(second) {
         // The roll estimates can also be wrong for a frame (for example an
         // exposure change of the film base): keep the better result.
-        if let (Some(old), Some((new, ratio, new_masks))) = (&mut frames[index], result)
+        if let (Some(old), Some((new, new_masks))) = (&mut frames[index], result)
             && new.confidence > old.confidence
         {
             *old = new;
-            ratios[index] = ratio;
             masks[index] = new_masks;
         }
-    }
-    if roll_format != format {
-        flag_other_formats(&mut frames, &ratios, roll_format, params.aspect_tolerance);
     }
 
     let medians = apply_consensus(&mut frames, params.outlier_mad_factor);
@@ -262,64 +243,8 @@ fn run_roll(
         frames,
         medians,
         film_base,
-        format: roll_format,
     };
     (detection, masks)
-}
-
-/// Aspect ratio (long side / short side, in pixels) of the crop of a frame.
-/// `None` if a fallback set a side: then the ratio does not come from the
-/// frame.
-fn measured_ratio(geometry: &FrameGeometry, masks: &FrameMasks) -> Option<f32> {
-    if !geometry.fallback_sides.is_empty() {
-        return None;
-    }
-    let crop = geometry.crop;
-    Some(crop_ratio(
-        crop.width * masks.holder.width() as f32,
-        crop.height * masks.holder.height() as f32,
-    ))
-}
-
-/// The format of the roll: for [`FrameFormat::Auto120`] the 120 format that
-/// most measured `ratios` match (the camera fixes it for the whole roll),
-/// else `format`. It stays `Auto120` if no frame has a measured ratio.
-fn roll_format(format: FrameFormat, ratios: &[Option<f32>]) -> FrameFormat {
-    if format != FrameFormat::Auto120 {
-        return format;
-    }
-    let votes = |candidate: &FrameFormat| {
-        ratios
-            .iter()
-            .flatten()
-            .filter(|&&ratio| format.resolve(ratio) == *candidate)
-            .count()
-    };
-    FrameFormat::MEDIUM
-        .into_iter()
-        .filter(|candidate| votes(candidate) > 0)
-        .max_by_key(votes)
-        .unwrap_or(format)
-}
-
-/// Adds [`DetectionFlag::AspectRatioMismatch`] to each frame whose measured
-/// ratio is not within `tolerance` of the roll format. The first pass
-/// checked each frame against its own nearest 120 format only.
-fn flag_other_formats(
-    frames: &mut [Option<FrameGeometry>],
-    ratios: &[Option<f32>],
-    roll_format: FrameFormat,
-    tolerance: f32,
-) {
-    for (geometry, ratio) in frames.iter_mut().zip(ratios) {
-        let (Some(geometry), Some(ratio)) = (geometry, ratio) else {
-            continue;
-        };
-        let flag = DetectionFlag::AspectRatioMismatch;
-        if roll_format.ratio_error(*ratio) > tolerance && !geometry.flags.contains(&flag) {
-            geometry.flags.push(flag);
-        }
-    }
 }
 
 /// Runs `work` on each index in parallel and reports the progress.
@@ -738,7 +663,6 @@ mod tests {
                 film_base: None,
                 holder: Some(Mask::from_fn(2, 2, |index| marked.contains(&index))),
                 masks: None,
-                ratio: None,
             })
         };
         let first = [pass(&[0, 1]), pass(&[0]), pass(&[0, 2])];
@@ -754,7 +678,6 @@ mod tests {
                 film_base: None,
                 holder: Some(Mask::new(width, 2)),
                 masks: None,
-                ratio: None,
             })
         };
         assert_eq!(roll_holder(&[pass(2), pass(3)]), None);
@@ -864,13 +787,12 @@ mod tests {
         (FrameFormat::Mm69, (210.0, 140.0)),
     ];
 
-    /// Detects a roll of `images` with the automatic 120 format.
-    fn detect_auto(images: &[LinearImage]) -> RollDetection {
+    fn detect_medium(images: &[LinearImage], format: FrameFormat) -> RollDetection {
         detect_roll(
             images.len(),
             |index| Some(images[index].clone()),
             Polarity::Negative,
-            FrameFormat::Auto120,
+            format,
             &DetectParams::default(),
             None,
             |_, _| {},
@@ -885,10 +807,9 @@ mod tests {
     }
 
     #[test]
-    fn auto_mode_selects_each_120_format() {
+    fn each_120_format_is_detected_without_a_check() {
         for (format, half) in MEDIUM_AREAS {
-            let roll = detect_auto(&vec![medium_image(half); 4]);
-            assert_eq!(roll.format, format);
+            let roll = detect_medium(&vec![medium_image(half); 4], format);
             for geometry in roll.frames.iter().flatten() {
                 assert!(!geometry.needs_check(), "{format:?}: {:?}", geometry.flags);
             }
@@ -896,27 +817,11 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_of_another_format_than_the_roll_needs_a_check() {
-        let square = medium_image((140.0, 140.0));
-        let mut images = vec![square; 4];
+    fn a_frame_of_another_format_needs_a_check() {
+        let mut images = vec![medium_image((140.0, 140.0)); 4];
         images.insert(2, medium_image((210.0, 140.0)));
-        let roll = detect_auto(&images);
-        assert_eq!(roll.format, FrameFormat::Mm66);
+        let roll = detect_medium(&images, FrameFormat::Mm66);
         let odd = roll.frames[2].as_ref().unwrap();
         assert!(odd.flags.contains(&DetectionFlag::AspectRatioMismatch));
-    }
-
-    #[test]
-    fn roll_format_is_the_majority_of_the_frames() {
-        let ratios = [Some(1.0), Some(1.24), Some(1.02), None];
-        assert_eq!(
-            roll_format(FrameFormat::Auto120, &ratios),
-            FrameFormat::Mm66
-        );
-        assert_eq!(
-            roll_format(FrameFormat::Auto120, &[None]),
-            FrameFormat::Auto120
-        );
-        assert_eq!(roll_format(FrameFormat::Mm67, &ratios), FrameFormat::Mm67);
     }
 }

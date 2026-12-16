@@ -276,8 +276,7 @@ struct Placer<'a> {
     edges: &'a [SideEdges],
     /// Roll median crop in frame coordinates, before the inner margin.
     roll: Option<Rect>,
-    /// `None` for an automatic 120 format before the roll selects one.
-    aspect_ratio: Option<f32>,
+    aspect_ratio: f32,
     /// Lines of the weak sides in frame coordinates, if the fit gave one.
     weak_lines: [Option<Line>; 4],
     /// Largest relative difference of a weak line to the expected size, for
@@ -341,10 +340,7 @@ impl Placer<'_> {
         for &side in sized {
             let size = match &self.roll {
                 Some(roll) => roll.extent(side),
-                None => match self.aspect_size(side, rect.extent(across(side))) {
-                    Some(size) => size,
-                    None => continue,
-                },
+                None => self.aspect_size(side, rect.extent(across(side))),
             };
             let opposite = rect.edge(side.opposite());
             let line = self.weak_lines[side.index()]
@@ -380,21 +376,19 @@ impl Placer<'_> {
         let center = self.turn.center;
         let near = position_at(&lines[across.index()]?, across, center);
         let far = position_at(&lines[across.opposite().index()]?, across, center);
-        self.aspect_size(side, far - near)
+        Some(self.aspect_size(side, far - near))
     }
 
     /// Distance between `side` and its opposite side that the expected
-    /// aspect ratio gives from `other`, the size across it. `None` without
-    /// an expected aspect ratio.
-    fn aspect_size(&self, side: Side, other: f32) -> Option<f32> {
-        let ratio = self.aspect_ratio?;
+    /// aspect ratio gives from `other`, the size across it.
+    fn aspect_size(&self, side: Side, other: f32) -> f32 {
         // The long side of the frame lies along the long side of the scan.
         let landscape = self.size[0] >= self.size[1];
-        Some(if side.is_vertical() == landscape {
-            other * ratio
+        if side.is_vertical() == landscape {
+            other * self.aspect_ratio
         } else {
-            other / ratio
-        })
+            other / self.aspect_ratio
+        }
     }
 
     /// `true` if most scan lines of `side` find no rebate: the holder or the
