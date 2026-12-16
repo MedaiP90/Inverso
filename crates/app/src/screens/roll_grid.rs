@@ -19,7 +19,7 @@ use inverso_engine::{DetectionFlag, FrameGeometry};
 use inverso_project::{DustStrength, FilmFormat, FilmType, Frame, FrameOverrides};
 
 use super::{Action, Destination, Project};
-use crate::edit::Command;
+use crate::edit::Turn;
 use crate::theme::{
     self, AMBER, EDGE_PRINT, Icon, LIGHT_TABLE_TEXT, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE,
     icon, icon_button, icon_only_button, readout, section_label,
@@ -162,6 +162,8 @@ pub enum Message {
     CopySettings,
     PasteSettings,
     ResetToAutomatic,
+    /// Changes the orientation of the selected frames.
+    Orient(Turn),
     OpenAppSettings,
 }
 
@@ -291,7 +293,10 @@ impl State {
                 return Action::PasteSettings(self.selection.iter().copied().collect());
             }
             Message::ResetToAutomatic => {
-                return Action::Edit(Command::reset(self.selection.iter().copied()));
+                return Action::ResetFrames(self.selection.iter().copied().collect());
+            }
+            Message::Orient(turn) => {
+                return Action::Orient(self.selection.iter().copied().collect(), turn);
             }
         }
         Action::None
@@ -836,7 +841,7 @@ fn edit_list(overrides: &FrameOverrides, film: FilmType) -> Vec<String> {
     if let Some(rotation) = overrides.rotation {
         edits.push(format!("Rotation {rotation:+.1}°"));
     }
-    if overrides.orientation.is_some() {
+    if overrides.orientation.is_some() || overrides.mirror {
         edits.push("Orientation".to_owned());
     }
     if overrides.film_base.is_some() {

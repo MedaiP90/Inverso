@@ -8,7 +8,7 @@ use inverso_core::{
     EndPoints, FilmBase, FlatField, LinearImage, MIN_SLIDE_VALUE, Matrix3, NegativeParams,
     NormRect, OutputColorSpace, OutputTransform, SLIDE_BLACK_PERCENTILE, ToneLut, crop_rotate,
     density, downscale, frame_sample_in_rect, frame_sample_percentile, gray_world, levels,
-    log_values, normalize, rotate_cw90, slide_end_points,
+    log_values, normalize, orient, slide_end_points,
 };
 use inverso_io::TiffOptions;
 use inverso_project::{BwOutput, FilmType, Frame, Roll};
@@ -50,6 +50,24 @@ impl Rendered {
             full_width,
             full_height,
             dust: None,
+        }
+    }
+
+    /// The same view after the mirror and the turn of `frame`: the full
+    /// size turns with the image.
+    fn oriented(self, roll: &Roll, frame: &Frame) -> Self {
+        let params = effective_params(roll, frame);
+        let quarter_turns = params.orientation.quarter_turns();
+        let (full_width, full_height) = if quarter_turns % 2 == 1 {
+            (self.full_height, self.full_width)
+        } else {
+            (self.full_width, self.full_height)
+        };
+        Self {
+            image: orient(self.image, params.mirror, quarter_turns),
+            full_width,
+            full_height,
+            dust: self.dust,
         }
     }
 }
@@ -148,18 +166,20 @@ pub(crate) fn frame_stats(
 }
 
 /// Cuts the crop of `frame` (see [`effective_params`]) from `image`, a full scan
-/// at any scale. A crop that is taller than it is wide turns 90° clockwise,
-/// so the long side is horizontal.
+/// at any scale. The crop keeps its shape: only the user turns a frame.
 pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> LinearImage {
-    let image = match effective_params(roll, frame).crop {
+    match effective_params(roll, frame).crop {
         Some((rect, angle_deg)) => crop_rotate(&image, rect, angle_deg),
         None => image,
-    };
-    if image.height() > image.width() {
-        rotate_cw90(&image)
-    } else {
-        image
     }
+}
+
+/// Mirrors and turns `image`, the converted frame, as the user set it.
+/// This is the last step, so the analysis and the dust mask do not depend
+/// on it, and a turned preview is the same as a new render.
+pub(crate) fn orient_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> LinearImage {
+    let params = effective_params(roll, frame);
+    orient(image, params.mirror, params.orientation.quarter_turns())
 }
 
 /// How the frames of a roll are converted.
@@ -379,7 +399,7 @@ impl<'a> Pipeline<'a> {
             process,
             histogram,
         );
-        Ok(rendered)
+        Ok(rendered.oriented(self.roll, frame))
     }
 
     /// TIFF settings of the export: one gray channel for a B&W roll with

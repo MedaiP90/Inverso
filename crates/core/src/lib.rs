@@ -33,7 +33,7 @@ pub use flat_field::{FlatField, FlatFieldError};
 pub use image::{CHANNELS, CameraImage, ImageError, LinearImage};
 pub use negative::NegativeParams;
 pub use output::{OutputColorSpace, OutputTransform};
-pub use resample::{NormRect, crop_rotate, downscale, rotate_cw90};
+pub use resample::{NormRect, crop_rotate, downscale, orient, orient_pixels};
 pub use slide::{
     MIN_SLIDE_VALUE, SLIDE_BLACK_PERCENTILE, gray_world, levels, log_values, rebase_slide_points,
     slide_end_points,

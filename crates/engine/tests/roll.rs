@@ -13,7 +13,7 @@ use inverso_core::{
 };
 use inverso_engine::{Engine, EngineError, EngineOptions, FrameError, RenderSize, Step};
 use inverso_io::TiffOptions;
-use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, Roll};
+use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, Orientation, Roll};
 
 const EXPOSURES: [f32; 3] = [1.0, 0.8, 0.6];
 /// Scan size, and the size of the holder opening and of the image area
@@ -516,7 +516,7 @@ fn the_engine_decodes_the_flat_field_photo_once() {
 }
 
 #[test]
-fn a_crop_taller_than_wide_gives_a_landscape_output() {
+fn a_crop_taller_than_wide_stays_portrait_until_the_user_turns_it() {
     let dir = test_dir("portrait");
     let mut roll = negative_roll(&dir);
     // 120 × 240 px on the 600 × 400 scan.
@@ -531,9 +531,16 @@ fn a_crop_taller_than_wide_gives_a_landscape_output() {
         .analyze(&mut roll, None, |_| {}, &no_cancel())
         .unwrap();
 
-    let image = engine.render(&roll, 0, RenderSize::Full).unwrap().image;
+    let rendered = engine.render(&roll, 0, RenderSize::Full).unwrap();
+    assert_eq!(
+        (rendered.image.width(), rendered.image.height()),
+        (120, 240)
+    );
 
-    assert_eq!((image.width(), image.height()), (240, 120));
+    roll.frames[0].overrides.orientation = Some(Orientation::Cw90);
+    let turned = engine.render(&roll, 0, RenderSize::Full).unwrap();
+    assert_eq!((turned.image.width(), turned.image.height()), (240, 120));
+    assert_eq!((turned.full_width, turned.full_height), (240, 120));
     fs::remove_dir_all(dir).unwrap();
 }
 

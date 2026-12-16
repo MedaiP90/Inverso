@@ -103,8 +103,8 @@ impl fmt::Display for FilmFormat {
     }
 }
 
-/// Turn of a frame by the user, in quarter turns clockwise. It comes after
-/// the automatic turn that makes the long side of the crop horizontal.
+/// Turn of the cropped frame by the user, in quarter turns clockwise. It
+/// comes after the mirror of the frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Orientation {
@@ -113,6 +113,24 @@ pub enum Orientation {
     Cw90,
     Cw180,
     Cw270,
+}
+
+impl Orientation {
+    /// Number of quarter turns clockwise, 0 to 3.
+    pub fn quarter_turns(self) -> u8 {
+        self as u8
+    }
+
+    /// The orientation after `quarter_turns` clockwise from upright. A
+    /// negative value turns counterclockwise.
+    pub fn from_quarter_turns(quarter_turns: i32) -> Self {
+        match quarter_turns.rem_euclid(4) {
+            0 => Self::Upright,
+            1 => Self::Cw90,
+            2 => Self::Cw180,
+            _ => Self::Cw270,
+        }
+    }
 }
 
 /// A round spot that the user marked on the scan.
@@ -157,6 +175,9 @@ pub struct FrameOverrides {
     pub crop: Option<NormRect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orientation: Option<Orientation>,
+    /// Horizontal mirror of the cropped frame, before the orientation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror: bool,
     /// Exposure correction in EV; see `inverso_core::Corrections`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f32>,

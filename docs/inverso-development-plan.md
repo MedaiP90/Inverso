@@ -207,7 +207,7 @@ The app does not guess the orientation of the picture content. Only the user kno
 ### 3.11 Two levels of parameters
 
 - **Roll parameters**: film type, format, film base, channel end points, curve, median rotation and crop, dust removal strength, mirror.
-- **Per-frame overrides**: save only the differences (rotation, crop, orientation, exposure, fine white balance, dust removal on/off, manual dust corrections).
+- **Per-frame overrides**: save only the differences (rotation, crop, orientation and mirror, exposure, fine white balance, dust removal on/off, manual dust corrections).
 - Save the project in a sidecar file (`roll.inverso.toml`). Processing is non-destructive. The app never changes the original files.
 
 ---
@@ -241,7 +241,7 @@ The app does not guess the orientation of the picture content. Only the user kno
   - **Histograms for the R, G, and B channels** in density space, with markers for the curve start and end. The user can drag the markers.
   - **Final tone curve graph** with control points.
   - **Dust section**: the "Show mask" switch first, a frame strength selector (Off / Low / Medium / High, "Off" turns dust removal off for the current frame only), and a brush to add or remove spots, with a size slider. The roll strength is not here: it is in the roll grid side panel. In the roll grid, a frame with dust removal off shows a small icon.
-  - **Orientation section** (after the crop): rotate left, rotate right, flip horizontally, flip vertically, per frame. No automatic portrait / landscape turn.
+  - **Orientation section** (between the view and the crop sections): rotate left and rotate right in one row, flip horizontally and flip vertically in a second row, per frame (`orientation` and `mirror` of the frame; `Ctrl/Cmd+L` / `Ctrl/Cmd+R`, also on the roll grid selection). No automatic portrait / landscape turn. Reset and paste keep the orientation and the mirror.
   - Sliders for small corrections: exposure, fine temperature/tint, contrast.
   - Buttons: "Apply to roll", "Reset to automatic", "Copy / paste settings".
 

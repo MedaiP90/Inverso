@@ -18,7 +18,7 @@ use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::params::frame_curve;
 use crate::pipeline::{
     FrameStats, OUTPUT_SPACE, Pipeline, Process, RenderSize, Rendered, convert, crop_frame,
-    frame_at, frame_negative, frame_stats, load_flat_field, reference_exposure,
+    frame_at, frame_negative, frame_stats, load_flat_field, orient_frame, reference_exposure,
 };
 
 /// Long side of the frame copies that the analysis keeps for the roll
@@ -571,7 +571,7 @@ fn render_thumbnails(
                 done,
                 total,
             });
-            (index, thumbnail)
+            (index, orient_frame(roll, frame, thumbnail))
         })
         .collect()
 }

@@ -1,6 +1,7 @@
 //! Conversion of a linear image to an 8-bit display preview.
 
-use inverso_core::LinearImage;
+use iced::widget::image;
+use inverso_core::{LinearImage, orient_pixels};
 
 /// An 8-bit RGBA image, ready for display.
 #[derive(Debug)]
@@ -27,6 +28,32 @@ pub fn encoded_to_rgba(image: &LinearImage) -> RgbaPreview {
 /// base, the same way as [`to_rgba_preview`], so it looks as on the negative.
 pub fn to_display_rgb(linear: [f32; 3]) -> [u8; 3] {
     linear.map(encode)
+}
+
+/// Mirrors `handle` horizontally if `mirror` is `true`, then turns it
+/// `quarter_turns` × 90° clockwise, so a cached preview follows an
+/// orientation change without a new render. Only an RGBA handle has the
+/// pixels for it: another handle stays as it is.
+pub fn orient_handle(handle: &image::Handle, mirror: bool, quarter_turns: u8) -> image::Handle {
+    let image::Handle::Rgba {
+        width,
+        height,
+        pixels,
+        ..
+    } = handle
+    else {
+        return handle.clone();
+    };
+    let (width, height, pixels) = orient_pixels(
+        pixels,
+        *width as usize,
+        *height as usize,
+        4,
+        mirror,
+        quarter_turns,
+    );
+    // The size is the size of the handle, turned.
+    image::Handle::from_rgba(width as u32, height as u32, pixels)
 }
 
 fn to_rgba(image: &LinearImage, encode: fn(f32) -> u8) -> RgbaPreview {
@@ -69,6 +96,25 @@ mod tests {
         let rgb = [0.5, 0.25, 2.0];
         let image = LinearImage::try_new(1, 1, rgb.to_vec()).unwrap();
         assert_eq!(to_display_rgb(rgb), to_rgba_preview(&image).pixels[..3]);
+    }
+
+    #[test]
+    fn an_rgba_handle_turns_with_its_size() {
+        let handle = image::Handle::from_rgba(2, 1, vec![1, 1, 1, 1, 2, 2, 2, 2]);
+
+        let turned = orient_handle(&handle, false, 1);
+
+        let image::Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } = turned
+        else {
+            panic!("not an RGBA handle");
+        };
+        assert_eq!((width, height), (1, 2));
+        assert_eq!(&pixels[..], [1, 1, 1, 1, 2, 2, 2, 2]);
     }
 
     #[test]

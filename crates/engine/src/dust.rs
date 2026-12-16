@@ -48,8 +48,15 @@ impl DustCache {
         rendered: Rendered,
     ) -> Rendered {
         let strength = frame_dust_strength(roll, frame);
-        let crop = effective_params(roll, frame).crop;
-        let mapping = SpotMapping::new(scan_size, crop, &rendered);
+        let params = effective_params(roll, frame);
+        let crop = params.crop;
+        let mapping = SpotMapping::new(
+            scan_size,
+            crop,
+            params.mirror,
+            params.orientation.quarter_turns(),
+            &rendered,
+        );
         let image = &rendered.image;
         let mask = if strength == DustStrength::Off {
             // No detection, but the size of the image clips the added spots.
@@ -159,15 +166,16 @@ impl DustSpots {
             dust: None,
         };
         Self {
-            mapping: SpotMapping::new(scan_size, crop, &rendered),
+            mapping: SpotMapping::new(scan_size, crop, false, 0, &rendered),
             mask: Arc::default(),
         }
     }
 }
 
 /// Maps the spots of the user, in normalized scan coordinates, to pixel
-/// discs of a rendered frame: through the crop and its rotation, the turn
-/// that makes the long side horizontal, and the downscale.
+/// discs of a rendered frame: through the crop and its rotation, and the
+/// downscale. The dust step comes before the mirror and the turn of the
+/// frame, so only a viewer position goes through them too.
 #[derive(Clone, Debug, PartialEq)]
 struct SpotMapping {
     scan_width: f32,
@@ -176,13 +184,21 @@ struct SpotMapping {
     /// Pixel size of the crop at full resolution, before the turn.
     crop_width: f32,
     crop_height: f32,
-    turned: bool,
+    /// Mirror and quarter turns clockwise of the frame for a viewer.
+    mirror: bool,
+    quarter_turns: u8,
     /// Rendered pixels per full-resolution pixel.
     scale: f32,
 }
 
 impl SpotMapping {
-    fn new(scan_size: (usize, usize), crop: Option<(NormRect, f32)>, rendered: &Rendered) -> Self {
+    fn new(
+        scan_size: (usize, usize),
+        crop: Option<(NormRect, f32)>,
+        mirror: bool,
+        quarter_turns: u8,
+        rendered: &Rendered,
+    ) -> Self {
         let (scan_width, scan_height) = (scan_size.0 as f32, scan_size.1 as f32);
         // The same size as the crop step gives.
         let (crop_width, crop_height) = crop.map_or((scan_width, scan_height), |(rect, _)| {
@@ -197,7 +213,8 @@ impl SpotMapping {
             crop,
             crop_width,
             crop_height,
-            turned: crop_height > crop_width,
+            mirror,
+            quarter_turns: quarter_turns % 4,
             scale: rendered.image.width() as f32 / rendered.full_width as f32,
         }
     }
@@ -210,7 +227,8 @@ impl SpotMapping {
         )
     }
 
-    /// The pixel disc of `spot` in the rendered frame.
+    /// The pixel disc of `spot` in the rendered frame, before the mirror
+    /// and the turn.
     fn disc(&self, spot: &DustSpot) -> Disc {
         let (x, y) = (spot.x * self.scan_width, spot.y * self.scan_height);
         let (x, y) = match self.crop {
@@ -227,12 +245,6 @@ impl SpotMapping {
             }
             None => (x, y),
         };
-        // A quarter turn clockwise: the left column becomes the top row.
-        let (x, y) = if self.turned {
-            (self.crop_height - y, x)
-        } else {
-            (x, y)
-        };
         Disc {
             x: x * self.scale,
             y: y * self.scale,
@@ -240,14 +252,11 @@ impl SpotMapping {
         }
     }
 
-    /// The opposite of [`Self::disc`] for a disc in full-resolution pixels
-    /// of the frame: back through the turn and the rotation of the crop.
+    /// The opposite of [`Self::to_full`] and [`Self::disc`] for a disc in
+    /// full-resolution pixels of the frame on screen: back through the turn,
+    /// the mirror, and the rotation of the crop.
     fn spot(&self, x: f32, y: f32, radius: f32) -> DustSpot {
-        let (x, y) = if self.turned {
-            (y, self.crop_height - x)
-        } else {
-            (x, y)
-        };
+        let (x, y) = self.unorient(x, y);
         let (x, y) = match self.crop {
             Some((rect, angle_deg)) => {
                 let (center_x, center_y) =
@@ -265,13 +274,45 @@ impl SpotMapping {
         }
     }
 
-    /// A disc of the rendered frame in full-resolution pixels.
+    /// A disc of the rendered frame in full-resolution pixels of the frame
+    /// on screen, after the mirror and the turn.
     fn to_full(&self, disc: Disc) -> Disc {
+        let (x, y) = self.orient(disc.x / self.scale, disc.y / self.scale);
         Disc {
-            x: disc.x / self.scale,
-            y: disc.y / self.scale,
+            x,
+            y,
             radius: disc.radius / self.scale,
         }
+    }
+
+    /// Moves a point of the crop at full resolution through the mirror,
+    /// then the quarter turns clockwise.
+    fn orient(&self, x: f32, y: f32) -> (f32, f32) {
+        let (mut x, mut y) = (if self.mirror { self.crop_width - x } else { x }, y);
+        let mut height = self.crop_height;
+        let mut width = self.crop_width;
+        for _ in 0..self.quarter_turns {
+            // The left column becomes the top row.
+            (x, y) = (height - y, x);
+            (width, height) = (height, width);
+        }
+        (x, y)
+    }
+
+    /// The opposite of [`Self::orient`].
+    fn unorient(&self, x: f32, y: f32) -> (f32, f32) {
+        let (mut x, mut y) = (x, y);
+        // Size of the image after each turn, from the last turn back.
+        let (mut width, mut height) = if self.quarter_turns % 2 == 1 {
+            (self.crop_height, self.crop_width)
+        } else {
+            (self.crop_width, self.crop_height)
+        };
+        for _ in 0..self.quarter_turns {
+            (x, y) = (y, width - x);
+            (width, height) = (height, width);
+        }
+        (if self.mirror { self.crop_width - x } else { x }, y)
     }
 }
 
@@ -351,60 +392,121 @@ mod tests {
         assert!((speck_value(&roll) - 0.5).abs() < 1e-3);
     }
 
-    #[test]
-    fn spots_follow_the_crop_the_turn_and_the_downscale() {
-        // A tall crop of the right half of a 200 × 100 scan, rendered at
-        // half size: 50 × 100 crop pixels, turned to 100 × 50, shown 50 × 25.
+    /// A tall crop of the right half of a 200 × 100 scan: 50 × 100 crop
+    /// pixels, rendered at half size (25 × 50), with `quarter_turns`.
+    fn tall_crop_mapping(mirror: bool, quarter_turns: u8) -> SpotMapping {
         let crop = NormRect {
             x: 0.5,
             y: 0.0,
             width: 0.25,
             height: 1.0,
         };
-        let image = LinearImage::try_new(50, 25, vec![0.0; 50 * 25 * CHANNELS]).unwrap();
+        let image = LinearImage::try_new(25, 50, vec![0.0; 25 * 50 * CHANNELS]).unwrap();
         let rendered = Rendered {
             image,
-            full_width: 100,
-            full_height: 50,
+            full_width: 50,
+            full_height: 100,
             dust: None,
         };
-        let mapping = SpotMapping::new((200, 100), Some((crop, 0.0)), &rendered);
+        SpotMapping::new(
+            (200, 100),
+            Some((crop, 0.0)),
+            mirror,
+            quarter_turns,
+            &rendered,
+        )
+    }
 
-        // Top-left corner of the crop: after the turn, the top-right corner.
-        let disc = mapping.disc(&DustSpot {
+    #[test]
+    fn spots_follow_the_crop_the_downscale_and_for_a_viewer_the_turn() {
+        let top_left = DustSpot {
             x: 0.5,
             y: 0.0,
             radius: 0.01,
-        });
+        };
 
-        assert_eq!((disc.x, disc.y), (50.0, 0.0));
-        assert_eq!(disc.radius, 0.01 * 200.0 * 0.5);
+        // The dust step comes before the turn: the same disc for all turns.
+        for (mirror, quarter_turns) in [(false, 0), (false, 1), (true, 3)] {
+            let disc = tall_crop_mapping(mirror, quarter_turns).disc(&top_left);
+            assert_eq!((disc.x, disc.y), (0.0, 0.0));
+            assert_eq!(disc.radius, 0.01 * 200.0 * 0.5);
+        }
+        // On screen, a quarter turn moves the top-left corner of the crop
+        // to the top-right corner of the 100 × 50 frame.
+        let mapping = tall_crop_mapping(false, 1);
+        let shown = mapping.to_full(mapping.disc(&top_left));
+        assert_eq!((shown.x, shown.y), (100.0, 0.0));
+        // A mirror first moves it to the top-right corner of the crop, and
+        // the quarter turn then to the bottom-right corner.
+        let mapping = tall_crop_mapping(true, 1);
+        let shown = mapping.to_full(mapping.disc(&top_left));
+        assert_eq!((shown.x, shown.y), (100.0, 50.0));
     }
 
     #[test]
     fn a_spot_from_the_brush_maps_back_to_the_same_disc() {
-        // A tall, turned crop of a 200 × 100 scan: 60 × 80 crop pixels,
-        // turned to 80 × 60, rendered at half size.
+        // A tall crop of a 200 × 100 scan: 60 × 80 crop pixels, rendered
+        // at half size.
         let crop = NormRect {
             x: 0.2,
             y: 0.1,
             width: 0.3,
             height: 0.8,
         };
-        let image = LinearImage::try_new(40, 30, vec![0.0; 40 * 30 * CHANNELS]).unwrap();
+        let image = LinearImage::try_new(30, 40, vec![0.0; 30 * 40 * CHANNELS]).unwrap();
         let rendered = Rendered {
             image,
-            full_width: 80,
-            full_height: 60,
+            full_width: 60,
+            full_height: 80,
             dust: None,
         };
-        let mapping = SpotMapping::new((200, 100), Some((crop, 2.5)), &rendered);
+        for mirror in [false, true] {
+            for quarter_turns in 0..4 {
+                let mapping = SpotMapping::new(
+                    (200, 100),
+                    Some((crop, 2.5)),
+                    mirror,
+                    quarter_turns,
+                    &rendered,
+                );
 
-        let disc = mapping.to_full(mapping.disc(&mapping.spot(30.0, 20.0, 4.0)));
+                let disc = mapping.to_full(mapping.disc(&mapping.spot(30.0, 20.0, 4.0)));
 
-        assert!((disc.x - 30.0).abs() < 1e-3, "{disc:?}");
-        assert!((disc.y - 20.0).abs() < 1e-3, "{disc:?}");
-        assert!((disc.radius - 4.0).abs() < 1e-3, "{disc:?}");
+                assert!(
+                    (disc.x - 30.0).abs() < 1e-3,
+                    "{mirror} {quarter_turns} {disc:?}"
+                );
+                assert!(
+                    (disc.y - 20.0).abs() < 1e-3,
+                    "{mirror} {quarter_turns} {disc:?}"
+                );
+                assert!((disc.radius - 4.0).abs() < 1e-3, "{disc:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_manual_spot_stays_on_its_scan_position_after_a_turn_and_a_mirror() {
+        let mut roll = roll(DustStrength::Off);
+        let frame = &mut roll.frames[0];
+        frame.overrides.manual_dust.added.push(DustSpot {
+            x: 40.5 / SIZE as f32,
+            y: 60.5 / SIZE as f32,
+            radius: 3.0 / SIZE as f32,
+        });
+        frame.overrides.orientation = Some(inverso_project::Orientation::Cw90);
+        frame.overrides.mirror = true;
+
+        assert!((speck_value(&roll) - 0.5).abs() < 1e-3);
+        // The brush on the frame on screen gives back the same spot.
+        let result =
+            DustCache::default().remove(&roll, &roll.frames[0], (SIZE, SIZE), rendered(speckled()));
+        let spots = result.dust.unwrap();
+        let added = roll.frames[0].overrides.manual_dust.added[0];
+        let disc = spots.disc(&added);
+        let back = spots.spot_at(disc.x, disc.y, disc.radius);
+        assert!((back.x - added.x).abs() < 1e-5, "{back:?}");
+        assert!((back.y - added.y).abs() < 1e-5, "{back:?}");
     }
 
     #[test]

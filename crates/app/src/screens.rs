@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use iced::Task;
 use inverso_project::{DustStrength, Roll};
 
-use crate::edit::Command;
+use crate::edit::{Command, Turn};
 use crate::settings::Settings;
 
 /// A roll and the path of its project file.
@@ -90,6 +90,10 @@ pub enum Action<M> {
     CopySettings(usize),
     /// Paste the copied overrides to the frames at these indices.
     PasteSettings(Vec<usize>),
+    /// Clear the overrides of the frames at these indices.
+    ResetFrames(Vec<usize>),
+    /// Change the orientation of the frames at these indices.
+    Orient(Vec<usize>, Turn),
     /// Ask the user `question`, then apply the command that `build` makes
     /// from the roll and the frame at `frame`. The command is made after the
     /// answer, so it starts from the current roll.
@@ -127,6 +131,8 @@ impl<M: Send + 'static> Action<M> {
             Self::SetDustStrength(strength) => Action::SetDustStrength(strength),
             Self::CopySettings(frame) => Action::CopySettings(frame),
             Self::PasteSettings(frames) => Action::PasteSettings(frames),
+            Self::ResetFrames(frames) => Action::ResetFrames(frames),
+            Self::Orient(frames, turn) => Action::Orient(frames, turn),
             Self::ApplyToRoll {
                 frame,
                 build,

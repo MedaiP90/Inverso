@@ -11,7 +11,7 @@ use crate::roll::Roll;
 pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 
 /// Version of the project file format that this code writes and reads.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Error of the project file save and load.
 #[derive(Debug, thiserror::Error)]
@@ -145,6 +145,9 @@ fn migrate(file: &mut toml::Table, version: u32) {
     // values and would drop the analysis. Version 5 adds the dust removal:
     // the roll strength and the per-frame strength and manual spots. Older
     // versions refuse it, because their save would drop the manual spots.
+    // Version 6 adds the frame mirror, and the frame orientation is now the
+    // only turn (no automatic turn of a tall crop). Older versions refuse
+    // it, because their save would drop the mirror.
     if version < SCHEMA_VERSION {
         file.insert("schema_version".into(), i64::from(SCHEMA_VERSION).into());
     }
@@ -282,6 +285,7 @@ mod tests {
             rotation: Some(0.3),
             crop: Some(crop),
             orientation: Some(Orientation::Cw90),
+            mirror: true,
             exposure: Some(-0.25),
             temperature: Some(0.1),
             tint: Some(-0.1),
@@ -331,7 +335,9 @@ mod tests {
         save(&roll, &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
-        assert!(text.starts_with("schema_version = 5\n"), "{text}");
+        assert!(text.starts_with("schema_version = 6\n"), "{text}");
+        assert!(text.contains("orientation = \"cw90\""), "{text}");
+        assert!(text.contains("mirror = true"), "{text}");
         assert!(text.contains("dust_strength = \"medium\""), "{text}");
         assert!(text.contains("dust_removal = \"off\""), "{text}");
         // A frame with dust removal off keeps its manual spots.
@@ -373,7 +379,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 5\n")
+                .starts_with("schema_version = 6\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -396,7 +402,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 5\n")
+                .starts_with("schema_version = 6\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -419,6 +425,7 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
 
         let (_, overrides) = text.split_once("[frames.overrides]\n").unwrap();
+        // `mirror = false` is not written.
         assert_eq!(overrides.trim(), "exposure = 0.5", "{text}");
         assert_eq!(text.matches("overrides").count(), 1, "{text}");
         assert_eq!(load(&path).unwrap(), roll);
@@ -441,14 +448,14 @@ mod tests {
     fn load_refuses_a_newer_schema_version() {
         let dir = test_dir("future");
         let path = dir.join(PROJECT_FILE_NAME);
-        fs::write(&path, "schema_version = 6\nnew_field = true\n").unwrap();
+        fs::write(&path, "schema_version = 7\nnew_field = true\n").unwrap();
 
         let result = load(&path);
 
         assert!(
             matches!(
                 result,
-                Err(ProjectError::UnsupportedVersion { found: 6, .. })
+                Err(ProjectError::UnsupportedVersion { found: 7, .. })
             ),
             "{result:?}"
         );

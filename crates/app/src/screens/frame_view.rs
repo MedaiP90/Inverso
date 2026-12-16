@@ -30,8 +30,8 @@ use inverso_project::{DustStrength, Frame, NormRect, Roll};
 
 use super::roll_grid::check_reason;
 use super::{Action, Destination, error_text};
-use crate::edit::Command;
-use crate::preview::{encoded_to_rgba, to_display_rgb, to_rgba_preview};
+use crate::edit::{Command, Turn};
+use crate::preview::{encoded_to_rgba, orient_handle, to_display_rgb, to_rgba_preview};
 use crate::theme::{
     self, Icon, MONO, MUTED, icon, icon_button, menu_item, readout, section_label, tool_button,
     wide_icon_button,
@@ -211,6 +211,8 @@ pub enum Message {
     CopySettings,
     PasteSettings,
     ResetToAutomatic,
+    /// Changes the orientation of the frame on screen.
+    Orient(Turn),
     ApplyToRoll,
     Crop(CropEvent),
     AspectLockToggled(bool),
@@ -369,9 +371,8 @@ impl State {
             Message::Keyboard(event) => return self.key(event),
             Message::CopySettings => return Action::CopySettings(self.wanted.frame),
             Message::PasteSettings => return Action::PasteSettings(vec![self.wanted.frame]),
-            Message::ResetToAutomatic => {
-                return Action::Edit(Command::reset([self.wanted.frame]));
-            }
+            Message::ResetToAutomatic => return Action::ResetFrames(vec![self.wanted.frame]),
+            Message::Orient(turn) => return Action::Orient(vec![self.wanted.frame], turn),
             Message::ApplyToRoll => {
                 return Action::ApplyToRoll {
                     frame: self.wanted.frame,
@@ -635,6 +636,23 @@ impl State {
         self.thumbnails.insert(index, thumbnail);
     }
 
+    /// Mirrors and turns the print on screen if it shows one of `frames`,
+    /// until its new render is ready.
+    pub fn turn_preview(&mut self, frames: &[usize], mirror: bool, quarter_turns: u8) {
+        let Some(shown) = self.shown.as_mut().filter(|shown| {
+            shown.request.stage == Stage::After && frames.contains(&shown.request.frame)
+        }) else {
+            return;
+        };
+        shown.handle = orient_handle(&shown.handle, mirror, quarter_turns);
+        if quarter_turns % 2 == 1 {
+            shown.size = Size::new(shown.size.height, shown.size.width);
+        }
+        // The dust marks come back with the new render.
+        shown.dust = None;
+        self.refresh_dust_marks();
+    }
+
     /// Index of the frame that the view shows or loads.
     pub fn frame(&self) -> usize {
         self.wanted.frame
@@ -896,6 +914,13 @@ impl State {
             toggler(self.grid)
                 .label("Grid")
                 .on_toggle_maybe(before.then_some(Message::GridToggled)),
+            theme::rule(),
+            section_label("Orientation"),
+            print_only(
+                before,
+                orientation_controls(),
+                "The orientation shows only on the print.",
+            ),
             theme::rule(),
             section_label("Crop"),
             negative_only(
@@ -1927,6 +1952,41 @@ fn negative_only<'a>(
             Message::BeforeToggled(true),
         )
     }
+}
+
+/// The buttons that turn the frame on screen (first row) and flip it
+/// (second row).
+fn orientation_controls<'a>() -> Element<'a, Message> {
+    column![
+        row![
+            tool_button(
+                Icon::RotateCcwSquare,
+                "Rotate left",
+                Some(Message::Orient(Turn::Left))
+            ),
+            tool_button(
+                Icon::RotateCwSquare,
+                "Rotate right",
+                Some(Message::Orient(Turn::Right))
+            ),
+        ]
+        .spacing(8),
+        row![
+            tool_button(
+                Icon::FlipVertical2,
+                "Flip horizontally",
+                Some(Message::Orient(Turn::FlipHorizontally)),
+            ),
+            tool_button(
+                Icon::FlipHorizontal2,
+                "Flip vertically",
+                Some(Message::Orient(Turn::FlipVertically)),
+            ),
+        ]
+        .spacing(8),
+    ]
+    .spacing(8)
+    .into()
 }
 
 /// A panel section that works only on the print: on the negative it is

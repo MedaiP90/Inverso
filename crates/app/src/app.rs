@@ -14,7 +14,8 @@ use iced::widget::{button, column, container, image, row, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
 use inverso_project::{FrameOverrides, Roll};
 
-use crate::edit::{Command, History};
+use crate::edit::{Command, History, Turn};
+use crate::preview::orient_handle;
 use crate::screens::{
     Action, BuildCommand, Destination, Project, analysis, error_text, frame_view, roll_grid,
     roll_settings, settings, welcome,
@@ -102,6 +103,9 @@ pub enum Message {
     Copy,
     /// Ctrl/Cmd+V: paste the copied settings.
     Paste,
+    /// Ctrl/Cmd+L or Ctrl/Cmd+R: turn the frame on screen or the
+    /// selected frames.
+    Orient(Turn),
     /// Ctrl/Cmd+Z.
     Undo,
     /// Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y.
@@ -269,6 +273,12 @@ impl State {
             }
             (Screen::FrameView(_), Message::Paste) => {
                 return self.update(Message::FrameView(frame_view::Message::PasteSettings));
+            }
+            (Screen::RollGrid(_), Message::Orient(turn)) => {
+                return self.update(Message::RollGrid(roll_grid::Message::Orient(turn)));
+            }
+            (Screen::FrameView(_), Message::Orient(turn)) => {
+                return self.update(Message::FrameView(frame_view::Message::Orient(turn)));
             }
             (_, Message::Undo) => return self.edit(History::undo),
             (_, Message::Redo) => return self.edit(History::redo),
@@ -441,6 +451,20 @@ impl State {
                     Some(history.apply(roll, command))
                 });
             }
+            Action::ResetFrames(frames) => {
+                return self.edit(|history, roll| {
+                    let command = Command::reset(roll, frames);
+                    Some(history.apply(roll, command))
+                });
+            }
+            Action::Orient(frames, turn) => {
+                let edit = self.edit(|history, roll| {
+                    let command = Command::orient(roll, frames.iter().copied(), turn);
+                    Some(history.apply(roll, command))
+                });
+                self.turn_previews(&frames, turn);
+                return edit;
+            }
             Action::ApplyToRoll {
                 frame,
                 build,
@@ -609,6 +633,27 @@ impl State {
         if self.stale.get(&frame) == Some(&generation) {
             self.stale.remove(&frame);
         }
+        self.show_thumbnail(frame, thumbnail);
+    }
+
+    /// Turns the thumbnails and the preview of `frames` on screen at once,
+    /// before their renders: the orientation is the last step of the
+    /// engine, so a turned image is the same as a new render.
+    fn turn_previews(&mut self, frames: &[usize], turn: Turn) {
+        let (mirror, quarter_turns) = turn.on_screen();
+        for &frame in frames {
+            if let Some(thumbnail) = self.thumbnails.get(&frame) {
+                let turned = orient_handle(thumbnail, mirror, quarter_turns);
+                self.show_thumbnail(frame, turned);
+            }
+        }
+        if let Screen::FrameView(view) = &mut self.screen {
+            view.turn_preview(frames, mirror, quarter_turns);
+        }
+    }
+
+    /// Shows `thumbnail` for the frame at `frame` on all screens.
+    fn show_thumbnail(&mut self, frame: usize, thumbnail: image::Handle) {
         if let Screen::RollGrid(grid) = &mut self.screen {
             grid.set_thumbnail(frame, thumbnail.clone());
         }
@@ -907,7 +952,8 @@ async fn ask_apply_to_roll(question: &'static str) -> bool {
 }
 
 /// The edit shortcuts: Ctrl/Cmd+C and Ctrl/Cmd+V copy and paste the
-/// settings; Ctrl/Cmd+Z undoes; Ctrl/Cmd+Shift+Z and Ctrl/Cmd+Y redo.
+/// settings; Ctrl/Cmd+L and Ctrl/Cmd+R turn left and right; Ctrl/Cmd+Z
+/// undoes; Ctrl/Cmd+Shift+Z and Ctrl/Cmd+Y redo.
 /// A key that a text field took is not a shortcut.
 fn edit_key(event: Event, status: event::Status, _window: window::Id) -> Option<Message> {
     if status == event::Status::Captured {
@@ -930,6 +976,8 @@ fn edit_key(event: Event, status: event::Status, _window: window::Id) -> Option<
         "y" => Some(Message::Redo),
         "c" => Some(Message::Copy),
         "v" => Some(Message::Paste),
+        "l" => Some(Message::Orient(Turn::Left)),
+        "r" => Some(Message::Orient(Turn::Right)),
         _ => None,
     }
 }
@@ -975,7 +1023,7 @@ fn error_banner(error: &str) -> Element<'_, Message> {
 mod tests {
     use inverso_core::{DensityRange, EndPoints, FilmBase, NegativeParams};
     use inverso_engine::SourceKind;
-    use inverso_project::{DustStrength, FilmFormat, FilmType, Frame, Roll};
+    use inverso_project::{DustStrength, FilmFormat, FilmType, Frame, Orientation, Roll};
 
     use super::*;
     use crate::import::Import;
@@ -1129,6 +1177,94 @@ mod tests {
         assert!(frame_overrides(&state).iter().all(|o| o.tint == Some(0.2)));
     }
 
+    /// The orientation and the mirror of the frame at `index`.
+    fn orientation(state: &State, index: usize) -> (Orientation, bool) {
+        let overrides = &frame_overrides(state)[index];
+        (overrides.orientation.unwrap_or_default(), overrides.mirror)
+    }
+
+    /// The frame view of frame 1 after `turns`.
+    fn turned_frame(turns: &[Turn]) -> State {
+        let mut state = state_with_roll(3);
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(1)));
+        for &turn in turns {
+            let _ = state.update(Message::FrameView(frame_view::Message::Orient(turn)));
+        }
+        state
+    }
+
+    #[test]
+    fn four_rotations_in_each_direction_return_to_the_start() {
+        for turn in [Turn::Left, Turn::Right] {
+            let state = turned_frame(&[turn; 3]);
+            assert_ne!(orientation(&state, 1), (Orientation::Upright, false));
+
+            let state = turned_frame(&[turn; 4]);
+            assert_eq!(orientation(&state, 1), (Orientation::Upright, false));
+            assert!(frame_overrides(&state)[1].is_empty());
+        }
+        let state = turned_frame(&[Turn::Left]);
+        assert_eq!(orientation(&state, 1), (Orientation::Cw270, false));
+    }
+
+    #[test]
+    fn two_flips_on_the_same_axis_return_to_the_start() {
+        let start = [Turn::Right];
+        for flip in [Turn::FlipHorizontally, Turn::FlipVertically] {
+            let once = turned_frame(&[Turn::Right, flip]);
+            assert!(orientation(&once, 1).1);
+
+            let twice = turned_frame(&[Turn::Right, flip, flip]);
+            assert_eq!(
+                orientation(&twice, 1),
+                orientation(&turned_frame(&start), 1)
+            );
+        }
+    }
+
+    #[test]
+    fn a_horizontal_and_a_vertical_flip_make_a_half_turn() {
+        let flips = [Turn::Right, Turn::FlipHorizontally, Turn::FlipVertically];
+        let half_turn = [Turn::Right, Turn::Right, Turn::Right];
+
+        assert_eq!(
+            orientation(&turned_frame(&flips), 1),
+            orientation(&turned_frame(&half_turn), 1)
+        );
+        assert_eq!(
+            orientation(&turned_frame(&flips), 1),
+            (Orientation::Cw270, false)
+        );
+    }
+
+    #[test]
+    fn one_click_is_one_undo_step() {
+        let mut state = turned_frame(&[Turn::Right, Turn::FlipHorizontally]);
+
+        let _ = state.update(Message::Undo);
+        assert_eq!(orientation(&state, 1), (Orientation::Cw90, false));
+        let _ = state.update(Message::Undo);
+        assert_eq!(orientation(&state, 1), (Orientation::Upright, false));
+    }
+
+    #[test]
+    fn grid_rotation_of_three_frames_is_one_undo_step() {
+        let mut state = state_with_roll(4);
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(0)));
+        let shift = keyboard::Event::ModifiersChanged(keyboard::Modifiers::SHIFT);
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Keyboard(shift)));
+        let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(2)));
+
+        let _ = state.update(Message::Orient(Turn::Right));
+
+        for frame in 0..3 {
+            assert_eq!(orientation(&state, frame), (Orientation::Cw90, false));
+        }
+        assert_eq!(orientation(&state, 3), (Orientation::Upright, false));
+        let _ = state.update(Message::Undo);
+        assert!(frame_overrides(&state).iter().all(FrameOverrides::is_empty));
+    }
+
     #[test]
     fn a_roll_dust_strength_change_marks_all_previews_stale() {
         let mut state = state_with_roll(3);
@@ -1179,6 +1315,14 @@ mod tests {
         assert!(matches!(message(key("y", command)), Some(Message::Redo)));
         assert!(matches!(message(key("c", command)), Some(Message::Copy)));
         assert!(matches!(message(key("v", command)), Some(Message::Paste)));
+        assert!(matches!(
+            message(key("l", command)),
+            Some(Message::Orient(Turn::Left))
+        ));
+        assert!(matches!(
+            message(key("r", command)),
+            Some(Message::Orient(Turn::Right))
+        ));
         assert!(message(key("z", keyboard::Modifiers::empty())).is_none());
     }
 
