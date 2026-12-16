@@ -95,7 +95,7 @@ impl FrameStats {
 
 /// Factor that brings a scan to the reference exposure of the roll, or 1.0
 /// if one of the two is not known.
-pub(crate) fn exposure_gain(reference: Option<f32>, exposure: Option<f32>) -> f32 {
+pub fn exposure_gain(reference: Option<f32>, exposure: Option<f32>) -> f32 {
     match (reference, exposure) {
         (Some(reference), Some(exposure)) => reference / exposure,
         _ => 1.0,
@@ -103,8 +103,8 @@ pub(crate) fn exposure_gain(reference: Option<f32>, exposure: Option<f32>) -> f3
 }
 
 /// Median of the known scan exposures, or `None` if no scan has one.
-pub(crate) fn reference_exposure<'a>(stats: impl Iterator<Item = &'a FrameStats>) -> Option<f32> {
-    let mut exposures: Vec<f32> = stats.filter_map(|frame| frame.exposure).collect();
+pub fn reference_exposure(exposures: impl Iterator<Item = Option<f32>>) -> Option<f32> {
+    let mut exposures: Vec<f32> = exposures.flatten().collect();
     if exposures.is_empty() {
         return None;
     }
@@ -483,7 +483,7 @@ mod tests {
             stats(Some(0.008), 0.4),
             stats(Some(0.004), 0.2),
         ];
-        let reference = reference_exposure(frames.iter());
+        let reference = reference_exposure(frames.iter().map(|frame| frame.exposure));
         assert_eq!(reference, Some(0.004));
         for frame in &mut frames {
             frame.normalize_exposure(reference);
@@ -496,6 +496,6 @@ mod tests {
     fn a_scan_without_exposure_is_not_scaled() {
         assert_eq!(exposure_gain(Some(0.004), None), 1.0);
         assert_eq!(exposure_gain(None, Some(0.004)), 1.0);
-        assert_eq!(reference_exposure([stats(None, 0.2)].iter()), None);
+        assert_eq!(reference_exposure([None].into_iter()), None);
     }
 }

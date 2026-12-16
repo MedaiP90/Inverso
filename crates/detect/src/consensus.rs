@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use inverso_core::image::CHANNELS;
-use inverso_core::{LinearImage, NormRect};
+use inverso_core::{FilmBase, LinearImage, NormRect};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -29,8 +29,8 @@ const MIN_SIZE_TOLERANCE: f32 = 0.02;
 const MIN_POSITION_TOLERANCE: f32 = 0.04;
 /// Number of frames of the local median: about one film strip of 6 frames.
 const WINDOW_FRAMES: usize = 7;
-/// Frames at or above this confidence give the roll film base and skip the
-/// second pass.
+/// Frames at or above this confidence skip the second pass, and only these
+/// frames give the film base of the second pass.
 const RELIABLE_CONFIDENCE: f32 = 0.8;
 
 /// Consensus values of one frame: rotation, crop width, crop height, crop
@@ -67,8 +67,8 @@ pub struct RollDetection {
     /// Roll medians. `None` if fewer than 4 frames have a geometry: then
     /// there is no consensus.
     pub medians: Option<RollMedians>,
-    /// Median film base color (linear RGB) of the frames with a high
-    /// confidence. `None` if no frame reaches this confidence.
+    /// Median rebate color (linear RGB) of the frames, less the outliers.
+    /// `None` if no frame gives a rebate color.
     pub film_base: Option<[f32; CHANNELS]>,
 }
 
@@ -197,7 +197,11 @@ fn run_roll(
             masks: keep_masks.then_some(masks),
         })
     });
-    let film_base = roll_film_base(&first);
+    let film_base = roll_film_base(&first, 0.0);
+    // The second-pass masks need a base close to the base of each frame. On
+    // real scans the base of a frame moves a little from the roll median, and
+    // the masks get worse, so only reliable frames give this base.
+    let second_pass_base = roll_film_base(&first, RELIABLE_CONFIDENCE);
     let holder = roll_holder(&first);
     let (mut frames, mut masks): (Vec<Option<FrameGeometry>>, Vec<Option<FrameMasks>>) = first
         .into_iter()
@@ -209,7 +213,7 @@ fn run_roll(
 
     let local = local_medians(&frames);
     let estimates = |index: usize| RollEstimates {
-        film_base,
+        film_base: second_pass_base,
         holder: holder.as_ref(),
         crop: local[index].map(|local| crop_of(local.values)),
         edges: local[index].map(|local| expected_edges(local.edges, frames[index].as_ref())),
@@ -264,15 +268,20 @@ fn run_parallel<T: Send>(
         .collect()
 }
 
-/// Median film base color of the frames with a high confidence.
-fn roll_film_base(first: &[Option<FirstPass>]) -> Option<[f32; CHANNELS]> {
+/// Film base color of the roll: the median rebate color of the frames with
+/// at least `min_confidence`, less the outliers. The rebate color does not
+/// depend on the crop geometry: on real scans it is correct also on frames
+/// with a low confidence.
+fn roll_film_base(first: &[Option<FirstPass>], min_confidence: f32) -> Option<[f32; CHANNELS]> {
     let colors: Vec<[f32; CHANNELS]> = first
         .iter()
         .flatten()
-        .filter(|pass| pass.geometry.confidence >= RELIABLE_CONFIDENCE)
+        .filter(|pass| pass.geometry.confidence >= min_confidence)
         .filter_map(|pass| pass.film_base)
         .collect();
-    (!colors.is_empty()).then(|| column_medians(&colors))
+    FilmBase::from_frame_samples(&colors)
+        .ok()
+        .map(|base| base.channels())
 }
 
 /// Pixel-wise median of the holder masks: a pixel is marked if more than
@@ -668,6 +677,31 @@ mod tests {
         let first = [pass(&[0, 1]), pass(&[0]), pass(&[0, 2])];
         let holder = roll_holder(&first).unwrap();
         assert_eq!(holder, Mask::from_fn(2, 2, |index| index == 0));
+    }
+
+    #[test]
+    fn roll_film_base_uses_low_confidence_frames_and_drops_outliers() {
+        let pass = |film_base: Option<[f32; CHANNELS]>| {
+            let mut geometry = frame(0.0, CROP).unwrap();
+            geometry.confidence = 0.1;
+            Some(FirstPass {
+                geometry,
+                film_base,
+                holder: None,
+                masks: None,
+            })
+        };
+        let base = [0.2, 0.3, 0.4];
+        let first = [
+            pass(Some(base)),
+            pass(Some(base)),
+            pass(None),
+            pass(Some(base)),
+            pass(Some([0.9, 0.9, 0.9])),
+        ];
+        assert_eq!(roll_film_base(&first, 0.0), Some(base));
+        assert_eq!(roll_film_base(&first, RELIABLE_CONFIDENCE), None);
+        assert_eq!(roll_film_base(&[pass(None)], 0.0), None);
     }
 
     #[test]

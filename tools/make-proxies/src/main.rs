@@ -112,6 +112,7 @@ fn make_proxy(input: &Path, frames_dir: &Path, name: &str, long_side: usize) -> 
             .map(|file| file.to_string_lossy().into_owned())
             .unwrap_or_default(),
         camera_to_xyz: (frame.camera_to_xyz * Matrix3::diagonal([headroom; 3])).0,
+        exposure: decoded.source_info.exposure,
     };
     inverso_testdata::write_json(&frames_dir.join(format!("{name}.json")), &info)?;
     tracing::info!(%name, source = %input.display(), width = proxy.width(), height = proxy.height(), "wrote proxy");

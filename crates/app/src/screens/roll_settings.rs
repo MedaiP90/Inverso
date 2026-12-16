@@ -1,5 +1,8 @@
 //! New roll dialog: import of the scan files and the roll settings (film
-//! type and its B&W settings, format, flat field, inner margin).
+//! type and its B&W settings, format, flat field, inner margin, advanced
+//! detection parameters).
+
+mod advanced;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -11,6 +14,7 @@ use iced::{Center, Element, Fill, Task};
 use inverso_engine::{DecodeWarning, DetectParams, SourceKind};
 use inverso_project::{BwOutput, BwSource, FilmFormat, FilmType, Frame, PROJECT_FILE_NAME, Roll};
 
+use self::advanced::Advanced;
 use super::{Action, Destination, Project};
 use crate::import::{Import, import};
 use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, readout, rule, section_label};
@@ -47,6 +51,7 @@ pub struct State {
     /// The folder for the project file, chosen by the user when the scans
     /// come from more than one folder.
     project_folder: Option<Folder>,
+    advanced: Advanced,
 }
 
 /// A scan folder in the project folder list.
@@ -71,6 +76,7 @@ impl Default for State {
             flat_field: None,
             inner_margin: format!("{:.1}", DetectParams::default().inner_margin * 100.0),
             project_folder: None,
+            advanced: Advanced::default(),
         }
     }
 }
@@ -94,6 +100,10 @@ pub enum Message {
     ClearFlatField,
     InnerMarginChanged(String),
     ProjectFolderSelected(Folder),
+    ToggleAdvanced,
+    /// New text of the advanced field at this index.
+    AdvancedChanged(usize, String),
+    ResetAdvanced,
     Analyze,
 }
 
@@ -180,6 +190,18 @@ impl State {
                 self.project_folder = Some(folder);
                 Action::None
             }
+            Message::ToggleAdvanced => {
+                self.advanced.toggle();
+                Action::None
+            }
+            Message::AdvancedChanged(index, value) => {
+                self.advanced.set(index, value);
+                Action::None
+            }
+            Message::ResetAdvanced => {
+                self.advanced.reset();
+                Action::None
+            }
             Message::Analyze => match self.project() {
                 Some(project) => Action::Analyze(Box::new(project)),
                 None => Action::None,
@@ -214,6 +236,7 @@ impl State {
         roll.bw_output = self.bw_output;
         roll.flat_field = self.flat_field.clone();
         roll.detect_params.inner_margin = inner_margin;
+        self.advanced.apply(self.film, &mut roll.detect_params)?;
         Some(Project { roll, file })
     }
 
@@ -278,6 +301,8 @@ impl State {
                 rule(),
                 section_label("Flat field"),
                 self.flat_field_view(),
+                rule(),
+                self.advanced.view(self.film),
             ]
             .spacing(12)
             .padding(iced::Padding::ZERO.bottom(12)),

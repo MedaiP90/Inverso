@@ -201,7 +201,7 @@ impl Engine {
         if stats.is_empty() {
             return Err(EngineError::AllFramesFailed(failures));
         }
-        let reference_exposure = reference_exposure(stats.iter().map(|(_, frame)| frame));
+        let reference_exposure = reference_exposure(stats.iter().map(|(_, frame)| frame.exposure));
         for (_, frame) in &mut stats {
             frame.normalize_exposure(reference_exposure);
         }
@@ -644,7 +644,7 @@ fn roll_film_base(
             Some(rebate) => log_base_difference(&area, &rebate),
             None => tracing::warn!(
                 area = ?area.values(),
-                "no frame gives a reliable rebate color to compare with the film base area"
+                "no frame gives a rebate color to compare with the film base area"
             ),
         }
         return Ok(area);
@@ -653,7 +653,7 @@ fn roll_film_base(
         return Ok(rebate);
     }
     tracing::warn!(
-        "no frame gives a reliable rebate color: the film base (or slide black point) comes \
+        "no frame gives a rebate color: the film base (or slide black point) comes \
          from a percentile of each frame"
     );
     Ok(FilmBase::from_frame_samples(&samples)?)

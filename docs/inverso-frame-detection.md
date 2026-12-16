@@ -328,7 +328,7 @@ All scans of one roll use the same setup. The pipeline uses this to correct bad 
 
 After the first pass on the full roll, the pipeline has two roll estimates:
 
-1. **Film base color**: the median of the rebate colors of all frames with confidence ≥ 0.8.
+1. **Film base color**: the median of the rebate colors of all frames, less the outliers (3 × MAD). This is the film base of the inversion (D-139). The second pass gets only the median of the frames with confidence ≥ 0.8, because the base of each frame moves a little from the roll median and the second-pass masks need a close base.
 2. **Holder mask**: the pixel-wise median of the holder masks of all frames. With a fixed setup, the holder stays in the same position.
 
 The pipeline then runs steps 5.1a to 5.12 a second time on the frames with confidence < 0.8, with these two estimates as input. The roll estimates make the detection more stable on underexposed and overexposed frames.
@@ -356,7 +356,7 @@ The pipeline then runs steps 5.1a to 5.12 a second time on the frames with confi
 
 ## 9. Parameters
 
-All parameters are in the roll settings file. The UI does not show them by default. An "Advanced" panel can show them.
+All parameters are in the roll settings file. The UI does not show them by default. The "Advanced detection" section of the new roll dialog shows the parameters that a user can understand (D-141); the others keep their defaults.
 
 | Parameter | Default | Unit |
 |---|---|---|

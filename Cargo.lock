@@ -1954,6 +1954,7 @@ dependencies = [
  "image",
  "inverso-core",
  "inverso-detect",
+ "inverso-engine",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
