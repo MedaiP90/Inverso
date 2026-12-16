@@ -99,6 +99,8 @@ fn help_lists_the_convert_options() {
         "--rotate",
         "--no-detect",
         "--jobs",
+        "--bw-output",
+        "--bw-channel",
     ] {
         assert!(text.contains(option), "{option} missing in:\n{text}");
     }
@@ -119,7 +121,7 @@ fn invalid_or_unsupported_type_exits_with_2() {
     let output = cli()
         .arg("convert")
         .arg(&scans)
-        .args(["--type", "bw", "--out"])
+        .args(["--type", "e6", "--out"])
         .arg(&out)
         .assert()
         .code(2);
@@ -146,7 +148,7 @@ fn folder_of_negatives_converts_all_frames() {
 
     assert_eq!(tif_count(&out), FRAME_COUNT);
     let text = fs::read_to_string(&project).unwrap();
-    assert!(text.contains("[c41]"), "{text}");
+    assert!(text.contains("[negative]"), "{text}");
     assert!(text.contains("[frames.geometry]"), "{text}");
     assert!(text.contains("[detect_params]"), "{text}");
     // Weak sides alone give no "Check" badge, and a roll of 3 frames is too
@@ -164,6 +166,43 @@ fn folder_of_negatives_converts_all_frames() {
         .assert()
         .code(0);
     assert_eq!(tif_count(&again), FRAME_COUNT);
+}
+
+#[test]
+fn bw_roll_converts_with_its_settings() {
+    let dir = test_dir("bw");
+    let scans = write_roll(&dir);
+    let out = dir.join("positives");
+    let project = dir.join("roll.inverso.toml");
+
+    cli()
+        .arg("convert")
+        .arg(&scans)
+        .args([
+            "--type",
+            "bw",
+            "--bw-output",
+            "rgb",
+            "--bw-channel",
+            "green",
+        ])
+        .arg("--out")
+        .arg(&out)
+        .arg("--save-project")
+        .arg(&project)
+        .assert()
+        .code(0);
+
+    assert_eq!(tif_count(&out), FRAME_COUNT);
+    let text = fs::read_to_string(&project).unwrap();
+    for expected in [
+        "film = \"bw\"",
+        "bw_output = \"rgb\"",
+        "bw_source = \"green\"",
+        "[negative.end_points]",
+    ] {
+        assert!(text.contains(expected), "{expected} is not in {text}");
+    }
 }
 
 #[test]

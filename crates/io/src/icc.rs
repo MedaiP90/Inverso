@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 
 use inverso_core::color::{BRADFORD_D50_TO_D65, SRGB_TO_XYZ, srgb_decode};
 use inverso_core::{Matrix3, OutputColorSpace};
-use lcms2::{ColorSpaceSignature, Profile, Tag, TagSignature, ToneCurve};
+use lcms2::{CIExyY, ColorSpaceSignature, Profile, Tag, TagSignature, ToneCurve};
 
 use crate::DecodeError;
 
@@ -118,19 +118,43 @@ fn colorant(profile: &Profile, tag: TagSignature) -> Option<[f32; 3]> {
     }
 }
 
-/// ICC profile bytes of an output color space, made once per space.
+/// White point of the gray output profiles: D65, the white of the output
+/// color spaces.
+const D65_XYY: CIExyY = CIExyY {
+    x: 0.3127,
+    y: 0.3290,
+    Y: 1.0,
+};
+
+/// Makes one output profile.
+type MakeProfile = fn() -> Result<Profile, lcms2::Error>;
+
+/// ICC profile bytes of an output color space, made once per space: the
+/// RGB profile, or with `gray` a gray profile with the same transfer curve.
 ///
 /// # Errors
 ///
-/// Returns the `lcms2` error if the profile cannot be serialized.
-pub(crate) fn output_profile(space: OutputColorSpace) -> Result<&'static [u8], lcms2::Error> {
+/// Returns the `lcms2` error if the profile cannot be made or serialized.
+pub(crate) fn output_profile(
+    space: OutputColorSpace,
+    gray: bool,
+) -> Result<&'static [u8], lcms2::Error> {
     static SRGB: OnceLock<Vec<u8>> = OnceLock::new();
-    let (cache, make): (&OnceLock<Vec<u8>>, fn() -> Profile) = match space {
-        OutputColorSpace::Srgb => (&SRGB, Profile::new_srgb),
+    static SRGB_GRAY: OnceLock<Vec<u8>> = OnceLock::new();
+    let (cache, make): (&OnceLock<Vec<u8>>, MakeProfile) = match (space, gray) {
+        (OutputColorSpace::Srgb, false) => (&SRGB, || Ok(Profile::new_srgb())),
+        (OutputColorSpace::Srgb, true) => (&SRGB_GRAY, srgb_gray),
     };
     if let Some(bytes) = cache.get() {
         return Ok(bytes);
     }
-    let bytes = make().icc()?;
+    let bytes = make()?.icc()?;
     Ok(cache.get_or_init(|| bytes))
+}
+
+/// Gray profile with the sRGB transfer curve (ICC parametric curve type 4).
+fn srgb_gray() -> Result<Profile, lcms2::Error> {
+    let curve =
+        ToneCurve::new_parametric(4, &[2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045])?;
+    Profile::new_gray(&D65_XYY, &curve)
 }

@@ -330,7 +330,7 @@ mod tests {
         let Event::Done(Ok(analyzed)) = last else {
             panic!("the stream must end with the roll: {last:?}");
         };
-        assert!(analyzed.roll.c41.is_some());
+        assert!(analyzed.roll.negative.is_some());
         assert_eq!(analyzed.thumbnails.len(), 2);
         assert!(analyzed.failures.is_empty());
         std::fs::remove_dir_all(dir).unwrap();

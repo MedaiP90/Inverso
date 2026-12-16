@@ -1,19 +1,22 @@
 //! Color pipeline math, shared image types, and processing parameters.
 
-pub mod c41;
+pub mod bw;
+pub mod channels;
 pub mod color;
 pub mod corrections;
 pub mod density;
 pub mod film_base;
 pub mod flat_field;
 pub mod image;
+pub mod negative;
 pub mod output;
 pub mod resample;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 pub mod tone_curve;
 
-pub use c41::C41Params;
+pub use bw::BwSource;
+pub use channels::{EndPoints, PerChannel};
 pub use color::Matrix3;
 pub use corrections::{Corrections, EXPOSURE_RANGE, WHITE_BALANCE_RANGE};
 pub use density::{
@@ -25,6 +28,7 @@ pub use film_base::{
 };
 pub use flat_field::{FlatField, FlatFieldError};
 pub use image::{CHANNELS, CameraImage, ImageError, LinearImage};
+pub use negative::NegativeParams;
 pub use output::{OutputColorSpace, OutputTransform};
 pub use resample::{NormRect, crop_rotate, downscale, rotate_cw90};
 pub use tone_curve::{CurvePoint, FilmicCurve, ToneCurve, ToneLut};

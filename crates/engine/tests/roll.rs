@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use inverso_core::color::srgb_encode;
 use inverso_core::test_utils::{gradient_positive, synthetic_negative};
 use inverso_core::{
-    DensityRange, FilmBase, FilmicCurve, LinearImage, NormRect, OutputColorSpace, ToneCurve,
-    crop_rotate,
+    DensityRange, EndPoints, FilmBase, FilmicCurve, LinearImage, NormRect, OutputColorSpace,
+    ToneCurve, crop_rotate,
 };
 use inverso_engine::{Engine, EngineError, EngineOptions, FrameError, RenderSize, Step};
 use inverso_io::TiffOptions;
-use inverso_project::{FilmFormat, FilmType, Frame, Roll};
+use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, Roll};
 
 const EXPOSURES: [f32; 3] = [1.0, 0.8, 0.6];
 /// Scan size, and the size of the holder opening and of the image area
@@ -56,7 +56,7 @@ fn scan(negative: &LinearImage, base: &FilmBase) -> LinearImage {
         .flat_map(|y| (0..SCAN.0).map(move |x| (x, y)))
         .flat_map(|(x, y)| match inside(x, y, IMAGE) {
             Some((u, v)) => negative.pixel(u, v).unwrap(),
-            None if inside(x, y, OPENING).is_some() => base.rgb(),
+            None if inside(x, y, OPENING).is_some() => base.channels(),
             None => [HOLDER; 3],
         })
         .collect();
@@ -66,12 +66,18 @@ fn scan(negative: &LinearImage, base: &FilmBase) -> LinearImage {
 /// Writes one synthetic scan per exposure as an sRGB TIFF and returns a
 /// roll of them with a curve that is the identity.
 fn negative_roll(dir: &Path) -> Roll {
-    let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
     let ranges = [
         DensityRange::new(0.1, 1.9),
         DensityRange::new(0.15, 2.1),
         DensityRange::new(0.2, 2.5),
     ];
+    roll_of(dir, FilmType::C41, ranges)
+}
+
+/// Same as [`negative_roll`] for any film type and channel ranges. The film
+/// base is tinted, also for B&W film (a tinted base or a chromogenic dye).
+fn roll_of(dir: &Path, film: FilmType, ranges: [DensityRange; 3]) -> Roll {
+    let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
     let frames = EXPOSURES
         .iter()
         .enumerate()
@@ -89,7 +95,7 @@ fn negative_roll(dir: &Path) -> Roll {
             Frame::new(i as u32 + 1, path)
         })
         .collect();
-    let mut roll = Roll::new(FilmType::C41, FilmFormat::Mm35, frames);
+    let mut roll = Roll::new(film, FilmFormat::Mm35, frames);
     roll.curve = ToneCurve {
         filmic: FilmicCurve {
             contrast: 1.0,
@@ -144,7 +150,7 @@ fn analyze_then_export_restores_the_positives_without_a_manual_crop() {
             "{geometry:?}"
         );
     }
-    let base = roll.c41.unwrap().film_base.rgb();
+    let base = roll.negative.unwrap().film_base.channels();
     for (found, expected) in base.iter().zip([0.8, 0.5, 0.3]) {
         assert!(
             (found / expected).log10().abs() < 0.01,
@@ -153,7 +159,7 @@ fn analyze_then_export_restores_the_positives_without_a_manual_crop() {
     }
     // Each frame has its own automatic end points, which level out the
     // exposure differences. One set of end points for all frames keeps them.
-    roll.end_points = Some(roll.c41.unwrap().end_points);
+    roll.end_points = Some(roll.negative.unwrap().end_points);
     let out_dir = dir.join("out");
     let report = engine
         .export(&roll, &[0, 1, 2], &out_dir, |_| {}, &AtomicBool::new(false))
@@ -174,6 +180,50 @@ fn analyze_then_export_restores_the_positives_without_a_manual_crop() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+fn samples_per_pixel(path: &Path) -> u32 {
+    let mut decoder = tiff::decoder::Decoder::new(fs::File::open(path).unwrap()).unwrap();
+    decoder
+        .get_tag_u32(tiff::tags::Tag::SamplesPerPixel)
+        .unwrap()
+}
+
+#[test]
+fn bw_roll_exports_gray_files_that_restore_the_positives() {
+    let dir = test_dir("bw");
+    // A B&W negative has the same density on all channels.
+    let mut roll = roll_of(&dir, FilmType::Bw, [DensityRange::new(0.1, 1.9); 3]);
+    let engine = Engine::default();
+
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    let params = roll.negative.unwrap();
+    assert!(params.film_base.is_gray() && params.end_points.is_gray());
+    roll.end_points = Some(params.end_points);
+    let gray = engine
+        .export(&roll, &[0, 1, 2], &dir.join("gray"), |_| {}, &no_cancel())
+        .unwrap();
+    roll.bw_output = BwOutput::Rgb;
+    let rgb = engine
+        .export(&roll, &[0], &dir.join("rgb"), |_| {}, &no_cancel())
+        .unwrap();
+
+    for (path, &exposure) in gray.written.iter().zip(&EXPOSURES) {
+        assert_eq!(samples_per_pixel(path), 1, "{}", path.display());
+        let exported = inverso_io::decode(path).unwrap().camera_image.image;
+        let error = mean_error(&exported, &positive(exposure));
+        assert!(error < 0.02, "{}: mean error {error}", path.display());
+    }
+    assert_eq!(samples_per_pixel(&rgb.written[0]), 3);
+    let exported = inverso_io::decode(&rgb.written[0])
+        .unwrap()
+        .camera_image
+        .image;
+    let error = mean_error(&exported, &positive(EXPOSURES[0]));
+    assert!(error < 0.02, "RGB export: mean error {error}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_sampled_film_base_changes_only_the_frames_that_use_it() {
     let dir = test_dir("sample-base");
@@ -182,7 +232,7 @@ fn a_sampled_film_base_changes_only_the_frames_that_use_it() {
     engine
         .analyze(&mut roll, None, |_| {}, &no_cancel())
         .unwrap();
-    let automatic = roll.c41.unwrap().film_base;
+    let automatic = roll.negative.unwrap().film_base;
     // A strip of rebate between the holder opening and the image area.
     let rebate = NormRect {
         x: 55.0 / SCAN.0 as f32,
@@ -200,7 +250,7 @@ fn a_sampled_film_base_changes_only_the_frames_that_use_it() {
     let sampled = engine.sample_film_base(&roll, 0, rebate).unwrap();
     let in_image = engine.sample_film_base(&roll, 0, image_area).unwrap();
 
-    for (found, expected) in sampled.rgb().iter().zip([0.8, 0.5, 0.3]) {
+    for (found, expected) in sampled.channels().iter().zip([0.8, 0.5, 0.3]) {
         assert!(
             (found / expected).log10().abs() < 0.01,
             "sampled {sampled:?}"
@@ -231,7 +281,7 @@ fn manual_end_points_change_only_the_frames_that_use_them() {
     engine
         .analyze(&mut roll, None, |_| {}, &no_cancel())
         .unwrap();
-    let automatic = roll.c41.unwrap().end_points;
+    let automatic = roll.negative.unwrap().end_points.channels();
     let render = |roll: &Roll, index: usize| {
         engine
             .render_with_histogram(roll, index, RenderSize::LongSide(100))
@@ -248,7 +298,7 @@ fn manual_end_points_change_only_the_frames_that_use_them() {
 
     let mut points = automatic;
     points[0].end -= 0.3;
-    roll.frames[0].overrides.end_points = Some(points);
+    roll.frames[0].overrides.end_points = Some(EndPoints::Rgb(points));
 
     assert_ne!(
         render(&roll, 0).0.image.pixel(30, 30),
@@ -273,7 +323,7 @@ fn each_frame_gets_end_points_at_the_ends_of_its_own_histogram() {
         let (_, histogram) = engine
             .render_with_histogram(&roll, index, RenderSize::LongSide(200))
             .unwrap();
-        for (channel, range) in points.iter().enumerate() {
+        for (channel, range) in points.channels().iter().enumerate() {
             let low = histogram.percentile(channel, percentiles.low).unwrap();
             let high = histogram.percentile(channel, percentiles.high).unwrap();
             assert!(
@@ -420,7 +470,7 @@ fn a_missing_frame_does_not_stop_the_analysis() {
     assert_eq!(failures.len(), 1);
     assert_eq!(failures[0].index, 3);
     assert!(matches!(failures[0].error, FrameError::Decode(_)));
-    assert!(roll.c41.is_some());
+    assert!(roll.negative.is_some());
     let progress = progress.into_inner().unwrap();
     let decoded = progress.iter().filter(|p| p.step == Step::Decode);
     assert_eq!(decoded.map(|p| p.done).max(), Some(4));
@@ -485,7 +535,7 @@ fn cancel_stops_the_analysis_after_the_current_frame() {
 
     assert!(matches!(result, Err(EngineError::Cancelled)));
     assert_eq!(decoded.into_inner().unwrap(), 1);
-    assert!(roll.c41.is_none());
+    assert!(roll.negative.is_none());
     assert!(
         roll.frames
             .iter()

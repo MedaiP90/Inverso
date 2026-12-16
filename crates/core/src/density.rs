@@ -4,6 +4,7 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::channels::EndPoints;
 use crate::film_base::FilmBase;
 use crate::image::{CHANNELS, LinearImage};
 
@@ -74,13 +75,14 @@ impl Default for EndPointPercentiles {
 
 /// Converts a negative to per-channel density: `-log10(value / base)`.
 pub fn density(image: &LinearImage, base: &FilmBase) -> LinearImage {
-    let base = base.rgb();
+    let base = base.channels();
     image.map_channels(|c, value| -(value / base[c]).max(MIN_TRANSMISSION).log10())
 }
 
 /// Normalizes each density channel between its end points. The result is
 /// not clamped, so the tone curve gets the values outside 0.0–1.0 too.
-pub fn normalize(density: &LinearImage, ranges: &[DensityRange; CHANNELS]) -> LinearImage {
+pub fn normalize(density: &LinearImage, ranges: &EndPoints) -> LinearImage {
+    let ranges = ranges.channels();
     density.map_channels(|c, value| ranges[c].normalize(value))
 }
 
@@ -249,7 +251,7 @@ mod tests {
         let positive = frame(1.0);
         let negative = synthetic_negative(&positive, &base(), &ranges());
 
-        let restored = normalize(&density(&negative, &base()), &ranges());
+        let restored = normalize(&density(&negative, &base()), &EndPoints::Rgb(ranges()));
 
         for (value, expected) in restored.rows().flatten().zip(positive.rows().flatten()) {
             assert!((value - expected).abs() < 1e-4, "{value} vs {expected}");
@@ -276,7 +278,7 @@ mod tests {
             .end_points(EndPointPercentiles::default())
             .unwrap();
 
-        let normalized = normalize(&densities[1], &end_points);
+        let normalized = normalize(&densities[1], &EndPoints::Rgb(end_points));
 
         // Mid gray of the gradient.
         let gray = normalized.pixel(35, 20).unwrap();

@@ -5,9 +5,9 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use inverso_core::{LinearImage, OutputColorSpace};
+use inverso_core::{CHANNELS, LinearImage, OutputColorSpace};
 use tiff::TiffError;
-use tiff::encoder::colortype::RGB16;
+use tiff::encoder::colortype::{ColorType, Gray16, RGB16};
 use tiff::encoder::{Compression, DeflateLevel, Predictor, TiffEncoder};
 use tiff::tags::Tag;
 
@@ -64,10 +64,15 @@ pub enum TiffCompression {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TiffOptions {
     pub compression: TiffCompression,
+    /// Write one gray sample per pixel (the first channel of the image)
+    /// with a gray ICC profile, for B&W film. The image must have equal
+    /// channels.
+    pub gray: bool,
 }
 
 /// Writes the final image as a 16-bit RGB TIFF with the ICC profile of
-/// `color_space` embedded.
+/// `color_space` embedded, or as a 16-bit gray TIFF with a gray profile of
+/// the same transfer curve (see [`TiffOptions::gray`]).
 ///
 /// `image` holds encoded output values in 0.0–1.0 (the result of
 /// [`OutputTransform::render`](inverso_core::OutputTransform::render)).
@@ -97,11 +102,12 @@ pub fn export_tiff16(
             path: path.to_owned(),
         });
     }
-    let profile = icc::output_profile(color_space).map_err(|source| ExportError::Profile {
-        space: color_space,
-        source,
-    })?;
-    let data = quantize(image);
+    let profile =
+        icc::output_profile(color_space, options.gray).map_err(|source| ExportError::Profile {
+            space: color_space,
+            source,
+        })?;
+    let data = quantize(image, if options.gray { CHANNELS } else { 1 });
     let encode_error = |source| ExportError::Encode {
         path: path.to_owned(),
         source,
@@ -124,21 +130,35 @@ pub fn export_tiff16(
             .map_err(encode_error)?
             .with_compression(compression)
             .with_predictor(predictor);
-        let mut tiff = encoder
-            .new_image::<RGB16>(width, height)
-            .map_err(encode_error)?;
-        tiff.encoder()
-            .write_tag(Tag::IccProfile, profile)
-            .map_err(encode_error)?;
-        tiff.write_data(&data).map_err(encode_error)
+        if options.gray {
+            write_image::<Gray16>(&mut encoder, width, height, profile, &data)
+        } else {
+            write_image::<RGB16>(&mut encoder, width, height, profile, &data)
+        }
+        .map_err(encode_error)
     })
 }
 
-/// Converts 0.0–1.0 values to `u16` with rounding. NaN becomes 0.
-fn quantize(image: &LinearImage) -> Vec<u16> {
+/// Writes one image of color type `C` with its ICC profile.
+fn write_image<C: ColorType<Inner = u16>>(
+    encoder: &mut TiffEncoder<&mut BufWriter<File>>,
+    width: u32,
+    height: u32,
+    profile: &[u8],
+    data: &[u16],
+) -> Result<(), TiffError> {
+    let mut tiff = encoder.new_image::<C>(width, height)?;
+    tiff.encoder().write_tag(Tag::IccProfile, profile)?;
+    tiff.write_data(data)
+}
+
+/// Converts 0.0–1.0 values to `u16` with rounding. NaN becomes 0. A `step`
+/// of 3 keeps only the first channel of each pixel.
+fn quantize(image: &LinearImage, step: usize) -> Vec<u16> {
     image
         .rows()
         .flatten()
+        .step_by(step)
         .map(|&value| (value.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16)
         .collect()
 }
@@ -267,7 +287,10 @@ mod tests {
                 OutputColorSpace::Srgb,
                 &path,
                 &[],
-                TiffOptions { compression },
+                TiffOptions {
+                    compression,
+                    gray: false,
+                },
             )
             .unwrap();
 
@@ -294,6 +317,39 @@ mod tests {
             3,
             "no temporary file stays"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn gray_file_has_one_sample_per_pixel_and_a_gray_profile() {
+        let dir = test_dir("gray");
+        let path = dir.join("gray.tif");
+        let gray = LinearImage::try_new(2, 1, vec![0.25, 0.25, 0.25, 1.0, 1.0, 1.0]).unwrap();
+        let options = TiffOptions {
+            gray: true,
+            ..TiffOptions::default()
+        };
+
+        export_tiff16(&gray, OutputColorSpace::Srgb, &path, &[], options).unwrap();
+
+        let mut decoder = Decoder::new(File::open(&path).unwrap()).unwrap();
+        assert_eq!(decoder.get_tag_u32(Tag::SamplesPerPixel).unwrap(), 1);
+        let icc = decoder.get_tag_u8_vec(Tag::IccProfile).unwrap();
+        assert_eq!(
+            Profile::new_icc(&icc).unwrap().color_space(),
+            ColorSpaceSignature::GrayData
+        );
+        // The gray curve is the sRGB transfer curve of the RGB export.
+        let encoding = icc::ColorEncoding::from_icc(&path, &icc, 1).unwrap();
+        for encoded in [0.02, 0.2, 0.5, 0.9] {
+            let linear = encoding.curves[0].linearize(encoded);
+            let expected = inverso_core::color::srgb_decode(encoded);
+            assert!((linear - expected).abs() < 1e-3, "{linear} vs {expected}");
+        }
+        let DecodingResult::U16(pixels) = decoder.read_image().unwrap() else {
+            panic!("the image is not 16-bit");
+        };
+        assert_eq!(pixels, [16384, 65535]);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -351,8 +407,8 @@ mod tests {
 
     #[test]
     fn profile_is_made_once() {
-        let first = icc::output_profile(OutputColorSpace::Srgb).unwrap();
-        let second = icc::output_profile(OutputColorSpace::Srgb).unwrap();
+        let first = icc::output_profile(OutputColorSpace::Srgb, false).unwrap();
+        let second = icc::output_profile(OutputColorSpace::Srgb, false).unwrap();
         assert!(std::ptr::eq(first, second));
     }
 }

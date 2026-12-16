@@ -11,7 +11,7 @@ use crate::roll::Roll;
 pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 
 /// Version of the project file format that this code writes and reads.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Error of the project file save and load.
 #[derive(Debug, thiserror::Error)]
@@ -139,7 +139,10 @@ fn migrate(file: &mut toml::Table, version: u32) {
     // optional fields, so an older file keeps all its data: a stored
     // analysis stays valid, its frames have no detected crop and no
     // overrides. Older versions of Inverso refuse version 3, because their
-    // save would drop the overrides.
+    // save would drop the overrides. Version 4 adds B&W rolls: gray film
+    // bases and end points, and the analysis key `negative` (`c41` before,
+    // still read). Older versions refuse it, because they cannot read gray
+    // values and would drop the analysis.
     if version < SCHEMA_VERSION {
         file.insert("schema_version".into(), i64::from(SCHEMA_VERSION).into());
     }
@@ -199,7 +202,7 @@ fn normalize(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::{C41Params, CurvePoint, DensityRange, FilmBase, NormRect};
+    use inverso_core::{CurvePoint, DensityRange, EndPoints, FilmBase, NegativeParams, NormRect};
     use inverso_detect::{ConfidenceFactors, DetectionFlag, FrameGeometry, RollMedians, Side};
 
     use super::*;
@@ -269,8 +272,8 @@ mod tests {
             rotation: 0.1,
             ..CropOffset::default()
         });
-        roll.frames[0].auto_end_points = Some([DensityRange::new(0.05, 1.7); 3]);
-        roll.end_points = Some([DensityRange::new(0.12, 1.8); 3]);
+        roll.frames[0].auto_end_points = Some(EndPoints::Rgb([DensityRange::new(0.05, 1.7); 3]));
+        roll.end_points = Some(EndPoints::Rgb([DensityRange::new(0.12, 1.8); 3]));
         roll.frames[1].overrides = FrameOverrides {
             rotation: Some(0.3),
             crop: Some(crop),
@@ -279,7 +282,7 @@ mod tests {
             temperature: Some(0.1),
             tint: Some(-0.1),
             film_base: Some(FilmBase::try_new([0.75, 0.5, 0.25]).unwrap()),
-            end_points: Some([DensityRange::new(0.2, 2.0); 3]),
+            end_points: Some(EndPoints::Rgb([DensityRange::new(0.2, 2.0); 3])),
             curve: Some(inverso_core::ToneCurve {
                 filmic: inverso_core::FilmicCurve {
                     contrast: 2.5,
@@ -290,13 +293,13 @@ mod tests {
             dust_removal: Some(false),
             dust_corrections: Some(DustCorrections::default()),
         };
-        roll.c41 = Some(C41Params {
+        roll.negative = Some(NegativeParams {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
-            end_points: [
+            end_points: EndPoints::Rgb([
                 DensityRange::new(0.1, 1.9),
                 DensityRange::new(0.15, 2.1),
                 DensityRange::new(0.2, 2.5),
-            ],
+            ]),
             reference_exposure: Some(0.004),
         });
         roll
@@ -311,7 +314,7 @@ mod tests {
         save(&roll, &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
-        assert!(text.starts_with("schema_version = 3\n"), "{text}");
+        assert!(text.starts_with("schema_version = 4\n"), "{text}");
         assert!(text.contains("source = \"scans/001.raf\""), "{text}");
         assert!(text.contains("flat_field = \"../flat.raf\""), "{text}");
         assert!(text.contains("rotation = -0.5"), "{text}");
@@ -338,7 +341,7 @@ mod tests {
         let roll = load(&path).unwrap();
 
         assert_eq!(roll.rotation, 0.5);
-        assert!(roll.crop.is_some() && roll.c41.is_some());
+        assert!(roll.crop.is_some() && roll.negative.is_some());
         assert_eq!(roll.frames[0].source, dir.join("scans/001.raf"));
         assert_eq!(roll.frames[0].geometry, None);
         assert_eq!(roll.detect_params, inverso_detect::DetectParams::default());
@@ -346,7 +349,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 3\n")
+                .starts_with("schema_version = 4\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -369,7 +372,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 3\n")
+                .starts_with("schema_version = 4\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -414,14 +417,14 @@ mod tests {
     fn load_refuses_a_newer_schema_version() {
         let dir = test_dir("future");
         let path = dir.join(PROJECT_FILE_NAME);
-        fs::write(&path, "schema_version = 4\nnew_field = true\n").unwrap();
+        fs::write(&path, "schema_version = 5\nnew_field = true\n").unwrap();
 
         let result = load(&path);
 
         assert!(
             matches!(
                 result,
-                Err(ProjectError::UnsupportedVersion { found: 4, .. })
+                Err(ProjectError::UnsupportedVersion { found: 5, .. })
             ),
             "{result:?}"
         );
@@ -441,6 +444,41 @@ mod tests {
         .unwrap();
 
         assert!(matches!(load(&path), Err(ProjectError::Parse { .. })));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bw_roll_stores_gray_values_and_its_settings() {
+        let dir = test_dir("bw");
+        let path = dir.join(PROJECT_FILE_NAME);
+        let mut roll = Roll::new(
+            FilmType::Bw,
+            FilmFormat::Mm35,
+            vec![Frame::new(1, dir.join("1.raf"))],
+        );
+        roll.bw_source = inverso_core::BwSource::Green;
+        roll.bw_output = crate::BwOutput::Rgb;
+        roll.frames[0].overrides.film_base = Some(FilmBase::try_gray(0.45).unwrap());
+        roll.negative = Some(NegativeParams {
+            film_base: FilmBase::try_gray(0.5).unwrap(),
+            end_points: EndPoints::Gray(DensityRange::new(0.1, 1.4)),
+            reference_exposure: None,
+        });
+
+        save(&roll, &path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+
+        for expected in [
+            "film = \"bw\"",
+            "bw_source = \"green\"",
+            "bw_output = \"rgb\"",
+            "film_base = 0.5",
+            "film_base = 0.45",
+            "[negative.end_points]",
+        ] {
+            assert!(text.contains(expected), "{expected} is not in {text}");
+        }
+        assert_eq!(load(&path).unwrap(), roll);
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -1,5 +1,5 @@
 //! New roll dialog: import of the scan files and the roll settings (film
-//! type, format, flat field, inner margin).
+//! type and its B&W settings, format, flat field, inner margin).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -9,14 +9,16 @@ use iced::widget::{
 };
 use iced::{Center, Element, Fill, Task};
 use inverso_engine::{DecodeWarning, DetectParams, SourceKind};
-use inverso_project::{FilmFormat, FilmType, Frame, PROJECT_FILE_NAME, Roll};
+use inverso_project::{BwOutput, BwSource, FilmFormat, FilmType, Frame, PROJECT_FILE_NAME, Roll};
 
 use super::{Action, Destination, Project};
 use crate::import::{Import, import};
 use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, readout, rule, section_label};
 
 // Only the film types and formats that the processing supports.
-const FILM_TYPES: [FilmType; 1] = [FilmType::C41];
+const FILM_TYPES: [FilmType; 2] = [FilmType::C41, FilmType::Bw];
+const BW_SOURCES: [BwSource; 2] = [BwSource::Luminance, BwSource::Green];
+const BW_OUTPUTS: [BwOutput; 2] = [BwOutput::Gray, BwOutput::Rgb];
 const FILM_FORMATS: [FilmFormat; 1] = [FilmFormat::Mm35];
 
 /// Largest inner margin in percent. A larger margin removes too much of the image.
@@ -36,6 +38,9 @@ pub struct State {
     /// Messages for the files of the last imports that are not scans.
     skipped: Vec<String>,
     film: FilmType,
+    /// B&W settings; used only for a B&W film.
+    bw_source: BwSource,
+    bw_output: BwOutput,
     format: FilmFormat,
     flat_field: Option<PathBuf>,
     /// Inner margin in percent, as the user typed it.
@@ -61,6 +66,8 @@ impl Default for State {
             scans: BTreeMap::new(),
             skipped: Vec::new(),
             film: FilmType::default(),
+            bw_source: BwSource::default(),
+            bw_output: BwOutput::default(),
             format: FilmFormat::default(),
             flat_field: None,
             inner_margin: format!("{:.1}", DetectParams::default().inner_margin * 100.0),
@@ -79,6 +86,8 @@ pub enum Message {
     Imported(Import),
     ClearScans,
     FilmSelected(FilmType),
+    BwSourceSelected(BwSource),
+    BwOutputSelected(BwOutput),
     FormatSelected(FilmFormat),
     PickFlatField,
     /// Result of the flat-field dialog: `None` if the user cancelled it.
@@ -128,6 +137,14 @@ impl State {
             }
             Message::FilmSelected(film) => {
                 self.film = film;
+                Action::None
+            }
+            Message::BwSourceSelected(source) => {
+                self.bw_source = source;
+                Action::None
+            }
+            Message::BwOutputSelected(output) => {
+                self.bw_output = output;
                 Action::None
             }
             Message::FormatSelected(format) => {
@@ -194,6 +211,8 @@ impl State {
             return None;
         }
         let mut roll = Roll::new(self.film, self.format, frames);
+        roll.bw_source = self.bw_source;
+        roll.bw_output = self.bw_output;
         roll.flat_field = self.flat_field.clone();
         roll.detect_params.inner_margin = inner_margin;
         Some(Project { roll, file })
@@ -201,23 +220,34 @@ impl State {
 
     /// The new roll dialog.
     pub fn view(&self) -> Element<'_, Message> {
-        let mut roll = column![
-            field(
-                "Film type",
-                pick_list(FILM_TYPES, Some(self.film), Message::FilmSelected)
-            ),
+        let mut roll = column![field(
+            "Film type",
+            pick_list(FILM_TYPES, Some(self.film), Message::FilmSelected)
+        )]
+        .spacing(10);
+        if self.film.is_gray() {
+            roll = roll
+                .push(field(
+                    "B&W channel",
+                    pick_list(BW_SOURCES, Some(self.bw_source), Message::BwSourceSelected),
+                ))
+                .push(field(
+                    "Export as",
+                    pick_list(BW_OUTPUTS, Some(self.bw_output), Message::BwOutputSelected),
+                ));
+        }
+        roll = roll.extend([
             field(
                 "Format",
-                pick_list(FILM_FORMATS, Some(self.format), Message::FormatSelected)
+                pick_list(FILM_FORMATS, Some(self.format), Message::FormatSelected),
             ),
             field(
                 "Inner margin (%)",
                 text_input("1.5", &self.inner_margin)
                     .on_input(Message::InnerMarginChanged)
-                    .width(80)
+                    .width(80),
             ),
-        ]
-        .spacing(10);
+        ]);
         if self.inner_margin_fraction().is_none() {
             roll = roll.push(
                 text(format!(
@@ -432,6 +462,21 @@ mod tests {
                 .jpeg_warning()
                 .is_some_and(|warning| warning.starts_with("1 JPEG"))
         );
+    }
+
+    #[test]
+    fn bw_settings_go_into_the_roll() {
+        let mut state = State::default();
+        let _ = state.update(imported(&[("/roll/01.RAF", SourceKind::Raw)]));
+        let _ = state.update(Message::FilmSelected(FilmType::Bw));
+        let _ = state.update(Message::BwSourceSelected(BwSource::Green));
+        let _ = state.update(Message::BwOutputSelected(BwOutput::Rgb));
+
+        let roll = state.project().unwrap().roll;
+
+        assert_eq!(roll.film, FilmType::Bw);
+        assert_eq!(roll.bw_source, BwSource::Green);
+        assert_eq!(roll.bw_output, BwOutput::Rgb);
     }
 
     #[test]

@@ -20,7 +20,7 @@ pub fn synthetic_negative(
     base: &FilmBase,
     ranges: &[DensityRange; CHANNELS],
 ) -> LinearImage {
-    let base = base.rgb();
+    let base = base.channels();
     positive.map_channels(|c, value| {
         let range = ranges[c];
         base[c] * 10f32.powf(-(range.start + value * (range.end - range.start)))

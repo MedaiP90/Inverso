@@ -12,6 +12,7 @@
 
 use std::f32::consts::LOG10_2;
 
+use crate::channels::EndPoints;
 use crate::density::DensityRange;
 use crate::image::CHANNELS;
 
@@ -40,25 +41,36 @@ pub struct Corrections {
 }
 
 impl Corrections {
-    /// The end points that give the normalized values of `ranges` plus the
-    /// offsets of the corrections.
-    pub fn shift_end_points(&self, ranges: &[DensityRange; CHANNELS]) -> [DensityRange; CHANNELS] {
-        let offsets = self.density_offsets();
+    /// The end points that give the normalized values of `points` plus the
+    /// offsets of the corrections. Gray end points (B&W film) get only the
+    /// exposure, because white balance has no meaning without color.
+    pub fn shift_end_points(&self, points: &EndPoints) -> EndPoints {
+        let offsets = if points.is_gray() {
+            [self.exposure_density(); CHANNELS]
+        } else {
+            self.density_offsets()
+        };
+        let ranges = points.channels();
         let mean_span = (ranges.iter().map(span).sum::<f32>() / CHANNELS as f32).max(MIN_SPAN);
-        let mut shifted = *ranges;
+        let mut shifted = ranges;
         for (range, offset) in shifted.iter_mut().zip(offsets) {
             // A normalized offset `n` needs the range to move by `-n * span`.
             let shift = offset / mean_span * span(range);
             *range = DensityRange::new(range.start - shift, range.end - shift);
         }
-        shifted
+        points.like(shifted)
+    }
+
+    /// Density offset of the exposure, the same on all channels.
+    fn exposure_density(&self) -> f32 {
+        clamp(self.exposure, EXPOSURE_RANGE) * LOG10_2
     }
 
     /// Density offset of each channel (R, G, B). Each white balance axis
     /// adds to one side and takes the same total from the other side, so it
     /// does not change the brightness much.
     fn density_offsets(&self) -> [f32; CHANNELS] {
-        let exposure = clamp(self.exposure, EXPOSURE_RANGE) * LOG10_2;
+        let exposure = self.exposure_density();
         let warm = clamp(self.temperature, WHITE_BALANCE_RANGE) * WHITE_BALANCE_DENSITY;
         let magenta = clamp(self.tint, WHITE_BALANCE_RANGE) * WHITE_BALANCE_DENSITY;
         [
@@ -96,6 +108,8 @@ mod tests {
         },
     ];
 
+    const POINTS: EndPoints = EndPoints::Rgb(RANGES);
+
     const DENSITIES: [f32; 5] = [-0.2, 0.1, 0.7, 1.4, 2.5];
 
     fn normalized(ranges: &[DensityRange; CHANNELS]) -> Vec<f32> {
@@ -114,24 +128,24 @@ mod tests {
 
     #[test]
     fn zero_corrections_change_nothing() {
-        let shifted = Corrections::default().shift_end_points(&RANGES);
+        let shifted = Corrections::default().shift_end_points(&POINTS);
 
-        assert_eq!(shifted, RANGES);
+        assert_eq!(shifted, POINTS);
     }
 
     #[test]
     fn exposure_up_then_down_gives_the_same_values() {
-        let up = exposure(1.3).shift_end_points(&RANGES);
+        let up = exposure(1.3).shift_end_points(&POINTS);
         let back = exposure(-1.3).shift_end_points(&up);
 
-        for (value, expected) in normalized(&back).iter().zip(normalized(&RANGES)) {
+        for (value, expected) in normalized(&back.channels()).iter().zip(normalized(&RANGES)) {
             assert!((value - expected).abs() < 1e-6, "{value} is not {expected}");
         }
     }
 
     #[test]
     fn exposure_moves_all_channels_by_the_same_normalized_offset() {
-        let shifted = exposure(1.0).shift_end_points(&RANGES);
+        let shifted = exposure(1.0).shift_end_points(&POINTS).channels();
         let mean_span = RANGES.iter().map(span).sum::<f32>() / 3.0;
 
         for (before, after) in normalized(&RANGES).iter().zip(normalized(&shifted)) {
@@ -163,5 +177,24 @@ mod tests {
             exposure(5.0).density_offsets(),
             exposure(2.0).density_offsets()
         );
+    }
+
+    #[test]
+    fn gray_end_points_get_only_the_exposure() {
+        let gray = EndPoints::Gray(DensityRange::new(0.1, 1.5));
+        let with_white_balance = Corrections {
+            exposure: 1.0,
+            temperature: 1.0,
+            tint: -1.0,
+        };
+
+        let shifted = with_white_balance.shift_end_points(&gray);
+
+        assert_eq!(shifted, exposure(1.0).shift_end_points(&gray));
+        let EndPoints::Gray(range) = shifted else {
+            panic!("{shifted:?} is not gray");
+        };
+        let offset = range.normalize(0.7) - DensityRange::new(0.1, 1.5).normalize(0.7);
+        assert!((offset - LOG10_2 / 1.4).abs() < 1e-5, "offset is {offset}");
     }
 }

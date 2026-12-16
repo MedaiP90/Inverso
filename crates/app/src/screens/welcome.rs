@@ -329,6 +329,7 @@ fn roll_name(file: &Path) -> String {
 fn film_band(film: FilmType) -> Color {
     match film {
         FilmType::C41 => AMBER,
+        FilmType::Bw => theme::BW_CANISTER,
     }
 }
 

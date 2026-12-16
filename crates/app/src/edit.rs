@@ -8,7 +8,7 @@
 use std::collections::VecDeque;
 use std::mem;
 
-use inverso_core::{CHANNELS, DensityRange, FilmBase, ToneCurve};
+use inverso_core::{EndPoints, FilmBase, ToneCurve};
 use inverso_engine::{crop_offset, effective_params, frame_curve};
 use inverso_project::{CropOffset, FrameOverrides, NormRect, Roll};
 
@@ -21,7 +21,7 @@ struct RollValues {
     crop: Option<NormRect>,
     rotation: f32,
     crop_offset: Option<CropOffset>,
-    end_points: Option<[DensityRange; CHANNELS]>,
+    end_points: Option<EndPoints>,
     curve: ToneCurve,
 }
 
@@ -196,11 +196,7 @@ impl Command {
     /// Sets the manual density end points of the frame at `frame`, or of
     /// the roll with `None`. `points` of `None` go back to the automatic end
     /// points (for a frame: to the roll end points).
-    pub fn set_end_points(
-        roll: &Roll,
-        frame: Option<usize>,
-        points: Option<[DensityRange; CHANNELS]>,
-    ) -> Self {
+    pub fn set_end_points(roll: &Roll, frame: Option<usize>, points: Option<EndPoints>) -> Self {
         let change = match frame {
             Some(index) => {
                 let mut overrides = overrides_of(roll, index);
@@ -536,6 +532,7 @@ impl History {
 
 #[cfg(test)]
 mod tests {
+    use inverso_core::DensityRange;
     use inverso_engine::{ConfidenceFactors, FrameGeometry};
     use inverso_project::{FilmFormat, FilmType, Frame};
 
@@ -728,8 +725,10 @@ mod tests {
         let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
         let mut history = History::default();
         history.apply(&mut roll, exposure(1, 0.5));
-        roll.frames[0].overrides.end_points = Some([DensityRange::new(0.2, 1.5); CHANNELS]);
-        roll.frames[1].overrides.end_points = Some([DensityRange::new(0.2, 1.5); CHANNELS]);
+        roll.frames[0].overrides.end_points =
+            Some(EndPoints::Rgb([DensityRange::new(0.2, 1.5); 3]));
+        roll.frames[1].overrides.end_points =
+            Some(EndPoints::Rgb([DensityRange::new(0.2, 1.5); 3]));
         let command = Command::set_film_base(&roll, 1, Some(base));
         assert_eq!(history.apply(&mut roll, command), [1]);
         assert_eq!(roll.frames[1].overrides.exposure, Some(0.5));
@@ -762,7 +761,7 @@ mod tests {
     fn end_point_drag_is_one_undo_step_and_moves_to_the_roll() {
         let mut roll = roll(2);
         let mut history = History::default();
-        let points = |end: f32| Some([DensityRange::new(0.1, end); CHANNELS]);
+        let points = |end: f32| Some(EndPoints::Gray(DensityRange::new(0.1, end)));
 
         for end in [1.8, 1.7, 1.6] {
             let command = Command::set_end_points(&roll, Some(1), points(end));

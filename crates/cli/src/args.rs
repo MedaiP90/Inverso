@@ -62,9 +62,20 @@ pub struct ConvertArgs {
     #[arg(long, value_name = "FILE")]
     pub project: Option<PathBuf>,
 
-    /// Film process of the roll.
+    /// Film process of the roll. With a project of another type, the roll
+    /// is analyzed again.
     #[arg(long = "type", value_enum, required_unless_present = "project")]
     pub film_type: Option<FilmTypeArg>,
+
+    /// Channels of the exported files of a B&W roll [default for a new
+    /// roll: gray].
+    #[arg(long, value_enum)]
+    pub bw_output: Option<BwOutputArg>,
+
+    /// Camera value that the B&W conversion uses [default for a new roll:
+    /// luminance].
+    #[arg(long, value_enum)]
+    pub bw_channel: Option<BwChannelArg>,
 
     /// Output folder. It is created if it does not exist.
     #[arg(long, value_name = "DIR")]
@@ -106,10 +117,28 @@ pub struct ConvertArgs {
 pub enum FilmTypeArg {
     /// Color negative.
     C41,
-    /// Black-and-white negative (not supported yet).
+    /// Black-and-white negative.
     Bw,
     /// Color slide (not supported yet).
     E6,
+}
+
+/// Channels of the exported files of a B&W roll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum BwOutputArg {
+    /// One gray channel with a gray ICC profile.
+    Gray,
+    /// The gray value in all three channels with the RGB profile.
+    Rgb,
+}
+
+/// Camera value of a B&W conversion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum BwChannelArg {
+    /// Luminance from the camera color matrix (least noise).
+    Luminance,
+    /// The green camera channel only.
+    Green,
 }
 
 /// Reads `x,y,w,h` as a rectangle that is fully inside the image.

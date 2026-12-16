@@ -495,7 +495,7 @@ impl State {
         };
         self.add_recent_project(&file);
         let project = Project { roll, file };
-        if project.roll.c41.is_none() {
+        if project.roll.negative.is_none() {
             return self.start_analysis(project);
         }
         let (screen, task) = analysis::State::open(project.roll.clone());
@@ -936,7 +936,7 @@ fn error_banner(error: &str) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::{C41Params, DensityRange, FilmBase};
+    use inverso_core::{DensityRange, EndPoints, FilmBase, NegativeParams};
     use inverso_engine::SourceKind;
     use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 
@@ -1240,13 +1240,13 @@ mod tests {
             .map(|number| Frame::new(number, dir.join(format!("{number:02}.tif"))))
             .collect();
         let mut roll = Roll::new(FilmType::C41, FilmFormat::Mm35, frames);
-        roll.c41 = Some(C41Params {
+        roll.negative = Some(NegativeParams {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
-            end_points: [
+            end_points: EndPoints::Rgb([
                 DensityRange::new(0.1, 1.9),
                 DensityRange::new(0.15, 2.1),
                 DensityRange::new(0.2, 2.5),
-            ],
+            ]),
             reference_exposure: None,
         });
         Project {

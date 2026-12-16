@@ -4,7 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use inverso_core::{
-    C41Params, CHANNELS, DensityRange, EndPointPercentiles, FilmBase, NormRect, ToneCurve,
+    BwSource, EndPointPercentiles, EndPoints, FilmBase, NegativeParams, NormRect, ToneCurve,
 };
 use inverso_detect::{DetectParams, FrameGeometry, RollMedians};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,26 @@ pub enum FilmType {
     /// Color negative film.
     #[default]
     C41,
+    /// Black-and-white negative film.
+    Bw,
+}
+
+impl FilmType {
+    /// Returns `true` for a film with one gray channel.
+    pub fn is_gray(self) -> bool {
+        self == Self::Bw
+    }
+}
+
+/// Channels of the exported TIFF of a B&W roll.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BwOutput {
+    /// One gray channel with a gray ICC profile.
+    #[default]
+    Gray,
+    /// The gray value in all three channels with the RGB profile.
+    Rgb,
 }
 
 /// Film format of a roll.
@@ -31,6 +51,16 @@ impl fmt::Display for FilmType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::C41 => "C-41",
+            Self::Bw => "B&W",
+        })
+    }
+}
+
+impl fmt::Display for BwOutput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Gray => "Grayscale",
+            Self::Rgb => "RGB",
         })
     }
 }
@@ -91,7 +121,7 @@ pub struct FrameOverrides {
     /// Manual density start and end point of each channel of this frame.
     /// It replaces the roll end points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_points: Option<[DensityRange; CHANNELS]>,
+    pub end_points: Option<EndPoints>,
     /// Tone curve of this frame. It replaces the roll curve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curve: Option<ToneCurve>,
@@ -139,9 +169,9 @@ pub struct Frame {
     /// Automatic density end points of this frame: percentiles of its own
     /// densities inside its crop, with the automatic film base. `None` until
     /// the analysis finds them (projects analyzed before use the roll end
-    /// points of `c41`).
+    /// points of `negative`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auto_end_points: Option<[DensityRange; CHANNELS]>,
+    pub auto_end_points: Option<EndPoints>,
 }
 
 impl Frame {
@@ -163,6 +193,13 @@ impl Frame {
 pub struct Roll {
     pub film: FilmType,
     pub format: FilmFormat,
+    /// Camera value of a B&W conversion; not used for color film.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub bw_source: BwSource,
+    /// Channels of the exported files of a B&W roll; not used for color
+    /// film.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub bw_output: BwOutput,
     /// Photo of the light source without film, for the flat-field correction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flat_field: Option<PathBuf>,
@@ -183,9 +220,9 @@ pub struct Roll {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub film_base_rect: Option<NormRect>,
     /// Manual density start and end point of each channel of all frames.
-    /// It replaces the automatic end points of `c41`.
+    /// It replaces the automatic end points of `negative`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_points: Option<[DensityRange; CHANNELS]>,
+    pub end_points: Option<EndPoints>,
     #[serde(default)]
     pub end_point_percentiles: EndPointPercentiles,
     #[serde(default)]
@@ -197,9 +234,11 @@ pub struct Roll {
     /// or with fewer than 4 detected frames.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detect_medians: Option<RollMedians>,
-    /// Result of the analysis; `None` until the roll is analyzed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub c41: Option<C41Params>,
+    /// Result of the analysis; `None` until the roll is analyzed. Its film
+    /// base and end points are gray for a B&W roll. Format version 3 and
+    /// earlier call it `c41`.
+    #[serde(default, alias = "c41", skip_serializing_if = "Option::is_none")]
+    pub negative: Option<NegativeParams>,
     #[serde(default)]
     pub frames: Vec<Frame>,
 }
@@ -210,6 +249,8 @@ impl Roll {
         Self {
             film,
             format,
+            bw_source: BwSource::default(),
+            bw_output: BwOutput::default(),
             flat_field: None,
             crop: None,
             rotation: 0.0,
@@ -220,10 +261,31 @@ impl Roll {
             curve: ToneCurve::default(),
             detect_params: DetectParams::default(),
             detect_medians: None,
-            c41: None,
+            negative: None,
             frames,
         }
     }
+
+    /// Changes the film type. A new type clears the analysis and the
+    /// manual film base and end points, because a color film and a B&W film
+    /// have a different number of channels.
+    pub fn set_film(&mut self, film: FilmType) {
+        if film == self.film {
+            return;
+        }
+        self.film = film;
+        self.negative = None;
+        self.end_points = None;
+        for frame in &mut self.frames {
+            frame.auto_end_points = None;
+            frame.overrides.film_base = None;
+            frame.overrides.end_points = None;
+        }
+    }
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// Lets the project file omit a value of zero.
@@ -233,4 +295,42 @@ fn is_false(value: &bool) -> bool {
 
 fn is_zero(value: &f32) -> bool {
     *value == 0.0
+}
+
+#[cfg(test)]
+mod tests {
+    use inverso_core::{DensityRange, EndPoints, FilmBase, NegativeParams};
+
+    use super::*;
+
+    #[test]
+    fn a_new_film_type_clears_the_channel_values() {
+        let mut roll = Roll::new(
+            FilmType::C41,
+            FilmFormat::Mm35,
+            vec![Frame::new(1, "1.raf")],
+        );
+        let points = EndPoints::Rgb([DensityRange::new(0.1, 1.5); 3]);
+        let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
+        roll.negative = Some(NegativeParams {
+            film_base: base,
+            end_points: points,
+            reference_exposure: None,
+        });
+        roll.end_points = Some(points);
+        roll.frames[0].auto_end_points = Some(points);
+        roll.frames[0].overrides.film_base = Some(base);
+        roll.frames[0].overrides.exposure = Some(0.5);
+        let analyzed = roll.clone();
+
+        roll.set_film(FilmType::C41);
+        assert_eq!(roll, analyzed);
+        roll.set_film(FilmType::Bw);
+
+        assert_eq!(roll.film, FilmType::Bw);
+        assert!(roll.negative.is_none() && roll.end_points.is_none());
+        assert!(roll.frames[0].auto_end_points.is_none());
+        assert_eq!(roll.frames[0].overrides.film_base, None);
+        assert_eq!(roll.frames[0].overrides.exposure, Some(0.5));
+    }
 }
