@@ -1,9 +1,9 @@
-//! Dust detection on synthetic scans.
+//! Dust detection and shape filter on synthetic scans.
 
 use std::time::Instant;
 
 use inverso_core::LinearImage;
-use inverso_retouch::{DustCandidate, Strength, detect_dust};
+use inverso_retouch::{DustCandidate, DustMask, Strength, detect_dust};
 
 const SPOT_COUNT: usize = 20;
 
@@ -41,6 +41,19 @@ fn textured_scan(width: usize, height: usize) -> Vec<f32> {
     data
 }
 
+/// Darkens the pixels where `inside` is true: 40 % of the light blocked.
+fn darken(data: &mut [f32], width: usize, height: usize, inside: impl Fn(f32, f32) -> bool) {
+    for y in 0..height {
+        for x in 0..width {
+            if inside(x as f32, y as f32) {
+                for value in &mut data[(y * width + x) * 3..][..3] {
+                    *value *= 0.6;
+                }
+            }
+        }
+    }
+}
+
 /// Adds round dark specks (radius 2 px, 40 % of the light blocked) on a
 /// grid, and returns their centers.
 fn add_spots(data: &mut [f32], width: usize, height: usize) -> Vec<(usize, usize)> {
@@ -52,31 +65,24 @@ fn add_spots(data: &mut [f32], width: usize, height: usize) -> Vec<(usize, usize
             )
         })
         .collect();
-    for &(cx, cy) in &centers {
-        for y in cy - 2..=cy + 2 {
-            for x in cx - 2..=cx + 2 {
-                let (dx, dy) = (x as f32 - cx as f32, y as f32 - cy as f32);
-                if dx * dx + dy * dy <= 4.5 {
-                    for value in &mut data[(y * width + x) * 3..][..3] {
-                        *value *= 0.6;
-                    }
-                }
-            }
-        }
-    }
+    darken(data, width, height, |x, y| {
+        centers.iter().any(|&(cx, cy)| {
+            let (dx, dy) = (x - cx as f32, y - cy as f32);
+            dx * dx + dy * dy <= 4.5
+        })
+    });
     centers
 }
 
-fn found_spots(candidates: &[DustCandidate], centers: &[(usize, usize)]) -> usize {
+fn covers(candidate: &DustCandidate, (x, y): (usize, usize)) -> bool {
+    let rect = candidate.bounding_box;
+    (rect.left..rect.right).contains(&(x as u32)) && (rect.top..rect.bottom).contains(&(y as u32))
+}
+
+fn found_spots(mask: &DustMask, centers: &[(usize, usize)]) -> usize {
     centers
         .iter()
-        .filter(|&&(x, y)| {
-            candidates.iter().any(|candidate| {
-                let rect = candidate.bounding_box;
-                (rect.left..rect.right).contains(&(x as u32))
-                    && (rect.top..rect.bottom).contains(&(y as u32))
-            })
-        })
+        .filter(|&&center| mask.spots.iter().any(|spot| covers(spot, center)))
         .count()
 }
 
@@ -102,7 +108,8 @@ fn finds_most_spots_on_textured_scan() {
 #[test]
 fn off_finds_nothing() {
     let (image, _) = spotted_scan();
-    assert!(detect_dust(&image, Strength::Off).is_empty());
+    let mask = detect_dust(&image, Strength::Off);
+    assert!(mask.spots.is_empty() && mask.runs.is_empty());
 }
 
 #[test]
@@ -118,7 +125,11 @@ fn higher_strength_never_finds_fewer_spots() {
 #[test]
 fn candidates_describe_their_pixels() {
     let (image, _) = spotted_scan();
-    for (index, candidate) in detect_dust(&image, Strength::Medium).iter().enumerate() {
+    for (index, candidate) in detect_dust(&image, Strength::Medium)
+        .spots
+        .iter()
+        .enumerate()
+    {
         assert_eq!(candidate.id, index);
         assert_eq!(
             candidate.area,
@@ -137,11 +148,93 @@ fn detects_24_megapixel_scan_in_one_second() {
     add_spots(&mut data, width, height);
     let image = LinearImage::try_new(width, height, data).unwrap();
     let start = Instant::now();
-    let candidates = detect_dust(&image, Strength::High);
+    let mask = detect_dust(&image, Strength::High);
     let elapsed = start.elapsed();
-    println!(
-        "24 MP detection: {elapsed:?}, {} candidates",
-        candidates.len()
-    );
+    println!("24 MP detection: {elapsed:?}, {} spots", mask.spots.len());
     assert!(elapsed.as_secs_f32() < 1.0, "took {elapsed:?}");
+}
+
+#[test]
+fn mask_covers_each_spot_with_a_margin() {
+    let (image, _) = spotted_scan();
+    let mask = detect_dust(&image, Strength::Medium);
+    let spot_area: usize = mask.spots.iter().map(|spot| spot.area).sum();
+    assert!(mask.area() > spot_area, "the mask grows the spots");
+    for spot in &mask.spots {
+        for run in &spot.runs {
+            assert!(mask.runs.iter().any(|covering| covering.y == run.y
+                && covering.x_start <= run.x_start
+                && run.x_end <= covering.x_end));
+        }
+    }
+}
+
+/// Scan with the smooth texture, one straight scratch, and one curved hair,
+/// both 2 px wide. Returns the image and one point on each line.
+fn scratched_scan() -> (LinearImage, [(usize, usize); 2]) {
+    let (width, height) = (1200, 800);
+    let mut data = textured_scan(width, height);
+    darken(&mut data, width, height, |x, y| {
+        let scratch = (200.0..320.0).contains(&x) && (y - (300.0 + 0.3 * (x - 200.0))).abs() < 1.0;
+        let distance = ((x - 800.0).powi(2) + (y - 500.0).powi(2)).sqrt();
+        let hair = (distance - 60.0).abs() < 1.0 && y < 500.0;
+        scratch || hair
+    });
+    let image = LinearImage::try_new(width, height, data).unwrap();
+    (image, [(260, 318), (800, 440)])
+}
+
+fn keeps_line(mask: &DustMask, point: (usize, usize)) -> bool {
+    mask.spots
+        .iter()
+        .any(|spot| covers(spot, point) && spot.area > 50)
+}
+
+#[test]
+fn high_keeps_thin_scratches_and_hairs() {
+    let (image, points) = scratched_scan();
+    let mask = detect_dust(&image, Strength::High);
+    for point in points {
+        assert!(keeps_line(&mask, point), "misses the line at {point:?}");
+    }
+}
+
+#[test]
+fn lower_strengths_keep_no_lines() {
+    let (image, points) = scratched_scan();
+    for strength in [Strength::Low, Strength::Medium] {
+        let mask = detect_dust(&image, strength);
+        for point in points {
+            assert!(
+                !keeps_line(&mask, point),
+                "{strength:?} keeps the line at {point:?}"
+            );
+        }
+    }
+}
+
+/// Basket weave with 4 px threads: each thread is bright in its middle and
+/// dark at its sides, with 1 % noise. Its many small dark troughs look
+/// like dust to the detection.
+fn fabric_scan(width: usize, height: usize) -> LinearImage {
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let mut data = Vec::with_capacity(width * height * 3);
+    for y in 0..height {
+        for x in 0..width {
+            let horizontal = (x / 4 + y / 4) % 2 == 0;
+            let across = if horizontal { y % 4 } else { x % 4 };
+            let thread = (std::f32::consts::PI * (across as f32 + 0.5) / 4.0).sin();
+            let noise = 1.0 + 0.01 * (random.next() + random.next() + random.next() - 1.5) * 2.0;
+            let value = 0.25 * (0.6 + 0.4 * thread) * noise;
+            data.extend([value, 0.8 * value, 0.3 * value]);
+        }
+    }
+    LinearImage::try_new(width, height, data).unwrap()
+}
+
+#[test]
+fn fine_texture_gives_few_false_spots() {
+    let image = fabric_scan(1200, 800);
+    let count = detect_dust(&image, Strength::Medium).spots.len();
+    assert!(count < 5, "{count} false spots on the fabric texture");
 }

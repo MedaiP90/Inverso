@@ -10,6 +10,8 @@ use inverso_core::{CHANNELS, LinearImage};
 use rayon::prelude::*;
 
 use crate::components::{BoundingBox, MarkedRun, Run, connected_components};
+use crate::filter::{FilterLimits, LineLimits, ScanMaps};
+use crate::mask::DustMask;
 use crate::median::{LEVELS, separable_median};
 
 /// Long side of a 24 MP 3:2 scan. The detection sizes are set for it and
@@ -49,36 +51,69 @@ pub enum Strength {
 }
 
 impl Strength {
-    /// Contrast threshold in multiples of the local noise, or `None` for `Off`.
+    /// Detection and filter thresholds, or `None` for `Off`.
     ///
-    /// Only the threshold and the max area change with the strength; the
-    /// median window does not. So a higher strength marks a superset of the
-    /// pixels of a lower strength and does not find fewer spots.
-    fn noise_multiple(self) -> Option<f32> {
-        match self {
-            Self::Off => None,
-            Self::Low => Some(7.0),
-            Self::Medium => Some(5.5),
-            Self::High => Some(4.0),
-        }
-    }
-
-    /// Max component area in multiples of the squared median radius. Larger
-    /// components are image content. The limit leaves room for short hairs.
-    fn max_area_factor(self) -> usize {
-        match self {
-            Self::Off => 0,
-            Self::Low => 4,
-            Self::Medium => 6,
-            Self::High => 8,
-        }
+    /// The median window does not change with the strength. Each threshold
+    /// gets looser from `Low` to `High`, so a higher strength keeps a
+    /// superset of the spots of a lower strength.
+    fn thresholds(self) -> Option<Thresholds> {
+        let (noise_multiple, filter) = match self {
+            Self::Off => return None,
+            Self::Low => (
+                7.0,
+                FilterLimits {
+                    min_area_factor: 0.12,
+                    max_spot_area_factor: 4.0,
+                    min_roundness: 0.55,
+                    max_spot_elongation: 1.8,
+                    lines: None,
+                    max_rival_fraction: 0.01,
+                },
+            ),
+            Self::Medium => (
+                5.5,
+                FilterLimits {
+                    min_area_factor: 0.06,
+                    max_spot_area_factor: 6.0,
+                    min_roundness: 0.45,
+                    max_spot_elongation: 2.2,
+                    lines: None,
+                    max_rival_fraction: 0.02,
+                },
+            ),
+            Self::High => (
+                4.0,
+                FilterLimits {
+                    min_area_factor: 0.03,
+                    max_spot_area_factor: 8.0,
+                    min_roundness: 0.35,
+                    max_spot_elongation: 2.6,
+                    lines: Some(LineLimits {
+                        min_aspect: 15.0,
+                        max_area_factor: 80.0,
+                    }),
+                    max_rival_fraction: 0.04,
+                },
+            ),
+        };
+        Some(Thresholds {
+            noise_multiple,
+            filter,
+        })
     }
 }
 
-/// One group of connected pixels that can be dust.
+/// Thresholds of one strength.
+struct Thresholds {
+    /// Contrast threshold in multiples of the local noise.
+    noise_multiple: f32,
+    filter: FilterLimits,
+}
+
+/// One group of connected pixels that looks like dust, a scratch, or a hair.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DustCandidate {
-    /// Index of the candidate in the detection result.
+    /// Index of the spot in the mask.
     pub id: usize,
     /// Run-length mask of the pixels, in row order.
     pub runs: Vec<Run>,
@@ -90,64 +125,96 @@ pub struct DustCandidate {
     pub contrast: f32,
 }
 
-/// Finds candidate dust pixels in a linear camera-RGB scan.
+/// Finds dust, scratches, and hairs in a linear camera-RGB scan and returns
+/// their mask.
 ///
 /// Use the full-resolution scan after the flat-field correction and before
 /// the inversion. The detection compares the log luminance with a
 /// median-filtered copy: logarithms make the darkening of a speck, which
 /// blocks a fraction of the light, the same in bright and dark areas. It
 /// marks pixels that are darker than the median by more than a multiple of
-/// the local noise, and keeps the connected groups of these pixels that are
-/// small. The mean of the linear channels weights each channel by its
-/// signal, so a dim channel (the blue channel under the orange mask of
-/// C-41 film) adds little noise.
-pub fn detect_dust(image: &LinearImage, strength: Strength) -> Vec<DustCandidate> {
-    let Some(noise_multiple) = strength.noise_multiple() else {
-        return Vec::new();
-    };
+/// the local noise, and groups them into connected candidates. The mean of
+/// the linear channels weights each channel by its signal, so a dim channel
+/// (the blue channel under the orange mask of C-41 film) adds little noise.
+///
+/// A shape filter then keeps only small round spots and, at `High`, thin
+/// long lines (scratches and hairs), that do not sit in fine texture and
+/// do not follow an image edge. Pen strokes and line art look like hairs,
+/// so the lower strengths keep no lines.
+pub fn detect_dust(image: &LinearImage, strength: Strength) -> DustMask {
     let (width, height) = (image.width(), image.height());
+    let Some(thresholds) = strength.thresholds() else {
+        return DustMask::new(width, height, Vec::new(), 0);
+    };
     let radius = median_radius(width.max(height));
 
-    let luminance = log_luminance(image);
-    let scale = LogScale::of(&luminance);
-    let levels: Vec<u16> = luminance.par_iter().map(|&v| scale.level(v)).collect();
-    let median: Vec<f32> = separable_median(&levels, width, height, radius)
+    let mut contrast = log_luminance(image);
+    let scale = LogScale::of(&contrast);
+    let levels: Vec<u16> = contrast.par_iter().map(|&v| scale.level(v)).collect();
+    let background: Vec<f32> = separable_median(&levels, width, height, radius)
         .into_par_iter()
         .map(|level| scale.value(level))
         .collect();
+    // The luminance is not needed again, so its buffer takes the contrast.
+    contrast
+        .par_iter_mut()
+        .zip(&background)
+        .for_each(|(value, median)| *value = median - *value);
 
-    let contrast = |index: usize| median[index] - luminance[index];
     let noise = NoiseMap::estimate(width, height, &contrast);
     let rows: Vec<Vec<MarkedRun>> = (0..height)
         .into_par_iter()
         .map(|y| {
             marked_runs(y, width, |x| {
-                let value = contrast(y * width + x);
-                (value > noise_multiple * noise.at(x, y)).then_some(value)
+                let value = contrast[y * width + x];
+                (value > thresholds.noise_multiple * noise.at(x, y)).then_some(value)
             })
         })
         .collect();
 
-    let max_area = strength.max_area_factor() * radius * radius;
+    // Larger components can pass no shape test, so they skip the filter.
+    let max_area = thresholds.filter.max_area_factor() * (radius * radius) as f32;
     let candidates: Vec<DustCandidate> = connected_components(&rows)
         .into_iter()
-        .filter(|component| component.area <= max_area)
-        .enumerate()
-        .map(|(id, component)| DustCandidate {
-            id,
+        .filter(|component| component.area as f32 <= max_area)
+        .map(|component| DustCandidate {
+            id: 0,
             runs: component.runs,
             area: component.area,
             bounding_box: component.bounding_box,
             contrast: component.peak,
         })
         .collect();
+    let candidate_count = candidates.len();
+
+    let maps = ScanMaps {
+        width,
+        height,
+        radius,
+        background: &background,
+        contrast: &contrast,
+    };
+    let mut spots: Vec<DustCandidate> = candidates
+        .into_par_iter()
+        .filter(|candidate| thresholds.filter.keeps(candidate, &maps))
+        .collect();
+    for (id, spot) in spots.iter_mut().enumerate() {
+        spot.id = id;
+    }
     tracing::debug!(
         ?strength,
         radius,
-        count = candidates.len(),
-        "dust candidates"
+        candidate_count,
+        spot_count = spots.len(),
+        "dust detection"
     );
-    candidates
+    DustMask::new(width, height, spots, mask_margin(radius))
+}
+
+/// Margin in pixels around the spots in the mask: 2 px at the reference
+/// size, 1 px for small images.
+fn mask_margin(radius: usize) -> u32 {
+    (radius as f32 / 5.0).round().clamp(1.0, 2.0) as u32
 }
 
 /// Median radius for an image with the long side `long_side` in pixels.
@@ -219,7 +286,7 @@ impl NoiseMap {
     /// Takes the median absolute contrast of each tile. Dust and edges are
     /// few pixels of a tile, so they change the median little; fine texture
     /// raises it, which makes the detection more careful there.
-    fn estimate(width: usize, height: usize, contrast: &(impl Fn(usize) -> f32 + Sync)) -> Self {
+    fn estimate(width: usize, height: usize, contrast: &[f32]) -> Self {
         let columns = width.div_ceil(NOISE_TILE);
         let rows = height.div_ceil(NOISE_TILE);
         let sigmas = (0..columns * rows)
@@ -229,7 +296,7 @@ impl NoiseMap {
                 let mut deviations: Vec<f32> = (top..(top + NOISE_TILE).min(height))
                     .flat_map(|y| {
                         (left..(left + NOISE_TILE).min(width))
-                            .map(move |x| contrast(y * width + x).abs())
+                            .map(move |x| contrast[y * width + x].abs())
                     })
                     .collect();
                 let middle = deviations.len() / 2;
