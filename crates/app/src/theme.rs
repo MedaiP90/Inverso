@@ -238,6 +238,28 @@ pub fn modal<'a, M: Clone + 'a>(
     stack![screen, opaque(scrim), center(opaque(dialog)).padding(24)].into()
 }
 
+/// Covers `content` with a dark layer that blocks its controls, with
+/// `reason` and a button that sends `unlock`. The content shows through
+/// the layer, so the user still sees the values.
+pub fn locked<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    reason: &'a str,
+    unlock_label: &'a str,
+    unlock: M,
+) -> Element<'a, M> {
+    let notice = column![
+        text(reason).size(12).center(),
+        button(text(unlock_label).size(12)).on_press(unlock),
+    ]
+    .spacing(8)
+    .align_x(iced::Center);
+    let cover = container(notice)
+        .center(Fill)
+        .padding(8)
+        .style(|_theme| solid(SCRIM).border(Border::default().rounded(4)));
+    stack![content.into(), opaque(cover)].into()
+}
+
 /// The frame of a dialog: a film strip on top, `glyph` and `title` with a
 /// close button that sends `close`, the `body`, a line, and the `footer`.
 pub fn dialog<'a, M: Clone + 'a>(

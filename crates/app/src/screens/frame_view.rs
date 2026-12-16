@@ -702,11 +702,18 @@ impl State {
                 .on_toggle_maybe(before.then_some(Message::GridToggled)),
             theme::rule(),
             section_label("Crop"),
-            self.crop_controls(),
-            self.detection_check(),
+            negative_only(
+                before,
+                column![self.crop_controls(), self.detection_check()].spacing(14),
+                "The crop shows only on the negative.",
+            ),
             theme::rule(),
             section_label("Film base"),
-            self.film_base_controls(),
+            negative_only(
+                before,
+                self.film_base_controls(),
+                "The film base is picked on the negative.",
+            ),
             theme::rule(),
             section_label("End points"),
             self.end_point_controls(),
@@ -745,12 +752,7 @@ impl State {
                 Message::MarginStep(-MARGIN_STEP),
                 Message::MarginStep(MARGIN_STEP),
             ),
-            text(if editable {
-                "Drag the crop. Shift: change the aspect lock. Alt: from the center."
-            } else {
-                "Turn on \"Before\" to edit the crop."
-            })
-            .size(12),
+            text("Drag the crop. Shift: change the aspect lock. Alt: from the center.").size(12),
         ]
         .spacing(8)
         .into()
@@ -791,10 +793,8 @@ impl State {
             "Measuring the film base…"
         } else if self.eyedropper {
             "Drag a rectangle on clear film base, for example between the frames."
-        } else if self.can_sample() {
-            "Pick a new film base on the negative."
         } else {
-            "Turn on \"Negative\" to pick the film base."
+            "Pick a new film base on the negative."
         };
         let buttons = row![
             // While the eyedropper is on, the button stops it.
@@ -1327,6 +1327,25 @@ async fn on_thread<T: Send + 'static>(
     receiver
         .await
         .unwrap_or_else(|_| Err("the background work stopped unexpectedly".to_owned()))
+}
+
+/// A panel section that works only on the negative: on the print it is
+/// locked, with `reason` and a button that switches to the negative.
+fn negative_only<'a>(
+    before: bool,
+    section: impl Into<Element<'a, Message>>,
+    reason: &'a str,
+) -> Element<'a, Message> {
+    if before {
+        section.into()
+    } else {
+        theme::locked(
+            section,
+            reason,
+            "Switch to Negative",
+            Message::BeforeToggled(true),
+        )
+    }
 }
 
 fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown, String> {
