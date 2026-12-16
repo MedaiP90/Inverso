@@ -15,7 +15,7 @@ pub mod sample_overlay;
 
 pub use crop_overlay::{Crop, CropEvent, CropOverlay, rotate_inside};
 pub use curve_editor::CurveEditor;
-pub use film::{album, canister, sprocket_band};
+pub use film::{album, canister, film_progress, sprocket_band};
 pub use histogram::Histogram;
 pub use image_view::{ImageView, Viewport};
 pub use sample_overlay::SampleOverlay;
