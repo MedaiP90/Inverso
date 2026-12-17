@@ -1,11 +1,12 @@
 //! Command-line interface for batch conversion of film rolls without a GUI,
-//! and for the frame detection alone.
+//! and for the frame and defect detection alone.
 //!
 //! Exit codes: 0 = all frames converted (or detected), 1 = some frames failed or were
 //! cancelled, 2 = invalid arguments or a fatal error.
 
 mod args;
 mod convert;
+mod defects;
 mod detect;
 
 use std::io::{self, Write};
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Convert(args) => convert::run(args, &bar, &CANCEL),
         Command::Detect(args) => detect::run(&args, &bar),
+        Command::Defects(args) => defects::run(&args, &bar, &CANCEL),
     };
     bar.finish_and_clear();
     match result {

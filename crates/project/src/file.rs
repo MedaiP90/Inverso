@@ -212,7 +212,10 @@ fn normalize(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::{CurvePoint, DensityRange, EndPoints, FilmBase, NegativeParams, NormRect};
+    use inverso_core::{
+        ClassSettings, CurvePoint, DefectSettings, DensityRange, EndPoints, FilmBase,
+        NegativeParams, NormRect, Sensitivity,
+    };
     use inverso_detect::{ConfidenceFactors, DetectionFlag, FrameGeometry, RollMedians, Side};
 
     use super::*;
@@ -315,6 +318,13 @@ mod tests {
                     radius: 0.001,
                 }],
             },
+            defects: Some(DefectSettings {
+                hair: ClassSettings {
+                    enabled: false,
+                    sensitivity: Sensitivity::High,
+                },
+                ..DefectSettings::default()
+            }),
         };
         roll.negative = Some(NegativeParams {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
@@ -342,6 +352,12 @@ mod tests {
         assert!(text.contains("mirror = true"), "{text}");
         assert!(
             text.contains("[[frames.overrides.manual_dust.added]]"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "[frames.overrides.defects.hair]\nenabled = false\nsensitivity = \"high\""
+            ),
             "{text}"
         );
         assert!(text.contains("source = \"scans/001.raf\""), "{text}");
@@ -456,7 +472,7 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
 
         let (_, overrides) = text.split_once("[frames.overrides]\n").unwrap();
-        // `mirror = false` is not written.
+        // `mirror = false` and `defects = None` are not written.
         assert_eq!(overrides.trim(), "exposure = 0.5", "{text}");
         assert_eq!(text.matches("overrides").count(), 1, "{text}");
         assert_eq!(load(&path).unwrap(), roll);

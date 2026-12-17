@@ -5,20 +5,22 @@ use std::sync::Arc;
 
 use inverso_core::NormRect;
 use inverso_project::{DustSpot, Frame, Roll};
-use inverso_retouch::{Disc, DustMask, inpaint};
+use inverso_retouch::{DefectClass, Disc, DustMask, inpaint};
 
 use crate::params::effective_params;
 use crate::pipeline::Rendered;
 
 /// Repairs the dust of `rendered`, the cropped frame at its rendered size,
-/// before the conversion. Only the spots that the user added are repaired:
-/// no automatic detection runs yet, so the removed spots of the user stay
-/// stored but have no effect. `scan_size` is the pixel size of the full
-/// scan. The result keeps the spots for a viewer.
+/// before the conversion: the `detected` regions (the mask of the full
+/// crop, or `None` if the detection is off) without those that a removed
+/// spot of the user touches, and the spots that the user added.
+/// `scan_size` is the pixel size of the full scan. The result keeps the
+/// spots for a viewer.
 pub(crate) fn remove_dust(
     roll: &Roll,
     frame: &Frame,
     scan_size: (usize, usize),
+    detected: Option<&DustMask>,
     rendered: Rendered,
 ) -> Rendered {
     let params = effective_params(roll, frame);
@@ -29,19 +31,20 @@ pub(crate) fn remove_dust(
         params.orientation.quarter_turns(),
         &rendered,
     );
-    // An empty mask: its size clips the added spots.
-    let mask = Arc::new(DustMask::new(
-        rendered.image.width(),
-        rendered.image.height(),
-        Vec::new(),
-        0,
+    let (width, height) = (rendered.image.width(), rendered.image.height());
+    // Without detection, an empty mask: its size clips the added spots.
+    let mask = Arc::new(detected.map_or_else(
+        || DustMask::new(width, height, Vec::new(), 0),
+        |mask| mask.scaled(width, height),
     ));
     let manual = &frame.overrides.manual_dust;
     let discs = |spots: &[DustSpot]| spots.iter().map(|s| mapping.disc(s)).collect::<Vec<_>>();
     let runs = mask.corrected(&discs(&manual.removed), &discs(&manual.added));
     tracing::debug!(
         frame = frame.number,
+        detected = mask.spots.len(),
         added = manual.added.len(),
+        removed = manual.removed.len(),
         "dust removal"
     );
     Rendered {
@@ -62,10 +65,10 @@ pub struct DustSpots {
 }
 
 impl DustSpots {
-    /// A disc around each automatically detected spot, with `true` if the
-    /// spot is repaired and `false` if one of the `removed` spots of the
-    /// user drops it.
-    pub fn detected(&self, removed: &[DustSpot]) -> Vec<(Disc, bool)> {
+    /// A disc around each automatically detected region, with its class,
+    /// and `true` if the region is repaired or `false` if one of the
+    /// `removed` spots of the user drops it.
+    pub fn detected(&self, removed: &[DustSpot]) -> Vec<(Disc, DefectClass, bool)> {
         let removed: Vec<Disc> = removed.iter().map(|s| self.mapping.disc(s)).collect();
         self.mask
             .spots
@@ -80,7 +83,7 @@ impl DustSpots {
                     radius: width.hypot(height) / 2.0,
                 };
                 let repaired = !DustMask::is_removed(spot, &removed);
-                (self.mapping.to_full(disc), repaired)
+                (self.mapping.to_full(disc), spot.class, repaired)
             })
             .collect()
     }
@@ -299,7 +302,13 @@ mod tests {
     }
 
     fn render(roll: &Roll) -> Rendered {
-        remove_dust(roll, &roll.frames[0], (SIZE, SIZE), rendered(speckled()))
+        remove_dust(
+            roll,
+            &roll.frames[0],
+            (SIZE, SIZE),
+            None,
+            rendered(speckled()),
+        )
     }
 
     fn speck_value(roll: &Roll) -> f32 {
@@ -455,7 +464,7 @@ mod tests {
 
     #[test]
     fn the_render_spots_mark_the_removed_ones() {
-        use inverso_retouch::{BoundingBox, DefectClass, DustCandidate, Run};
+        use inverso_retouch::{BoundingBox, DustCandidate, Run};
 
         let rendered = rendered(speckled());
         let mapping = SpotMapping::new((SIZE, SIZE), None, false, 0, &rendered);
@@ -483,11 +492,12 @@ mod tests {
 
         let detected = spots.detected(&[]);
         assert_eq!(detected.len(), 1);
-        let (disc, repaired) = detected[0];
+        let (disc, class, repaired) = detected[0];
         assert!(repaired);
+        assert_eq!(class, DefectClass::Dust);
         assert_eq!((disc.x, disc.y), (40.5, 60.5));
 
         let removed = spots.spot_at(disc.x, disc.y, 1.0);
-        assert!(!spots.detected(&[removed])[0].1);
+        assert!(!spots.detected(&[removed])[0].2);
     }
 }

@@ -4,7 +4,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
-use inverso_project::{FilmFormat, NormRect};
+use inverso_project::{FilmFormat, NormRect, Sensitivity};
 
 /// Batch conversion of scanned film negatives without the GUI.
 #[derive(Debug, Parser)]
@@ -28,6 +28,25 @@ pub enum Command {
     Convert(ConvertArgs),
     /// Detect the rotation and the crop of each frame, without a conversion.
     Detect(DetectArgs),
+    /// Detect the dust, hairs and scratches of each frame of a project and
+    /// write the debug images of the detector, without a conversion.
+    Defects(DefectsArgs),
+}
+
+/// Arguments of `defects`.
+#[derive(Debug, Args)]
+pub struct DefectsArgs {
+    /// Project file of the roll (`roll.inverso.toml`). A roll without an
+    /// analysis is analyzed first; the file does not change.
+    pub project: PathBuf,
+
+    /// Folder of the debug images, with one subfolder for each frame.
+    #[arg(long, value_name = "DIR")]
+    pub debug: PathBuf,
+
+    /// Sensitivity of all defect classes.
+    #[arg(long, value_enum, default_value = "medium")]
+    pub sensitivity: SensitivityArg,
 }
 
 /// Arguments of `detect`.
@@ -118,6 +137,12 @@ pub struct ConvertArgs {
     #[arg(long)]
     pub no_detect: bool,
 
+    /// Detect and repair the dust, hairs and scratches of every frame with
+    /// this sensitivity. It replaces the detection settings of the frames
+    /// of a project; without it, each frame keeps its own settings.
+    #[arg(long, value_enum, value_name = "SENSITIVITY")]
+    pub defects: Option<SensitivityArg>,
+
     /// Write the roll and its analysis to this project file.
     #[arg(long, value_name = "FILE")]
     pub save_project: Option<PathBuf>,
@@ -167,6 +192,27 @@ impl FormatArg {
             Self::Mm66 => FilmFormat::Mm66,
             Self::Mm67 => FilmFormat::Mm67,
             Self::Mm69 => FilmFormat::Mm69,
+        }
+    }
+}
+
+/// Sensitivity of the defect detection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum SensitivityArg {
+    /// Fewer false defects; some faint dust stays.
+    Low,
+    Medium,
+    /// Finds fainter defects, and more false ones.
+    High,
+}
+
+impl SensitivityArg {
+    /// The detection sensitivity.
+    pub fn sensitivity(self) -> Sensitivity {
+        match self {
+            Self::Low => Sensitivity::Low,
+            Self::Medium => Sensitivity::Medium,
+            Self::High => Sensitivity::High,
         }
     }
 }

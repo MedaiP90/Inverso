@@ -57,6 +57,21 @@ pub struct DefectSettings {
     pub scratch: ClassSettings,
 }
 
+impl DefectSettings {
+    /// Every class on, with the same `sensitivity`.
+    pub fn all(sensitivity: Sensitivity) -> Self {
+        let class = ClassSettings {
+            enabled: true,
+            sensitivity,
+        };
+        Self {
+            dust: class,
+            hair: class,
+            scratch: class,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,19 +1,23 @@
 //! The steps from a scan file to the final image of one frame.
 
+use std::cell::Cell;
 use std::path::Path;
 use std::sync::Arc;
 
 use inverso_core::{
-    BwSource, DEFAULT_BASE_PERCENTILE, DensityError, DensityHistogram, EndPointPercentiles,
-    EndPoints, FilmBase, FlatField, LinearImage, MIN_SLIDE_VALUE, Matrix3, NegativeParams,
-    NormRect, OutputColorSpace, OutputTransform, SLIDE_BLACK_PERCENTILE, ToneLut, crop_rotate,
-    density, downscale, frame_sample_in_rect, frame_sample_percentile, gray_world, levels,
-    log_values, normalize, orient, slide_end_points,
+    BwSource, DEFAULT_BASE_PERCENTILE, DefectSettings, DensityError, DensityHistogram,
+    EndPointPercentiles, EndPoints, FilmBase, FlatField, LinearImage, MIN_SLIDE_VALUE, Matrix3,
+    NegativeParams, NormRect, OutputColorSpace, OutputTransform, SLIDE_BLACK_PERCENTILE, ToneLut,
+    crop_rotate, density, downscale, frame_sample_in_rect, frame_sample_percentile, gray_world,
+    levels, log_values, normalize, orient, slide_end_points,
 };
 use inverso_io::TiffOptions;
 use inverso_project::{BwOutput, FilmType, Frame, Roll};
+use inverso_retouch::{DefectMap, DustMask, FilmAxis, detect_defects, write_debug_images};
 
+use crate::defects::{DefectCache, DefectKey, film_axis};
 use crate::dust::{DustSpots, remove_dust};
+use crate::engine::{Progress, Step};
 use crate::error::{EngineError, FrameError};
 use crate::params::{effective_params, frame_curve, frame_end_points};
 
@@ -319,23 +323,43 @@ pub(crate) fn convert(
     transform.render(&normalized, curve)
 }
 
+/// The full-resolution crop of a scan after the flat field.
+struct CroppedScan {
+    image: LinearImage,
+    /// Pixel size of the full scan.
+    scan_size: (usize, usize),
+    /// Exposure gain of the scan; see [`exposure_gain`].
+    gain: f32,
+    camera_to_xyz: Matrix3,
+}
+
 /// Everything that the conversion of a frame needs from an analyzed roll.
 pub(crate) struct Pipeline<'a> {
     roll: &'a Roll,
     params: NegativeParams,
     flat: Option<Arc<FlatField>>,
+    defects: &'a DefectCache,
 }
 
 impl<'a> Pipeline<'a> {
-    /// Prepares the conversion with the flat field of the roll. An analysis
-    /// of another film type (color for a B&W roll, or the reverse) counts as
-    /// no analysis.
-    pub fn new(roll: &'a Roll, flat: Option<Arc<FlatField>>) -> Result<Self, EngineError> {
+    /// Prepares the conversion with the flat field of the roll and the
+    /// cache of the detected defects. An analysis of another film type
+    /// (color for a B&W roll, or the reverse) counts as no analysis.
+    pub fn new(
+        roll: &'a Roll,
+        flat: Option<Arc<FlatField>>,
+        defects: &'a DefectCache,
+    ) -> Result<Self, EngineError> {
         let params = roll
             .negative
             .filter(|params| params.film_base.is_gray() == roll.film.is_gray())
             .ok_or(EngineError::NotAnalyzed)?;
-        Ok(Self { roll, params, flat })
+        Ok(Self {
+            roll,
+            params,
+            flat,
+            defects,
+        })
     }
 
     /// Returns the frame at `index`, or an error if there is none.
@@ -345,26 +369,28 @@ impl<'a> Pipeline<'a> {
 
     /// Converts one frame to the final image: encoded output values in
     /// 0.0–1.0, ready for the export. Dust removal comes after the flat
-    /// field and before the film base and the density. With `histogram`, the densities of the
-    /// rendered frame are also added to it.
+    /// field and before the film base and the density. With `histogram`,
+    /// the densities of the rendered frame are also added to it.
+    /// `progress` gets [`Step::Defects`] when the render must wait for the
+    /// defect detection (0 of 1) and when the detection ends (1 of 1).
     pub fn develop(
         &self,
         frame: &Frame,
         size: RenderSize,
         histogram: Option<&mut DensityHistogram>,
+        progress: &dyn Fn(Progress),
     ) -> Result<Rendered, FrameError> {
-        let decoded = inverso_io::decode(&frame.source)?;
-        let camera_to_xyz = decoded.camera_image.camera_to_xyz;
-        let gain = exposure_gain(self.params.reference_exposure, decoded.source_info.exposure);
-        let mut image = decoded.camera_image.image;
-        if let Some(flat) = &self.flat {
-            image = flat.apply(&image)?;
-        }
-        let scan_size = (image.width(), image.height());
-        let rendered = Rendered::new(crop_frame(self.roll, frame, image), size);
+        let CroppedScan {
+            image,
+            scan_size,
+            gain,
+            camera_to_xyz,
+        } = self.cropped_scan(frame)?;
+        let detected = self.detected_defects(frame, &image, scan_size, gain, progress);
+        let rendered = Rendered::new(image, size);
         // Dust is repaired on the linear data at the rendered size: on the
         // proxy for a preview, at full resolution for the export.
-        let mut rendered = remove_dust(self.roll, frame, scan_size, rendered);
+        let mut rendered = remove_dust(self.roll, frame, scan_size, detected.as_deref(), rendered);
         let process = Process::of(self.roll);
         // A slide has no film base to scale, so the image gets the gain.
         if process == Process::Slide && gain != 1.0 {
@@ -389,6 +415,120 @@ impl<'a> Pipeline<'a> {
             histogram,
         );
         Ok(rendered.oriented(self.roll, frame))
+    }
+
+    /// Decodes the scan of `frame`, applies the flat field, and cuts the
+    /// crop at full resolution.
+    fn cropped_scan(&self, frame: &Frame) -> Result<CroppedScan, FrameError> {
+        let decoded = inverso_io::decode(&frame.source)?;
+        let gain = exposure_gain(self.params.reference_exposure, decoded.source_info.exposure);
+        let mut image = decoded.camera_image.image;
+        if let Some(flat) = &self.flat {
+            image = flat.apply(&image)?;
+        }
+        Ok(CroppedScan {
+            scan_size: (image.width(), image.height()),
+            image: crop_frame(self.roll, frame, image),
+            gain,
+            camera_to_xyz: decoded.camera_image.camera_to_xyz,
+        })
+    }
+
+    /// The film base and the film axis that the detector needs for `image`,
+    /// the cropped scan of `frame`. The film base is that of the scan
+    /// before the exposure `gain`, so the densities match those of the
+    /// conversion.
+    fn defect_input(
+        &self,
+        frame: &Frame,
+        image: &LinearImage,
+        scan_size: (usize, usize),
+        gain: f32,
+    ) -> (FilmBase, FilmAxis) {
+        let film_base = effective_params(self.roll, frame)
+            .film_base
+            .unwrap_or(self.params.film_base)
+            .scaled(1.0 / gain);
+        let axis = film_axis(self.roll.format, (image.width(), image.height()), scan_size);
+        (film_base, axis)
+    }
+
+    /// Runs the defect detection on `frame` with `settings` and writes its
+    /// debug images to `folder`. The cache does not change.
+    pub fn write_defect_debug_images(
+        &self,
+        frame: &Frame,
+        settings: &DefectSettings,
+        folder: &Path,
+    ) -> Result<DefectMap, FrameError> {
+        let scan = self.cropped_scan(frame)?;
+        let (film_base, axis) = self.defect_input(frame, &scan.image, scan.scan_size, scan.gain);
+        write_debug_images(
+            &scan.image,
+            &film_base,
+            self.roll.film,
+            axis,
+            scan.scan_size,
+            settings,
+            folder,
+        )
+        .map_err(|source| FrameError::DebugImages {
+            path: folder.to_owned(),
+            source,
+        })
+    }
+
+    /// The defects of `frame` at full resolution, or `None` if its
+    /// detection is off. `image` is the full-resolution crop after the flat
+    /// field, `gain` the exposure gain of the scan. The detection never
+    /// runs on a preview, because the grain and the small specks need all
+    /// pixels; the cache keeps its result for the next renders. `progress`
+    /// tells when the render waits for a detection; see [`Self::develop`].
+    fn detected_defects(
+        &self,
+        frame: &Frame,
+        image: &LinearImage,
+        scan_size: (usize, usize),
+        gain: f32,
+        progress: &dyn Fn(Progress),
+    ) -> Option<Arc<DustMask>> {
+        let key = DefectKey::of(self.roll, frame)?;
+        let settings = frame.overrides.defects?;
+        let step = |done| Progress {
+            step: Step::Defects,
+            done,
+            total: 1,
+        };
+        let missed = Cell::new(false);
+        let mask = self.defects.get_or_detect(
+            &key,
+            || {
+                missed.set(true);
+                progress(step(0));
+            },
+            || {
+                let (film_base, axis) = self.defect_input(frame, image, scan_size, gain);
+                let map = detect_defects(
+                    image,
+                    &film_base,
+                    self.roll.film,
+                    axis,
+                    scan_size,
+                    &settings,
+                );
+                tracing::info!(
+                    frame = frame.number,
+                    regions = map.regions.len(),
+                    flags = ?map.flags,
+                    "defects detected"
+                );
+                map.dust_mask()
+            },
+        );
+        if missed.get() {
+            progress(step(1));
+        }
+        Some(mask)
     }
 
     /// TIFF settings of the export: one gray channel for a B&W roll with

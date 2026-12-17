@@ -1583,8 +1583,8 @@ impl State {
         let detected = spots
             .detected(&manual.removed)
             .into_iter()
-            .filter(|&(_, repaired)| repaired)
-            .map(|(disc, _)| mark(disc, MarkKind::Detected));
+            .filter(|&(_, _, repaired)| repaired)
+            .map(|(disc, _, _)| mark(disc, MarkKind::Detected));
         let added = manual
             .added
             .iter()
@@ -1993,7 +1993,9 @@ fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown,
         }
         Stage::After => {
             let (rendered, histogram) = engine
-                .render_with_histogram(roll, request.frame, size)
+                // shortcut: the detection wait is not shown yet; M6-06f shows the
+                // `Step::Defects` progress of this callback.
+                .render_with_histogram(roll, request.frame, size, |_| {})
                 .map_err(error_text)?;
             let rgba = encoded_to_rgba(&rendered.image);
             let luminance = luminance_bins(&rendered.image);

@@ -4,8 +4,8 @@ use std::fmt;
 use std::path::PathBuf;
 
 use inverso_core::{
-    BwSource, EndPointPercentiles, EndPoints, FilmBase, FilmType, NegativeParams, NormRect,
-    ToneCurve,
+    BwSource, DefectSettings, EndPointPercentiles, EndPoints, FilmBase, FilmType, NegativeParams,
+    NormRect, ToneCurve,
 };
 use inverso_detect::{DetectParams, FrameGeometry, RollMedians};
 use serde::{Deserialize, Serialize};
@@ -175,6 +175,10 @@ pub struct FrameOverrides {
     pub curve: Option<ToneCurve>,
     #[serde(default, skip_serializing_if = "ManualDust::is_empty")]
     pub manual_dust: ManualDust,
+    /// Automatic detection of dust, hairs and scratches on this frame;
+    /// `None` is off. The detection has no roll value, because it is slow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defects: Option<DefectSettings>,
 }
 
 impl FrameOverrides {

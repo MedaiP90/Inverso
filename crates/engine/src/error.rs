@@ -17,6 +17,13 @@ pub enum FrameError {
 
     #[error(transparent)]
     Export(#[from] ExportError),
+
+    #[error("cannot write the defect debug images to {path}")]
+    DebugImages {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// A frame that failed, with its index in the roll.

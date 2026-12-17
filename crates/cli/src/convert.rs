@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, bail, ensure};
 use indicatif::ProgressBar;
 use inverso_engine::{Engine, EngineOptions, Progress, has_supported_extension};
-use inverso_project::{BwOutput, BwSource, FilmFormat, FilmType, Frame, Roll};
+use inverso_project::{BwOutput, BwSource, DefectSettings, FilmFormat, FilmType, Frame, Roll};
 
 use crate::args::{BwChannelArg, BwOutputArg, ConvertArgs, FilmTypeArg, FormatArg};
 use crate::detect::frame_line;
@@ -194,6 +194,13 @@ fn apply_settings(
         // Gray world is a frame value; it does not change the analysis.
         for frame in &mut roll.frames {
             frame.overrides.gray_world = Some(true);
+        }
+    }
+    if let Some(sensitivity) = args.defects {
+        // The detection is a frame value; it does not change the analysis.
+        let settings = DefectSettings::all(sensitivity.sensitivity());
+        for frame in &mut roll.frames {
+            frame.overrides.defects = Some(settings);
         }
     }
     if let Some(rect) = args.crop {

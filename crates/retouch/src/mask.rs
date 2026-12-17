@@ -20,9 +20,9 @@ pub struct DustCandidate {
 
 /// Pixels to repair in one frame, and the dust spots they come from.
 ///
-/// The defect detector fills this mask with the spots it finds. Until it
-/// is connected, the engine uses an empty mask and repairs only the spots
-/// that the user adds.
+/// The defect detector fills this mask with the spots it finds. A frame
+/// without detection gets an empty mask, and only the spots that the user
+/// adds are repaired.
 ///
 /// Do not store this mask in the project file. The engine always computes
 /// it again from the scan and the detection settings, so a better
@@ -131,6 +131,57 @@ impl DustMask {
     pub fn area(&self) -> usize {
         self.runs.iter().map(Run::len).sum()
     }
+
+    /// The same mask for a `width` × `height` copy of the image, for
+    /// example a preview of a frame that was detected at full resolution.
+    /// Each spot covers every pixel of the copy that a pixel of the spot
+    /// touches, so a small spot keeps at least one pixel.
+    pub fn scaled(&self, width: usize, height: usize) -> Self {
+        if (width, height) == (self.width, self.height) {
+            return self.clone();
+        }
+        let scale_x = width as f32 / self.width.max(1) as f32;
+        let scale_y = height as f32 / self.height.max(1) as f32;
+        let (width_px, height_px) = (width as u32, height as u32);
+        let to_x = |x: u32| ((x as f32 * scale_x) as u32).min(width_px);
+        let to_y = |y: u32| ((y as f32 * scale_y) as u32).min(height_px.saturating_sub(1));
+        let end_x = |x: u32| ((x as f32 * scale_x).ceil() as u32).min(width_px);
+        let end_y = |y: u32| ((y as f32 * scale_y).ceil() as u32).min(height_px);
+        let spots = self
+            .spots
+            .iter()
+            .map(|spot| {
+                let runs = merged(
+                    spot.runs
+                        .iter()
+                        .map(|run| {
+                            let x_start = to_x(run.x_start).min(width_px.saturating_sub(1));
+                            Run {
+                                y: to_y(run.y),
+                                x_start,
+                                x_end: end_x(run.x_end).max(x_start + 1),
+                            }
+                        })
+                        .collect(),
+                );
+                let bounds = spot.bounding_box;
+                let (left, top) = (to_x(bounds.left), to_y(bounds.top));
+                DustCandidate {
+                    area: runs.iter().map(Run::len).sum(),
+                    runs,
+                    bounding_box: BoundingBox {
+                        left,
+                        top,
+                        right: end_x(bounds.right).max(left + 1),
+                        bottom: end_y(bounds.bottom).max(top + 1),
+                    },
+                    ..spot.clone()
+                }
+            })
+            .collect();
+        let margin = (self.margin as f32 * scale_x.max(scale_y)).ceil() as u32;
+        Self::new(width, height, spots, margin)
+    }
 }
 
 /// The runs that cover `run` grown by a disc of radius `margin`, clipped
@@ -236,6 +287,46 @@ mod tests {
         // Pixel centers within 2 px of (20, 5): 12 pixels.
         assert_eq!(painted, 12);
         assert_eq!(mask.corrected(&[], &[]), mask.runs);
+    }
+
+    #[test]
+    fn a_scaled_mask_keeps_small_spots_on_their_position() {
+        // Two rows of a 4 px spot at (80..84, 40..42) in a 200 × 100 image.
+        let runs = (40..42)
+            .map(|y| Run {
+                y,
+                x_start: 80,
+                x_end: 84,
+            })
+            .collect();
+        let mut speck = spot(runs);
+        speck.bounding_box = BoundingBox {
+            left: 80,
+            top: 40,
+            right: 84,
+            bottom: 42,
+        };
+        let mask = DustMask::new(200, 100, vec![speck], 2);
+
+        let small = mask.scaled(20, 10);
+
+        assert_eq!((small.width, small.height), (20, 10));
+        assert_eq!(
+            small.spots[0].runs,
+            vec![Run {
+                y: 4,
+                x_start: 8,
+                x_end: 9
+            }]
+        );
+        let bounds = small.spots[0].bounding_box;
+        assert_eq!(
+            (bounds.left, bounds.top, bounds.right, bounds.bottom),
+            (8, 4, 9, 5)
+        );
+        // The margin of 2 px becomes 1 px: a disc of radius 1 around the pixel.
+        assert_eq!(small.area(), 5);
+        assert_eq!(mask.scaled(200, 100), mask);
     }
 
     #[test]

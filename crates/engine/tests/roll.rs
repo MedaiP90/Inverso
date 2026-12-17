@@ -367,7 +367,7 @@ fn a_sampled_film_base_changes_only_the_frames_that_use_it() {
 
     let pixel = |roll: &Roll, index: usize| {
         let rendered = engine
-            .render(roll, index, RenderSize::LongSide(100))
+            .render(roll, index, RenderSize::LongSide(100), |_| {})
             .unwrap();
         rendered.image.pixel(30, 30).unwrap()
     };
@@ -390,7 +390,7 @@ fn manual_end_points_change_only_the_frames_that_use_them() {
     let automatic = roll.negative.unwrap().end_points.channels();
     let render = |roll: &Roll, index: usize| {
         engine
-            .render_with_histogram(roll, index, RenderSize::LongSide(100))
+            .render_with_histogram(roll, index, RenderSize::LongSide(100), |_| {})
             .unwrap()
     };
     let (before, histogram) = render(&roll, 0);
@@ -427,7 +427,7 @@ fn each_frame_gets_end_points_at_the_ends_of_its_own_histogram() {
     for index in 0..roll.frames.len() {
         let points = roll.frames[index].auto_end_points.unwrap();
         let (_, histogram) = engine
-            .render_with_histogram(&roll, index, RenderSize::LongSide(200))
+            .render_with_histogram(&roll, index, RenderSize::LongSide(200), |_| {})
             .unwrap();
         for (channel, range) in points.channels().iter().enumerate() {
             let low = histogram.percentile(channel, percentiles.low).unwrap();
@@ -455,12 +455,14 @@ fn render_gives_the_requested_size() {
         .analyze(&mut roll, None, |_| {}, &no_cancel())
         .unwrap();
 
-    let rendered = engine.render(&roll, 1, RenderSize::LongSide(60)).unwrap();
+    let rendered = engine
+        .render(&roll, 1, RenderSize::LongSide(60), |_| {})
+        .unwrap();
 
     let image = &rendered.image;
     assert_eq!(image.width(), 60);
     assert!((39..=41).contains(&image.height()), "{}", image.height());
-    let full = engine.render(&roll, 1, RenderSize::Full).unwrap();
+    let full = engine.render(&roll, 1, RenderSize::Full, |_| {}).unwrap();
     assert_eq!(
         (rendered.full_width, rendered.full_height),
         (full.image.width(), full.image.height())
@@ -531,14 +533,14 @@ fn a_crop_taller_than_wide_stays_portrait_until_the_user_turns_it() {
         .analyze(&mut roll, None, |_| {}, &no_cancel())
         .unwrap();
 
-    let rendered = engine.render(&roll, 0, RenderSize::Full).unwrap();
+    let rendered = engine.render(&roll, 0, RenderSize::Full, |_| {}).unwrap();
     assert_eq!(
         (rendered.image.width(), rendered.image.height()),
         (120, 240)
     );
 
     roll.frames[0].overrides.orientation = Some(Orientation::Cw90);
-    let turned = engine.render(&roll, 0, RenderSize::Full).unwrap();
+    let turned = engine.render(&roll, 0, RenderSize::Full, |_| {}).unwrap();
     assert_eq!((turned.image.width(), turned.image.height()), (240, 120));
     assert_eq!((turned.full_width, turned.full_height), (240, 120));
     fs::remove_dir_all(dir).unwrap();
@@ -556,7 +558,10 @@ fn without_detection_the_full_scan_is_used() {
         .analyze(&mut roll, None, |_| {}, &no_cancel())
         .unwrap();
 
-    let image = engine.render(&roll, 0, RenderSize::Full).unwrap().image;
+    let image = engine
+        .render(&roll, 0, RenderSize::Full, |_| {})
+        .unwrap()
+        .image;
 
     assert!(roll.frames.iter().all(|frame| frame.geometry.is_none()));
     assert_eq!((image.width(), image.height()), SCAN);
