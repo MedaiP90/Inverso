@@ -4,12 +4,14 @@
 //! crop and the rotation, and picks the film base with the eyedropper. The
 //! full scan shows what the crop can include. The density histogram of the
 //! positive has markers for the channel end points. The tone curve editor
-//! shows the final curve of the frame with its filmic sliders.
+//! shows the final curve of the frame with its filmic sliders. On the
+//! positive, the dust mask overlay shows the dust spots, and a tool marks
+//! spots or strokes to repair or to keep.
 
 use std::collections::HashMap;
 use std::thread;
 
-use iced::futures::channel::oneshot;
+use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
     button, center, column, container, image, row, scrollable, slider, space, stack, text,
@@ -17,18 +19,19 @@ use iced::widget::{
 };
 use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Size, Task, Theme, border};
 use inverso_core::{
-    CHANNELS, Corrections, DensityHistogram, DensityRange, EXPOSURE_RANGE, EndPoints, FilmBase,
-    FilmicCurve, PerChannel, ToneCurve,
+    CHANNELS, ClassSettings, Corrections, DefectSettings, DensityHistogram, DensityRange,
+    EXPOSURE_RANGE, EndPoints, FilmBase, FilmicCurve, PerChannel, Sensitivity, ToneCurve,
 };
 use inverso_engine::{
-    Engine, RenderSize, effective_params, format_aspect_ratio, frame_curve, frame_end_points,
+    DefectClass, DefectFlag, DustSpots, Engine, Progress, RenderSize, Step, effective_params,
+    format_aspect_ratio, frame_curve, frame_end_points,
 };
-use inverso_project::{Frame, NormRect, Roll};
+use inverso_project::{AreaKind, Frame, FrameOverrides, NormRect, Roll};
 
 use super::roll_grid::check_reason;
 use super::{Action, Destination, error_text};
-use crate::edit::Command;
-use crate::preview::{encoded_to_rgba, to_display_rgb, to_rgba_preview};
+use crate::edit::{Command, Turn};
+use crate::preview::{encoded_to_rgba, orient_handle, to_display_rgb, to_rgba_preview};
 use crate::theme::{
     self, Icon, MONO, MUTED, icon, icon_button, menu_item, readout, section_label, tool_button,
     wide_icon_button,
@@ -36,8 +39,9 @@ use crate::theme::{
 use crate::widgets::curve_editor::{CurveEvent, luminance_bins};
 use crate::widgets::histogram::{Axis, HistogramEvent, Marker, Markers, Scale};
 use crate::widgets::{
-    Crop, CropEvent, CropOverlay, CurveEditor, Histogram, ImageView, SampleOverlay, Viewport,
-    XyPad, XyPadEvent, on_double_click, rotate_inside, sprocket_band,
+    AreaOutline, Crop, CropEvent, CropOverlay, CurveEditor, DiscTool, DustEvent, DustOverlay,
+    Histogram, ImageView, Mark, MarkKind, SampleOverlay, Tool, Viewport, XyPad, XyPadEvent,
+    on_double_click, rotate_inside, sprocket_band,
 };
 
 /// Long side of the preview render in pixels: sharp on a large screen and
@@ -80,6 +84,15 @@ const EXPOSURE_STEP: f32 = 0.05;
 const WHITE_BALANCE_HEIGHT: f32 = 120.0;
 /// The white balance values show from -100 to 100.
 const WHITE_BALANCE_SCALE: f32 = 100.0;
+/// Brush radius in pixels of the full-resolution frame: the size of a
+/// common dust speck on a 24 MP scan.
+const DEFAULT_BRUSH_RADIUS: f32 = 10.0;
+const BRUSH_RADIUS_RANGE: (f32, f32) = (2.0, 200.0);
+/// Factor of one brush size step (`[` and `]`).
+const BRUSH_STEP: f32 = 1.25;
+/// Step of the brush size slider, on the natural log of the radius. The
+/// slider is logarithmic, so small brushes get as much travel as large ones.
+const BRUSH_LOG_STEP: f32 = 0.01;
 
 /// The processing stage that the view shows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -88,6 +101,32 @@ pub enum Stage {
     Before,
     /// The converted and cropped positive.
     After,
+}
+
+/// The dust tool: what it does to the spots under it, or the kind of
+/// detection area that it draws.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Brush {
+    /// Marks a spot that the app must repair.
+    Add,
+    /// Marks a detected spot as image detail, and removes the spots that
+    /// the user added there.
+    Remove,
+    /// Draws an area where the automatic detection works.
+    Include,
+    /// Draws an area where the automatic detection does not work.
+    Exclude,
+}
+
+impl Brush {
+    /// The kind of area that the tool draws; `None` for a round brush.
+    fn area_kind(self) -> Option<AreaKind> {
+        match self {
+            Self::Include => Some(AreaKind::Include),
+            Self::Exclude => Some(AreaKind::Exclude),
+            Self::Add | Self::Remove => None,
+        }
+    }
 }
 
 /// An image that the view asks the engine for.
@@ -109,6 +148,8 @@ pub struct Shown {
     histogram: Option<Box<DensityHistogram>>,
     /// Luminance histogram of the positive; `None` for the negative.
     luminance: Option<Vec<u32>>,
+    /// Dust spots of the positive; `None` for the negative.
+    dust: Option<DustSpots>,
 }
 
 #[derive(Debug)]
@@ -125,6 +166,8 @@ pub struct State {
     running: Option<Request>,
     /// The image on screen. It stays until the next one is ready.
     shown: Option<Shown>,
+    /// The running render waits for the defect detection.
+    detecting: bool,
     viewport: Viewport,
     overlay: CropOverlay,
     grid: bool,
@@ -161,6 +204,11 @@ pub struct State {
     /// The frames selected in the roll grid; "Apply to selected" gives
     /// them the corrections of the frame on screen.
     selection: Vec<usize>,
+    dust_overlay: DustOverlay,
+    /// The dust brush that is on, if any.
+    brush: Option<Brush>,
+    /// Brush radius in pixels of the full-resolution frame.
+    brush_radius: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -174,10 +222,14 @@ pub enum Message {
     ActualPixels,
     ViewportChanged(Viewport),
     Rendered(Request, Result<Shown, String>),
+    /// The render of this request waits for the defect detection.
+    DetectingDefects(Request),
     Keyboard(keyboard::Event),
     CopySettings,
     PasteSettings,
     ResetToAutomatic,
+    /// Changes the orientation of the frame on screen.
+    Orient(Turn),
     ApplyToRoll,
     Crop(CropEvent),
     AspectLockToggled(bool),
@@ -232,6 +284,23 @@ pub enum Message {
     /// Gives the frames selected in the grid the corrections of the frame
     /// on screen.
     ApplyCorrectionsToSelected,
+    /// Shows or hides the mask of the automatic detection or of the user.
+    MaskToggled(MarkKind, bool),
+    /// Turns a brush on, or off if it is on.
+    BrushSelected(Brush),
+    /// Multiplies the brush radius by this factor.
+    BrushResized(f32),
+    /// The new brush radius from the size slider.
+    BrushRadiusChanged(f32),
+    /// The disc centers of a finished spot or stroke.
+    Painted(Vec<Point>),
+    /// Two opposite corners of a drawn detection area.
+    AreaDrawn(Point, Point),
+    /// Removes all detection areas of the frame on screen.
+    AreasCleared,
+    /// New defect detection settings of the frame on screen; `None` turns
+    /// the detection off.
+    DefectsChanged(Option<DefectSettings>),
 }
 
 impl State {
@@ -257,6 +326,7 @@ impl State {
             queued: None,
             running: None,
             shown: None,
+            detecting: false,
             viewport: Viewport::fit(),
             overlay,
             grid: false,
@@ -277,6 +347,9 @@ impl State {
             log_scale: false,
             curve_editor: CurveEditor::default(),
             selection: Vec::new(),
+            dust_overlay: DustOverlay::default(),
+            brush: None,
+            brush_radius: DEFAULT_BRUSH_RADIUS,
         };
         let task = state.ask(wanted);
         (state, task)
@@ -297,6 +370,7 @@ impl State {
             }
             Message::BeforeToggled(before) => {
                 self.eyedropper = false;
+                self.set_brush(None);
                 let stage = if before { Stage::Before } else { Stage::After };
                 self.ask(Request {
                     stage,
@@ -313,12 +387,15 @@ impl State {
             Message::ActualPixels => self.set_viewport(self.viewport.actual_pixels()),
             Message::ViewportChanged(viewport) => self.set_viewport(viewport),
             Message::Rendered(request, result) => return self.finish(request, result),
+            Message::DetectingDefects(request) => {
+                self.detecting = self.running == Some(request);
+                Task::none()
+            }
             Message::Keyboard(event) => return self.key(event),
             Message::CopySettings => return Action::CopySettings(self.wanted.frame),
             Message::PasteSettings => return Action::PasteSettings(vec![self.wanted.frame]),
-            Message::ResetToAutomatic => {
-                return Action::Edit(Command::reset([self.wanted.frame]));
-            }
+            Message::ResetToAutomatic => return Action::ResetFrames(vec![self.wanted.frame]),
+            Message::Orient(turn) => return Action::Orient(vec![self.wanted.frame], turn),
             Message::ApplyToRoll => {
                 return Action::ApplyToRoll {
                     frame: self.wanted.frame,
@@ -529,6 +606,26 @@ impl State {
                 return Command::apply_corrections_to(&self.roll, self.wanted.frame, selection)
                     .map_or(Action::None, Action::Edit);
             }
+            Message::MaskToggled(kind, show) => {
+                self.dust_overlay.set_show_marks(kind, show);
+                Task::none()
+            }
+            Message::BrushSelected(brush) => {
+                self.set_brush((self.brush != Some(brush)).then_some(brush));
+                Task::none()
+            }
+            Message::BrushResized(factor) => {
+                self.set_brush_radius(self.brush_radius * factor);
+                Task::none()
+            }
+            Message::BrushRadiusChanged(radius) => {
+                self.set_brush_radius(radius);
+                Task::none()
+            }
+            Message::Painted(points) => return self.paint(&points),
+            Message::AreaDrawn(from, to) => return self.add_area(from, to),
+            Message::AreasCleared => return self.clear_areas(),
+            Message::DefectsChanged(defects) => return self.set_defects(defects),
         };
         Action::Run(task)
     }
@@ -552,6 +649,23 @@ impl State {
     /// Shows a new thumbnail of the frame at `index` in the navigator.
     pub fn set_thumbnail(&mut self, index: usize, thumbnail: image::Handle) {
         self.thumbnails.insert(index, thumbnail);
+    }
+
+    /// Mirrors and turns the print on screen if it shows one of `frames`,
+    /// until its new render is ready.
+    pub fn turn_preview(&mut self, frames: &[usize], mirror: bool, quarter_turns: u8) {
+        let Some(shown) = self.shown.as_mut().filter(|shown| {
+            shown.request.stage == Stage::After && frames.contains(&shown.request.frame)
+        }) else {
+            return;
+        };
+        shown.handle = orient_handle(&shown.handle, mirror, quarter_turns);
+        if quarter_turns % 2 == 1 {
+            shown.size = Size::new(shown.size.height, shown.size.width);
+        }
+        // The dust marks come back with the new render.
+        shown.dust = None;
+        self.refresh_dust_marks();
     }
 
     /// Index of the frame that the view shows or loads.
@@ -582,6 +696,7 @@ impl State {
         self.sync_fields();
         self.refresh_histogram();
         self.refresh_curve();
+        self.refresh_dust_marks();
         // The negative does not change with the edits, so a crop drag does
         // not wait for renders.
         if self.wanted.stage == Stage::Before {
@@ -609,6 +724,16 @@ impl State {
                     .into()
                 } else if self.shows_crop(shown) {
                     stack![image, self.overlay.view().map(Message::Crop)].into()
+                } else if self.shows_dust_overlay(shown) {
+                    stack![
+                        image,
+                        self.dust_overlay.view().map(|event| match event {
+                            DustEvent::Painted(points) => Message::Painted(points),
+                            DustEvent::AreaDrawn(from, to) => Message::AreaDrawn(from, to),
+                            DustEvent::Zoomed(viewport) => Message::ViewportChanged(viewport),
+                        })
+                    ]
+                    .into()
                 } else {
                     image
                 };
@@ -696,6 +821,9 @@ impl State {
     /// What the running render loads, for the user; `None` if nothing loads.
     fn loading_text(&self) -> Option<String> {
         self.running?;
+        if self.detecting {
+            return Some("Detecting defects…".to_owned());
+        }
         let number = self.roll.frames.get(self.wanted.frame)?.number;
         Some(match self.wanted {
             Request {
@@ -806,6 +934,13 @@ impl State {
                 .label("Grid")
                 .on_toggle_maybe(before.then_some(Message::GridToggled)),
             theme::rule(),
+            section_label("Orientation"),
+            print_only(
+                before,
+                orientation_controls(),
+                "The orientation shows only on the print.",
+            ),
+            theme::rule(),
             section_label("Crop"),
             negative_only(
                 before,
@@ -840,6 +975,20 @@ impl State {
             theme::rule(),
             section_label("Tone curve"),
             self.curve_controls(),
+            theme::rule(),
+            section_label("Automatic defect detection"),
+            print_only(
+                before,
+                self.automatic_controls(),
+                "The defect mask shows only on the print.",
+            ),
+            theme::rule(),
+            section_label("Manual defect detection"),
+            print_only(
+                before,
+                self.manual_controls(),
+                "The defect mask shows only on the print.",
+            ),
         ]
         .spacing(14)
         .padding(16)
@@ -1370,6 +1519,318 @@ impl State {
         .into()
     }
 
+    /// The mask of the user and the brush of the frame on screen.
+    fn manual_controls(&self) -> Element<'_, Message> {
+        let brush_button = |brush, glyph, label| self.brush_button(brush, glyph, label);
+        let (min, max) = BRUSH_RADIUS_RANGE;
+        let size = column![
+            value_row("Size (px)", format!("{:.0}", self.brush_radius)),
+            slider(min.ln()..=max.ln(), self.brush_radius.ln(), |log| {
+                Message::BrushRadiusChanged(log.exp())
+            })
+            .step(BRUSH_LOG_STEP),
+        ]
+        .spacing(4);
+        column![
+            mask_toggler(&self.dust_overlay, MarkKind::Added),
+            row![
+                brush_button(Brush::Add, Icon::Brush, "Repair"),
+                brush_button(Brush::Remove, Icon::Eraser, "Keep"),
+            ]
+            .spacing(4),
+            size,
+            text(
+                "Repair: the app fills the marked area (yellow mask). Keep: detected \
+                 defects there stay. Click: one spot. Drag: a stroke. Wheel: zoom. \
+                 [ and ]: size.",
+            )
+            .size(12),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    /// A button that turns `brush` on, or off if it is on.
+    fn brush_button(&self, brush: Brush, glyph: Icon, label: &'static str) -> Element<'_, Message> {
+        let style = if self.brush == Some(brush) {
+            theme::segment_on
+        } else {
+            theme::segment_off
+        };
+        button(
+            container(
+                row![icon(glyph), text(label)]
+                    .spacing(6)
+                    .align_y(iced::Center),
+            )
+            .center_x(Length::Fill),
+        )
+        .width(Length::Fill)
+        .style(style)
+        .on_press(Message::BrushSelected(brush))
+        .into()
+    }
+
+    /// The tools that draw the detection areas of the frame on screen, and
+    /// the button that removes them.
+    fn area_controls(&self) -> Element<'_, Message> {
+        let has_areas = self
+            .current_frame()
+            .is_some_and(|frame| !frame.overrides.manual_dust.areas.is_empty());
+        column![
+            row![
+                self.brush_button(Brush::Include, Icon::SquarePlus, "Include"),
+                self.brush_button(Brush::Exclude, Icon::SquareMinus, "Exclude"),
+            ]
+            .spacing(4),
+            wide_icon_button(
+                Icon::Trash2,
+                "Clear areas",
+                has_areas.then_some(Message::AreasCleared)
+            ),
+            text(
+                "Drag a rectangle. Include: only defects in these areas are repaired. \
+                 Exclude: defects mostly in these areas stay.",
+            )
+            .size(12)
+            .color(MUTED),
+        ]
+        .spacing(4)
+        .into()
+    }
+
+    /// The defect detection switch of the frame on screen, the switch of
+    /// its mask, the notes of the detector, and one switch and sensitivity
+    /// per defect class.
+    fn automatic_controls(&self) -> Element<'_, Message> {
+        let defects = self
+            .current_frame()
+            .and_then(|frame| frame.overrides.defects);
+        let switches = row![
+            toggler(defects.is_some())
+                .label("Detect")
+                .on_toggle(|on| Message::DefectsChanged(on.then(DefectSettings::default)))
+                .width(Length::Fill),
+            mask_toggler(&self.dust_overlay, MarkKind::Detected),
+        ]
+        .spacing(8);
+        let mut controls = column![switches].spacing(8);
+        let notes = self.dust_spots().map_or(&[][..], DustSpots::flags);
+        for note in notes.iter().map(|&flag| flag_text(flag)) {
+            controls = controls.push(text(note).size(12).color(MUTED));
+        }
+        let Some(settings) = defects else {
+            return controls.into();
+        };
+        controls = controls.push(self.area_controls());
+        type Field = fn(&mut DefectSettings) -> &mut ClassSettings;
+        let classes: [(&str, Field); 3] = [
+            ("Dust", |settings| &mut settings.dust),
+            ("Hairs", |settings| &mut settings.hair),
+            ("Scratches", |settings| &mut settings.scratch),
+        ];
+        for (label, field) in classes {
+            let class = *field(&mut settings.clone());
+            let changed = move |class: ClassSettings| {
+                let mut settings = settings;
+                *field(&mut settings) = class;
+                Message::DefectsChanged(Some(settings))
+            };
+            let sensitivities = Sensitivity::ALL.map(|sensitivity| {
+                segment(
+                    sensitivity.to_string(),
+                    class.sensitivity == sensitivity,
+                    changed(ClassSettings {
+                        sensitivity,
+                        ..class
+                    }),
+                )
+            });
+            controls = controls.push(
+                column![
+                    toggler(class.enabled)
+                        .label(label)
+                        .on_toggle(move |enabled| changed(ClassSettings { enabled, ..class })),
+                    row(sensitivities).spacing(4),
+                ]
+                .spacing(4),
+            );
+        }
+        controls.into()
+    }
+
+    /// Gives the frame on screen the defect detection `defects`, as one undo
+    /// step. The manual spots stay.
+    fn set_defects(&self, defects: Option<DefectSettings>) -> Action<Message> {
+        let Some(frame) = self.current_frame() else {
+            return Action::None;
+        };
+        if frame.overrides.defects == defects {
+            return Action::None;
+        }
+        let overrides = FrameOverrides {
+            defects,
+            ..frame.overrides.clone()
+        };
+        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+    }
+
+    /// The dust overlay shows on the positive of the frame on screen while
+    /// the mask or a brush is on.
+    fn shows_dust_overlay(&self, shown: &Shown) -> bool {
+        self.dust_spots()
+            .is_some_and(|_| shown.request.stage == Stage::After)
+            && (self.dust_overlay.shows(MarkKind::Detected)
+                || self.dust_overlay.shows(MarkKind::Added)
+                || self.brush.is_some())
+    }
+
+    /// The dust spots of the positive of the frame on screen; `None` if it
+    /// does not show.
+    fn dust_spots(&self) -> Option<&DustSpots> {
+        self.shown
+            .as_ref()
+            .filter(|shown| shown.request.frame == self.wanted.frame)
+            .and_then(|shown| shown.dust.as_ref())
+    }
+
+    fn set_brush(&mut self, brush: Option<Brush>) {
+        self.brush = brush;
+        self.dust_overlay
+            .set_tool(brush.map(|brush| match brush.area_kind() {
+                Some(kind) => Tool::Area {
+                    include: kind == AreaKind::Include,
+                },
+                None => Tool::Disc(DiscTool {
+                    radius: self.brush_radius,
+                    repairs: brush == Brush::Add,
+                }),
+            }));
+    }
+
+    /// Shows the dust spots of the frame on screen with the manual spots of
+    /// the roll, so a brush stroke shows before the next render.
+    fn refresh_dust_marks(&mut self) {
+        let (Some(spots), Some(frame)) = (self.dust_spots(), self.current_frame()) else {
+            self.dust_overlay.set_marks(Vec::new());
+            self.dust_overlay.set_areas(Vec::new());
+            return;
+        };
+        let manual = &frame.overrides.manual_dust;
+        let mark = |disc: inverso_engine::Disc, pixels, kind, label| Mark {
+            center: Point::new(disc.x, disc.y),
+            radius: disc.radius,
+            pixels,
+            kind,
+            label,
+        };
+        // A spot that the user keeps is not repaired, so it has no mark.
+        let detected = spots
+            .detected(manual)
+            .into_iter()
+            .filter(|spot| spot.repaired)
+            .map(|spot| {
+                let pixels = spot
+                    .pixels
+                    .iter()
+                    .map(|p| Rectangle::new(Point::new(p.x, p.y), Size::new(p.width, p.height)))
+                    .collect();
+                mark(
+                    spot.disc,
+                    pixels,
+                    MarkKind::Detected,
+                    class_label(spot.class),
+                )
+            });
+        let added = manual
+            .added
+            .iter()
+            .map(|spot| mark(spots.disc(spot), Vec::new(), MarkKind::Added, None));
+        let marks = detected.chain(added).collect();
+        let areas = manual
+            .areas
+            .iter()
+            .map(|area| AreaOutline {
+                corners: spots.area_corners(area).map(|(x, y)| Point::new(x, y)),
+                include: area.kind == AreaKind::Include,
+            })
+            .collect();
+        self.dust_overlay.set_marks(marks);
+        self.dust_overlay.set_areas(areas);
+    }
+
+    /// Adds the detection area from `from` to `to` (opposite corners in
+    /// pixels of the full-resolution positive), as one undo step.
+    fn add_area(&self, from: Point, to: Point) -> Action<Message> {
+        let (Some(kind), Some(spots), Some(frame)) = (
+            self.brush.and_then(Brush::area_kind),
+            self.dust_spots(),
+            self.current_frame(),
+        ) else {
+            return Action::None;
+        };
+        let mut overrides = frame.overrides.clone();
+        overrides
+            .manual_dust
+            .areas
+            .push(spots.area_at(kind, (from.x, from.y), (to.x, to.y)));
+        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+    }
+
+    /// Removes all detection areas of the frame on screen, as one undo step.
+    fn clear_areas(&self) -> Action<Message> {
+        let Some(frame) = self.current_frame() else {
+            return Action::None;
+        };
+        if frame.overrides.manual_dust.areas.is_empty() {
+            return Action::None;
+        }
+        let mut overrides = frame.overrides.clone();
+        overrides.manual_dust.areas.clear();
+        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+    }
+
+    /// Marks a finished spot or stroke: the discs at `points` (pixels of
+    /// the full-resolution positive). One spot or stroke is one undo step,
+    /// and the frame renders again once, after the stroke.
+    fn paint(&self, points: &[Point]) -> Action<Message> {
+        let (Some(brush), Some(spots), Some(frame)) =
+            (self.brush, self.dust_spots(), self.current_frame())
+        else {
+            return Action::None;
+        };
+        let radius = self.brush_radius;
+        let marked = points
+            .iter()
+            .map(|point| spots.spot_at(point.x, point.y, radius));
+        let mut overrides = frame.overrides.clone();
+        let manual = &mut overrides.manual_dust;
+        match brush {
+            Brush::Include | Brush::Exclude => return Action::None,
+            Brush::Add => manual.added.extend(marked),
+            Brush::Remove => {
+                // Added spots under the tool go; detected spots stay as
+                // image detail.
+                manual.added.retain(|added| {
+                    let disc = spots.disc(added);
+                    let center = Point::new(disc.x, disc.y);
+                    points
+                        .iter()
+                        .all(|point| center.distance(*point) > disc.radius + radius)
+                });
+                manual.removed.extend(marked);
+            }
+        }
+        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+    }
+
+    /// Sets the brush radius in the limits of the brush size.
+    fn set_brush_radius(&mut self, radius: f32) {
+        let (min, max) = BRUSH_RADIUS_RANGE;
+        self.brush_radius = radius.round().clamp(min, max);
+        self.set_brush(self.brush);
+    }
+
     /// The crop shows only on the uncropped negative.
     fn shows_crop(&self, shown: &Shown) -> bool {
         shown.request.stage == Stage::Before
@@ -1511,6 +1972,7 @@ impl State {
         if let Some(shown) = &self.shown {
             self.overlay.set_viewport(viewport, shown.size);
             self.eyedropper_overlay.set_viewport(viewport, shown.size);
+            self.dust_overlay.set_viewport(viewport, shown.size);
         }
         // shortcut: renders the full frame, not only the visible part; render tiles if the full render is too slow.
         let actual_size = viewport.chosen_scale().is_some_and(|scale| scale >= 1.0);
@@ -1548,6 +2010,7 @@ impl State {
     fn finish(&mut self, request: Request, result: Result<Shown, String>) -> Action<Message> {
         if self.running == Some(request) {
             self.running = None;
+            self.detecting = false;
         }
         let stale = request != self.wanted;
         let task = self.start_queued();
@@ -1573,6 +2036,7 @@ impl State {
         self.overlay.set_viewport(self.viewport, shown.size);
         self.eyedropper_overlay
             .set_viewport(self.viewport, shown.size);
+        self.dust_overlay.set_viewport(self.viewport, shown.size);
         if let Some(histogram) = shown.histogram.clone() {
             self.density = Some((shown.request.frame, histogram));
         }
@@ -1583,19 +2047,33 @@ impl State {
         self.sync_fields();
         self.refresh_histogram();
         self.refresh_curve();
+        self.refresh_dust_marks();
     }
 
     fn key(&mut self, event: keyboard::Event) -> Action<Message> {
-        let keyboard::Event::KeyPressed {
-            key: Key::Named(named),
-            ..
-        } = event
-        else {
+        let keyboard::Event::KeyPressed { key, .. } = event else {
             return Action::None;
+        };
+        let named = match key {
+            Key::Named(named) => named,
+            // The brush size keys work only while a brush is on, so they do
+            // not change it while the user types in a field.
+            Key::Character(character) if self.brush.is_some() => {
+                return match character.as_str() {
+                    "[" => self.update(Message::BrushResized(1.0 / BRUSH_STEP)),
+                    "]" => self.update(Message::BrushResized(BRUSH_STEP)),
+                    _ => Action::None,
+                };
+            }
+            _ => return Action::None,
         };
         match named {
             Named::Escape if self.menu_open => self.update(Message::MenuToggled(false)),
             Named::Escape if self.eyedropper => self.update(Message::EyedropperToggled(false)),
+            Named::Escape if self.brush.is_some() => {
+                self.set_brush(None);
+                Action::None
+            }
             Named::ArrowLeft => self.update(Message::Previous),
             Named::ArrowRight => self.update(Message::Next),
             Named::Escape => self.update(Message::BackToGrid),
@@ -1604,12 +2082,22 @@ impl State {
     }
 }
 
-/// Renders the image of `request` in the background.
+/// Renders the image of `request` on its own thread, because the CPU work
+/// must not block the async executor of the window. The stream tells when
+/// the render waits for the defect detection, and ends with the image.
 fn render(engine: Engine, roll: Roll, request: Request) -> Task<Message> {
-    Task::perform(
-        on_thread(move || render_image(&engine, &roll, request)),
-        move |result| Message::Rendered(request, result),
-    )
+    let (sender, receiver) = mpsc::unbounded();
+    thread::spawn(move || {
+        let detecting = |progress: Progress| {
+            if progress.step == Step::Defects && progress.done == 0 {
+                // The send fails only when the screen is closed.
+                _ = sender.unbounded_send(Message::DetectingDefects(request));
+            }
+        };
+        let result = render_image(&engine, &roll, request, detecting);
+        _ = sender.unbounded_send(Message::Rendered(request, result));
+    });
+    Task::run(receiver, std::convert::identity)
 }
 
 /// Runs `work` on its own thread, because the CPU work must not block the
@@ -1643,7 +2131,93 @@ fn negative_only<'a>(
     }
 }
 
-fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown, String> {
+/// The buttons that turn the frame on screen (first row) and flip it
+/// (second row).
+fn orientation_controls<'a>() -> Element<'a, Message> {
+    column![
+        row![
+            tool_button(
+                Icon::RotateCcwSquare,
+                "Rotate left",
+                Some(Message::Orient(Turn::Left))
+            ),
+            tool_button(
+                Icon::RotateCwSquare,
+                "Rotate right",
+                Some(Message::Orient(Turn::Right))
+            ),
+        ]
+        .spacing(8),
+        row![
+            tool_button(
+                Icon::FlipVertical2,
+                "Flip horizontally",
+                Some(Message::Orient(Turn::FlipHorizontally)),
+            ),
+            tool_button(
+                Icon::FlipHorizontal2,
+                "Flip vertically",
+                Some(Message::Orient(Turn::FlipVertically)),
+            ),
+        ]
+        .spacing(8),
+    ]
+    .spacing(8)
+    .into()
+}
+
+/// The switch that shows the mask of `kind`.
+fn mask_toggler(overlay: &DustOverlay, kind: MarkKind) -> Element<'_, Message> {
+    toggler(overlay.shows(kind))
+        .label("Mask")
+        .on_toggle(move |show| Message::MaskToggled(kind, show))
+        .width(Length::Fill)
+        .into()
+}
+
+/// The short note for a frame-level note of the defect detector.
+fn flag_text(flag: DefectFlag) -> &'static str {
+    match flag {
+        DefectFlag::StarFieldSuspected => "Many small spots in dark areas: some dust may stay.",
+        DefectFlag::HighTextureFrame => "Busy texture: some defects may be missed.",
+    }
+}
+
+/// The class label of a detected region on the mask: dust, the most
+/// common class, has none.
+fn class_label(class: DefectClass) -> Option<&'static str> {
+    match class {
+        DefectClass::Dust => None,
+        DefectClass::Hair => Some("Hair"),
+        DefectClass::Scratch(_) => Some("Scratch"),
+    }
+}
+
+/// A panel section that works only on the print: on the negative it is
+/// locked, with `reason` and a button that switches to the print.
+fn print_only<'a>(
+    before: bool,
+    section: impl Into<Element<'a, Message>>,
+    reason: &'a str,
+) -> Element<'a, Message> {
+    if before {
+        theme::locked(
+            section,
+            reason,
+            "Switch to Print",
+            Message::BeforeToggled(false),
+        )
+    } else {
+        section.into()
+    }
+}
+
+fn render_image(
+    engine: &Engine,
+    roll: &Roll,
+    request: Request,
+    progress: impl Fn(Progress),
+) -> Result<Shown, String> {
     let size = if request.full_resolution {
         RenderSize::Full
     } else {
@@ -1660,7 +2234,7 @@ fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown,
         }
         Stage::After => {
             let (rendered, histogram) = engine
-                .render_with_histogram(roll, request.frame, size)
+                .render_with_histogram(roll, request.frame, size, progress)
                 .map_err(error_text)?;
             let rgba = encoded_to_rgba(&rendered.image);
             let luminance = luminance_bins(&rendered.image);
@@ -1673,6 +2247,7 @@ fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown,
         size: Size::new(rendered.full_width as f32, rendered.full_height as f32),
         histogram,
         luminance,
+        dust: rendered.dust,
     })
 }
 
@@ -1777,7 +2352,11 @@ fn is_menu_command(message: &Message) -> bool {
 }
 
 /// One button of a segmented control: amber when `selected`.
-fn segment(label: &str, selected: bool, message: Message) -> Element<'_, Message> {
+fn segment<'a>(
+    label: impl text::IntoFragment<'a>,
+    selected: bool,
+    message: Message,
+) -> Element<'a, Message> {
     let style = if selected {
         theme::segment_on
     } else {
@@ -1842,6 +2421,8 @@ mod tests {
             size: Size::new(3000.0, 2000.0),
             histogram: (request.stage == Stage::After).then(Box::default),
             luminance: None,
+            dust: (request.stage == Stage::After)
+                .then(|| DustSpots::undetected((3000, 2000), None)),
         };
         Message::Rendered(request, Ok(shown))
     }
@@ -2247,5 +2828,135 @@ mod tests {
         let (mut state, _) = State::open(roll(1), 0, HashMap::new());
         let _ = state.update(Message::EyedropperToggled(true));
         assert!(!state.eyedropper);
+    }
+
+    /// Applies the edit of `action` to the roll of `state`, as the app
+    /// does, and returns the command for the history.
+    fn apply_edit(state: &mut State, action: Action<Message>) -> Command {
+        let (Action::Edit(command) | Action::Drag(command)) = action else {
+            panic!("expected an edit");
+        };
+        let mut roll = state.roll.clone();
+        command.clone().apply(&mut roll);
+        let _ = state.set_roll(roll, &[0]);
+        command
+    }
+
+    #[test]
+    fn the_brush_size_stays_in_its_limits() {
+        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
+        let _ = state.update(Message::BrushRadiusChanged(1000.0));
+        assert_eq!(state.brush_radius, BRUSH_RADIUS_RANGE.1);
+        let _ = state.update(Message::BrushRadiusChanged(12.4));
+        assert_eq!(state.brush_radius, 12.0);
+    }
+
+    #[test]
+    fn a_brush_stroke_is_one_undo_step() {
+        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
+        let _ = state.update(rendered(request(0, Stage::After, false)));
+        let _ = state.update(Message::BrushSelected(Brush::Add));
+        let mut history = crate::edit::History::default();
+        let mut roll = state.roll.clone();
+
+        let stroke = [100.0, 105.0, 110.0].map(|x| Point::new(x, 50.0)).to_vec();
+        let edit = state.update(Message::Painted(stroke));
+        history.apply(&mut roll, apply_edit(&mut state, edit));
+
+        assert_eq!(roll.frames[0].overrides.manual_dust.added.len(), 3);
+        assert_eq!(state.dust_overlay.marks().len(), 3);
+        history.undo(&mut roll);
+        assert!(roll.frames[0].overrides.manual_dust.is_empty());
+    }
+
+    #[test]
+    fn each_drawn_area_is_one_undo_step_and_clear_removes_all() {
+        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
+        let _ = state.update(rendered(request(0, Stage::After, false)));
+        let mut history = crate::edit::History::default();
+        let mut roll = state.roll.clone();
+        for brush in [Brush::Include, Brush::Exclude] {
+            let _ = state.update(Message::BrushSelected(brush));
+            let edit = state.update(Message::AreaDrawn(
+                Point::new(10.0, 10.0),
+                Point::new(80.0, 60.0),
+            ));
+            history.apply(&mut roll, apply_edit(&mut state, edit));
+        }
+
+        let areas = &roll.frames[0].overrides.manual_dust.areas;
+        assert_eq!(areas.len(), 2);
+        assert_eq!(areas[1].kind, AreaKind::Exclude);
+        assert_eq!(state.dust_overlay.areas().len(), 2);
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[0].overrides.manual_dust.areas.len(), 1);
+
+        let edit = state.update(Message::AreasCleared);
+        history.apply(&mut roll, apply_edit(&mut state, edit));
+        assert!(roll.frames[0].overrides.manual_dust.is_empty());
+    }
+
+    #[test]
+    fn keep_drops_the_added_spots_under_it() {
+        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
+        let _ = state.update(rendered(request(0, Stage::After, false)));
+        let point = Point::new(100.0, 50.0);
+        for brush in [Brush::Add, Brush::Remove] {
+            let _ = state.update(Message::BrushSelected(brush));
+            let edit = state.update(Message::Painted(vec![point]));
+            apply_edit(&mut state, edit);
+        }
+
+        let manual = &state.roll.frames[0].overrides.manual_dust;
+        assert!(manual.added.is_empty());
+        assert_eq!(manual.removed.len(), 1);
+        // Keep removes marks and draws none.
+        assert!(state.dust_overlay.marks().is_empty());
+    }
+    #[test]
+    fn each_defect_control_is_one_undo_step_and_keeps_the_manual_spots() {
+        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
+        let _ = state.update(rendered(request(0, Stage::After, false)));
+        let _ = state.update(Message::BrushSelected(Brush::Add));
+        let mut history = crate::edit::History::default();
+        let mut roll = state.roll.clone();
+        let edit = state.update(Message::Painted(vec![Point::new(100.0, 50.0)]));
+        history.apply(&mut roll, apply_edit(&mut state, edit));
+
+        let on = DefectSettings::default();
+        let mut high_hairs = on;
+        high_hairs.hair.sensitivity = Sensitivity::High;
+        for defects in [Some(on), Some(high_hairs), None] {
+            let edit = state.update(Message::DefectsChanged(defects));
+            history.apply(&mut roll, apply_edit(&mut state, edit));
+            assert_eq!(roll.frames[0].overrides.defects, defects);
+            assert_eq!(roll.frames[0].overrides.manual_dust.added.len(), 1);
+        }
+        // The same value is no edit.
+        assert!(matches!(
+            state.update(Message::DefectsChanged(None)),
+            Action::None
+        ));
+
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[0].overrides.defects, Some(high_hairs));
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[0].overrides.defects, Some(on));
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[0].overrides.defects, None);
+        assert_eq!(roll.frames[0].overrides.manual_dust.added.len(), 1);
+    }
+
+    #[test]
+    fn the_detection_shows_while_its_render_runs() {
+        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
+        let running = request(0, Stage::After, false);
+        let _ = state.update(Message::DetectingDefects(request(0, Stage::Before, false)));
+        assert_ne!(state.loading_text().as_deref(), Some("Detecting defects…"));
+
+        let _ = state.update(Message::DetectingDefects(running));
+        assert_eq!(state.loading_text().as_deref(), Some("Detecting defects…"));
+        let _ = state.update(rendered(running));
+        assert_eq!(state.loading_text(), None);
     }
 }

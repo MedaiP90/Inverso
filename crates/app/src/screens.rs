@@ -9,12 +9,12 @@ pub mod roll_settings;
 pub mod settings;
 pub mod welcome;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use iced::Task;
 use inverso_project::Roll;
 
-use crate::edit::Command;
+use crate::edit::{Command, Turn};
 use crate::settings::Settings;
 
 /// A roll and the path of its project file.
@@ -22,6 +22,22 @@ use crate::settings::Settings;
 pub struct Project {
     pub roll: Roll,
     pub file: PathBuf,
+}
+
+impl Project {
+    /// The name of the roll: the folder that holds its project file.
+    pub fn name(&self) -> String {
+        roll_name(&self.file)
+    }
+}
+
+/// The name of a roll: the folder that holds its project file `file`.
+pub fn roll_name(file: &Path) -> String {
+    file.parent()
+        .and_then(Path::file_name)
+        .unwrap_or(file.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The screens that the app can show.
@@ -72,6 +88,10 @@ pub enum Action<M> {
     CopySettings(usize),
     /// Paste the copied overrides to the frames at these indices.
     PasteSettings(Vec<usize>),
+    /// Clear the overrides of the frames at these indices.
+    ResetFrames(Vec<usize>),
+    /// Change the orientation of the frames at these indices.
+    Orient(Vec<usize>, Turn),
     /// Ask the user `question`, then apply the command that `build` makes
     /// from the roll and the frame at `frame`. The command is made after the
     /// answer, so it starts from the current roll.
@@ -108,6 +128,8 @@ impl<M: Send + 'static> Action<M> {
             Self::DragEnd => Action::DragEnd,
             Self::CopySettings(frame) => Action::CopySettings(frame),
             Self::PasteSettings(frames) => Action::PasteSettings(frames),
+            Self::ResetFrames(frames) => Action::ResetFrames(frames),
+            Self::Orient(frames, turn) => Action::Orient(frames, turn),
             Self::ApplyToRoll {
                 frame,
                 build,
@@ -119,6 +141,38 @@ impl<M: Send + 'static> Action<M> {
             },
         }
     }
+}
+
+/// A file dialog with `title` that starts in `folder`, if it exists.
+pub(crate) fn file_dialog(title: &str, folder: Option<&Path>) -> rfd::AsyncFileDialog {
+    let dialog = rfd::AsyncFileDialog::new().set_title(title);
+    match folder.filter(|folder| folder.is_dir()) {
+        Some(folder) => dialog.set_directory(folder),
+        None => dialog,
+    }
+}
+
+/// Opens the folder that holds `file` in the file manager of the system.
+/// The file manager runs on its own; an error goes to the log only.
+pub(crate) fn open_folder(file: &Path) {
+    let Some(folder) = file.parent() else {
+        return;
+    };
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let mut command = std::process::Command::new(program);
+    command.arg(folder);
+    // A thread waits for the launcher, so it does not stay as a zombie process.
+    std::thread::spawn(move || {
+        if let Err(error) = command.status() {
+            tracing::warn!("cannot open the folder with {program}: {error}");
+        }
+    });
 }
 
 /// Error text with all its causes, for the error banner.

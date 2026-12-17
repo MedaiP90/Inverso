@@ -1,26 +1,29 @@
 //! Roll grid: thumbnails of all frames of the roll, in roll order or with
 //! the frames to check first (a setting). The user selects frames for work
-//! on many frames at a time.
+//! on many frames at a time. A field note under the focused frame shows its
+//! state and the actions on the selection; the side panel holds the roll
+//! settings.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use iced::animation::{Animation, Easing};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::time::{Duration, Instant};
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{
-    button, center, column, container, image, mouse_area, operation, row, scrollable, space, stack,
-    text, tooltip,
+    Text, button, center, column, container, image, mouse_area, opaque, operation, row, scrollable,
+    space, stack, text, toggler, tooltip,
 };
 use iced::{ContentFit, Element, Fill, Subscription, window};
 use inverso_engine::{DetectionFlag, FrameGeometry};
-use inverso_project::Frame;
+use inverso_project::{FilmFormat, FilmType, Frame, FrameOverrides};
 
-use super::{Action, Destination};
-use crate::edit::Command;
+use super::{Action, Destination, Project, open_folder};
+use crate::edit::Turn;
 use crate::theme::{
-    self, AMBER, EDGE_PRINT, Icon, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE, icon, icon_button,
-    menu_item, readout, section_label,
+    self, AMBER, EDGE_PRINT, Icon, LIGHT_TABLE_TEXT, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE,
+    icon, icon_button, icon_only_button, menu_item, readout, section_label,
 };
 use crate::widgets::sprocket_band;
 
@@ -45,8 +48,15 @@ const STRIP_SPACING: f32 = 20.0;
 const PADDING: f32 = 24.0;
 /// Width that the scrollbar takes from the grid.
 const SCROLLBAR_WIDTH: f32 = 12.0;
-/// Width of the side panel with the focused frame.
+/// Width of the side panel with the roll settings.
 const PANEL_WIDTH: f32 = 280.0;
+/// Height of the field note under a strip. The height is fixed, so the
+/// scroll to the focused frame knows where the note ends.
+const NOTE_HEIGHT: f32 = 200.0;
+/// Space between the bottom of the frame and its field note.
+const NOTE_GAP: f32 = 6.0;
+/// Smallest width of the field note: room for its buttons.
+const NOTE_MIN_WIDTH: f32 = 340.0;
 const GRID_ID: &str = "roll-grid";
 
 /// One frame in the grid.
@@ -61,14 +71,18 @@ pub struct Tile {
     check: Option<String>,
     /// Error text of a frame that failed in the analysis.
     error: Option<String>,
-    /// The frame has its own settings.
-    edited: bool,
+    /// The manual edits of the frame, one line each; empty if the frame
+    /// has only automatic settings.
+    edits: Vec<String>,
+    /// File name of the scan of the frame.
+    file_name: String,
 }
 
 impl Tile {
-    /// Makes the tile of the frame at `index` of the roll.
+    /// Makes the tile of the frame at `index` of a roll of `film`.
     pub fn new(
         index: usize,
+        film: FilmType,
         frame: &Frame,
         thumbnail: Option<image::Handle>,
         error: Option<String>,
@@ -79,7 +93,13 @@ impl Tile {
             thumbnail,
             check: check_reason(frame),
             error,
-            edited: !frame.overrides.is_empty(),
+            edits: edit_list(&frame.overrides, film),
+            file_name: frame
+                .source
+                .file_name()
+                .unwrap_or(frame.source.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
         }
     }
 
@@ -109,8 +129,14 @@ pub struct State {
     tile_width: f32,
     /// The frames to check come before the other frames.
     check_first: bool,
+    /// Name of the roll, for the top bar.
+    name: String,
+    /// The project file, for "Open folder".
+    file: PathBuf,
     /// The drop-down menu of the top bar is open.
     menu_open: bool,
+    film: FilmType,
+    format: FilmFormat,
     /// The light table switches on when the grid opens: the panel and the
     /// frames fade in from black.
     light: Animation<bool>,
@@ -130,25 +156,37 @@ pub enum Message {
     /// Double click on the tile of a frame index.
     Opened(usize),
     OnlyToCheckToggled(bool),
+    /// Clears the selection, which closes the field note.
+    ClearSelection,
     Keyboard(keyboard::Event),
     /// The window width changed.
     Resized(f32),
     /// The grid scrolled or changed size: top offset and visible height.
     Scrolled(f32, f32),
-    /// Open or close the drop-down menu of the top bar.
-    MenuToggled(bool),
     /// A new animation frame of the window.
     Tick(Instant),
     CopySettings,
     PasteSettings,
     ResetToAutomatic,
+    /// Changes the orientation of the selected frames.
+    Orient(Turn),
+    /// Opens or closes the drop-down menu of the top bar.
+    MenuToggled(bool),
+    /// Opens the folder of the roll in the file manager.
+    OpenFolder,
     OpenAppSettings,
 }
 
 impl State {
     /// Makes the grid of `tiles` for a window of `window_width` pixels.
-    /// With `check_first`, the frames to check come first.
-    pub fn new(mut tiles: Vec<Tile>, window_width: f32, check_first: bool) -> Self {
+    /// With `check_first`, the frames to check come first. The name and
+    /// the roll settings come from `project`.
+    pub fn new(
+        mut tiles: Vec<Tile>,
+        window_width: f32,
+        check_first: bool,
+        project: &Project,
+    ) -> Self {
         sort_tiles(&mut tiles, check_first);
         let now = Instant::now();
         Self {
@@ -161,7 +199,11 @@ impl State {
             modifiers: Modifiers::empty(),
             tile_width: tile_width(window_width),
             check_first,
+            name: project.name(),
+            file: project.file.clone(),
             menu_open: false,
+            film: project.roll.film,
+            format: project.roll.format,
             light: switch_on(now),
             now,
             viewport: None,
@@ -189,7 +231,7 @@ impl State {
     pub fn update_check(&mut self, index: usize, frame: &Frame) {
         if let Some(tile) = self.tiles.iter_mut().find(|tile| tile.index == index) {
             tile.check = check_reason(frame);
-            tile.edited = !frame.overrides.is_empty();
+            tile.edits = edit_list(&frame.overrides, self.film);
         }
         sort_tiles(&mut self.tiles, self.check_first);
     }
@@ -226,21 +268,32 @@ impl State {
     }
 
     pub fn update(&mut self, message: Message) -> Action<Message> {
-        if is_menu_command(&message) {
-            self.menu_open = false;
-        }
         match message {
             Message::CloseRoll => return Action::CloseRoll,
             Message::Save => return Action::SaveProject,
-            Message::Clicked(frame) => self.select(frame, self.modifiers),
+            Message::Clicked(frame) => {
+                self.select(frame, self.modifiers);
+                return self.scroll_to_focus();
+            }
             Message::Opened(frame) => return Action::OpenFrame(frame),
             Message::OnlyToCheckToggled(only) => self.only_to_check = only,
+            Message::ClearSelection => {
+                self.selection.clear();
+                self.anchor = None;
+            }
             Message::Resized(width) => self.tile_width = tile_width(width),
             Message::Scrolled(top, height) => self.viewport = Some((top, height)),
             Message::Keyboard(event) => return self.key(event),
-            Message::MenuToggled(open) => self.menu_open = open,
             Message::Tick(now) => self.now = now,
-            Message::OpenAppSettings => return Action::Navigate(Destination::Settings),
+            Message::MenuToggled(open) => self.menu_open = open,
+            Message::OpenFolder => {
+                self.menu_open = false;
+                open_folder(&self.file);
+            }
+            Message::OpenAppSettings => {
+                self.menu_open = false;
+                return Action::Navigate(Destination::Settings);
+            }
             Message::CopySettings => {
                 if let Some(&frame) = self.selection.first() {
                     return Action::CopySettings(frame);
@@ -250,7 +303,10 @@ impl State {
                 return Action::PasteSettings(self.selection.iter().copied().collect());
             }
             Message::ResetToAutomatic => {
-                return Action::Edit(Command::reset(self.selection.iter().copied()));
+                return Action::ResetFrames(self.selection.iter().copied().collect());
+            }
+            Message::Orient(turn) => {
+                return Action::Orient(self.selection.iter().copied().collect(), turn);
             }
         }
         Action::None
@@ -270,12 +326,22 @@ impl State {
         if !self.menu_open {
             return screen.into();
         }
-        theme::with_menu(screen, self.menu(), Message::MenuToggled(false))
+        let menu = theme::menu([
+            menu_item(Icon::FolderOpen, "Open folder", Some(Message::OpenFolder)),
+            menu_item(
+                Icon::Settings,
+                "App settings",
+                Some(Message::OpenAppSettings),
+            ),
+        ]);
+        theme::with_menu(screen, menu, Message::MenuToggled(false))
     }
 
     fn header(&self) -> Element<'_, Message> {
         let bar = row![
             icon_button(Icon::ArrowLeft, "Close roll", Some(Message::CloseRoll)),
+            space().width(Fill),
+            text(&self.name).font(SANS_SEMIBOLD),
             space().width(Fill),
             icon_button(Icon::Save, "Save", Some(Message::Save)),
             theme::menu_button(Message::MenuToggled(!self.menu_open)),
@@ -285,46 +351,6 @@ impl State {
         theme::top_bar(bar)
     }
 
-    /// The filter of the grid, the settings actions of the selected frames,
-    /// and the app settings.
-    fn menu(&self) -> Element<'_, Message> {
-        let any_selected = !self.selection.is_empty();
-        let filter_icon = if self.only_to_check {
-            Icon::SquareCheck
-        } else {
-            Icon::Square
-        };
-        theme::menu([
-            menu_item(
-                filter_icon,
-                "Show only frames to check",
-                Some(Message::OnlyToCheckToggled(!self.only_to_check)),
-            ),
-            theme::menu_separator(),
-            menu_item(
-                Icon::Copy,
-                "Copy settings",
-                (self.selection.len() == 1).then_some(Message::CopySettings),
-            ),
-            menu_item(
-                Icon::ClipboardPaste,
-                "Paste settings",
-                (any_selected && self.can_paste).then_some(Message::PasteSettings),
-            ),
-            menu_item(
-                Icon::RotateCcw,
-                "Reset to automatic",
-                any_selected.then_some(Message::ResetToAutomatic),
-            ),
-            theme::menu_separator(),
-            menu_item(
-                Icon::Settings,
-                "App settings",
-                Some(Message::OpenAppSettings),
-            ),
-        ])
-    }
-
     /// The film strips on the light table: one strip for each grid row.
     fn light_table(&self) -> Element<'_, Message> {
         let content: Element<'_, Message> = if self.visible().next().is_none() {
@@ -332,12 +358,26 @@ impl State {
         } else {
             let mut tiles = self.visible().peekable();
             let mut strips = column![].spacing(STRIP_SPACING);
+            let mut rows = 0;
             while tiles.peek().is_some() {
                 let strip: Vec<&Tile> = tiles.by_ref().take(FRAMES_PER_STRIP).collect();
                 strips = strips.push(self.strip_view(&strip));
+                rows += 1;
             }
+            let table: Element<'_, Message> = match self.noted() {
+                Some((position, tile)) => {
+                    let row = position / FRAMES_PER_STRIP;
+                    let top = row_top(row, self.tile_width) + note_top(self.tile_width);
+                    // The stack takes the size of the strips, so a note under
+                    // the last strip needs room below it.
+                    let below = (top + NOTE_HEIGHT - grid_height(rows, self.tile_width)).max(0.0);
+                    let note = self.note_view(tile, position % FRAMES_PER_STRIP, top);
+                    stack![strips.padding(iced::Padding::ZERO.bottom(below)), note].into()
+                }
+                None => strips.into(),
+            };
             // Horizontal scroll only in a window too narrow for six small tiles.
-            scrollable(strips)
+            scrollable(table)
                 .direction(scrollable::Direction::Both {
                     vertical: scrollable::Scrollbar::default(),
                     horizontal: scrollable::Scrollbar::default(),
@@ -387,63 +427,123 @@ impl State {
         .into()
     }
 
-    /// The focused frame, larger, with its state.
-    fn panel(&self) -> Element<'_, Message> {
-        let focused = self
-            .focus
-            .or_else(|| self.selection.first().copied())
-            .and_then(|frame| self.tiles.iter().find(|tile| tile.index == frame));
-        let content: Element<'_, Message> = match focused {
-            None => text("Select a frame to see it here.")
-                .size(13)
-                .color(MUTED)
-                .into(),
-            Some(tile) => {
-                let picture: Element<'_, Message> = match &tile.thumbnail {
-                    Some(handle) => image(handle.clone()).width(Fill).into(),
-                    None => center(text("No preview")).height(160).into(),
-                };
-                let settings = if tile.edited {
-                    "Edited settings"
-                } else {
-                    "Automatic settings"
-                };
-                let mut details = column![
-                    row![
-                        text(format!("Frame {}", tile.number)).font(SANS_SEMIBOLD),
-                        space().width(Fill),
-                        text(format!("{}A", tile.number)).font(MONO).color(MUTED),
-                    ],
-                    picture,
-                    section_label("Settings"),
-                    text(settings).size(13),
-                ]
-                .spacing(12);
-                if let Some(reason) = &tile.check {
-                    details = details
-                        .push(section_label("Check the crop"))
-                        .push(text(reason).size(12));
-                }
-                if let Some(error) = &tile.error {
-                    details = details
-                        .push(section_label("Error"))
-                        .push(text(error).size(12));
-                }
-                column![
-                    scrollable(details).height(Fill),
-                    button(
-                        row![icon(Icon::Maximize), text("Open frame")]
-                            .spacing(6)
-                            .align_y(iced::Center),
-                    )
-                    .width(Fill)
-                    .on_press(Message::Opened(tile.index)),
-                ]
-                .spacing(12)
-                .into()
-            }
+    /// The field note of `tile` at column `column`, `top` pixels from the
+    /// top of the grid: the state of the frame and the actions on the
+    /// selected frames. It lies over the strips below, which do not move.
+    fn note_view<'a>(&self, tile: &'a Tile, column: usize, top: f32) -> Element<'a, Message> {
+        let ink = |label: Text<'a>| label.color(LIGHT_TABLE_TEXT);
+        let mut details = column![ink(text(&tile.file_name).font(MONO).size(12))]
+            .spacing(6)
+            .width(Fill);
+        if tile.edits.is_empty() {
+            details = details.push(ink(text("Automatic settings").size(12)));
+        } else {
+            let chips = tile.edits.iter().map(|edit| {
+                container(ink(text(edit).size(12)))
+                    .padding([2, 8])
+                    .style(theme::note_chip)
+                    .into()
+            });
+            details = details
+                .push(ink(text("Manual edits").font(SANS_SEMIBOLD).size(12)))
+                .push(row(chips).spacing(4).wrap().vertical_spacing(4));
+        }
+        if let Some(reason) = &tile.check {
+            details = details
+                .push(ink(text("Check the crop").font(SANS_SEMIBOLD).size(12)))
+                .push(ink(text(reason).size(12)));
+        }
+        if let Some(error) = &tile.error {
+            details = details
+                .push(ink(text("Error").font(SANS_SEMIBOLD).size(12)))
+                .push(ink(text(error).size(12)));
+        }
+        let selected = self.selection.len();
+        let frames = if selected == 1 {
+            "this frame".to_owned()
+        } else {
+            format!("the {selected} selected frames")
         };
-        container(content)
+        let header = row![
+            ink(text(format!("Frame {}", tile.number)).font(SANS_SEMIBOLD)),
+            ink(text(format!("{}A", tile.number)).font(MONO).size(12)),
+            space().width(Fill),
+            button(ink(icon(Icon::X)))
+                .style(button::text)
+                .on_press(Message::ClearSelection),
+        ]
+        .spacing(8)
+        .align_y(iced::Center);
+        let actions = row![
+            button(
+                row![icon(Icon::Maximize), text("Open frame")]
+                    .spacing(6)
+                    .align_y(iced::Center),
+            )
+            .on_press(Message::Opened(tile.index)),
+            space().width(Fill),
+            icon_only_button(
+                Icon::Copy,
+                "Copy settings",
+                (selected == 1).then_some(Message::CopySettings),
+            ),
+            icon_only_button(
+                Icon::ClipboardPaste,
+                format!("Paste settings to {frames}"),
+                self.can_paste.then_some(Message::PasteSettings),
+            ),
+            icon_only_button(
+                Icon::RotateCcw,
+                format!("Reset {frames} to automatic"),
+                Some(Message::ResetToAutomatic),
+            ),
+        ]
+        .spacing(6)
+        .align_y(iced::Center);
+        let width = note_width(self.tile_width);
+        let offset = (STRIP_PADDING + column as f32 * (self.tile_width + SPACING))
+            .min(strip_width(self.tile_width) - width)
+            .max(0.0);
+        let note = container(
+            column![
+                header,
+                scrollable(details).width(Fill).height(Fill),
+                actions
+            ]
+            .spacing(8),
+        )
+        .padding([10, 14])
+        .width(width)
+        .height(NOTE_HEIGHT)
+        .style(theme::field_note);
+        // Opaque: a click on the note must not select the frame under it.
+        container(opaque(note))
+            .padding(iced::Padding::ZERO.left(offset).top(top))
+            .into()
+    }
+
+    /// The film and format of the roll, the filter of the grid, and the
+    /// settings of the whole roll.
+    fn panel(&self) -> Element<'_, Message> {
+        let value = |label, value: String| {
+            row![
+                text(label).size(13).color(MUTED),
+                space().width(Fill),
+                text(value).font(MONO).size(13),
+            ]
+        };
+        let content = column![
+            section_label("Roll"),
+            value("Film type", self.film.to_string()),
+            value("Format", self.format.to_string()),
+            theme::rule(),
+            section_label("Grid"),
+            toggler(self.only_to_check)
+                .label("Show only frames to check")
+                .on_toggle(Message::OnlyToCheckToggled),
+        ]
+        .spacing(12);
+        container(scrollable(content))
             .padding(20)
             .width(PANEL_WIDTH)
             .height(Fill)
@@ -479,6 +579,15 @@ impl State {
             .width(Fill)
             .style(theme::chrome)
             .into()
+    }
+
+    /// The tile that gets the field note, with its position among the
+    /// visible tiles: the focused frame, while it is selected and visible.
+    fn noted(&self) -> Option<(usize, &Tile)> {
+        let focus = self.focus.filter(|frame| self.selection.contains(frame))?;
+        self.visible()
+            .enumerate()
+            .find(|(_, tile)| tile.index == focus)
     }
 
     fn visible(&self) -> impl Iterator<Item = &Tile> {
@@ -539,6 +648,7 @@ impl State {
                     Named::Escape if self.menu_open => {
                         return self.update(Message::MenuToggled(false));
                     }
+                    Named::Escape => return self.update(Message::ClearSelection),
                     Named::Enter => {
                         return match self.focus {
                             Some(frame) => self.update(Message::Opened(frame)),
@@ -577,11 +687,28 @@ impl State {
                     .unwrap_or(position)
             });
         self.select(frames[position], modifiers & Modifiers::SHIFT);
+        self.scroll_to_focus()
+    }
+
+    /// Scrolls the strip of the focused frame, with its field note, into
+    /// view.
+    fn scroll_to_focus(&self) -> Action<Message> {
+        let Some(position) = self
+            .focus
+            .and_then(|focus| self.visible().position(|tile| tile.index == focus))
+        else {
+            return Action::None;
+        };
         let row = position / FRAMES_PER_STRIP;
         let strip = strip_height(self.tile_width);
+        let extent = if self.noted().is_some() {
+            strip.max(note_top(self.tile_width) + NOTE_HEIGHT)
+        } else {
+            strip
+        };
         match self
             .viewport
-            .and_then(|(top, height)| scroll_target(row, top, height, strip))
+            .and_then(|(top, height)| scroll_target(row, top, height, strip, extent))
         {
             Some(y) => Action::Run(operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })),
             None => Action::None,
@@ -601,7 +728,7 @@ impl State {
             }
         };
         let mut marks = row![].spacing(4);
-        if tile.edited {
+        if !tile.edits.is_empty() {
             marks = marks.push(tooltip(
                 icon(Icon::SlidersHorizontal).size(12).color(AMBER),
                 container(text("Edited settings").size(12))
@@ -664,24 +791,105 @@ fn strip_height(tile_width: f32) -> f32 {
     tile_height(tile_width) + 2.0 * SPROCKET_HEIGHT + EDGE_HEIGHT
 }
 
+/// Width of the field note: two tiles, and at least room for its buttons.
+fn note_width(tile_width: f32) -> f32 {
+    (2.0 * tile_width + SPACING).max(NOTE_MIN_WIDTH)
+}
+
+/// Top of grid `row` for tiles of `tile_width`.
+fn row_top(row: usize, tile_width: f32) -> f32 {
+    row as f32 * (strip_height(tile_width) + STRIP_SPACING)
+}
+
+/// Top of the field note below the top of its row: a few pixels under the
+/// frame, over the lower sprocket band.
+fn note_top(tile_width: f32) -> f32 {
+    SPROCKET_HEIGHT + tile_height(tile_width) + NOTE_GAP
+}
+
+/// Height of a grid of `rows` strips for tiles of `tile_width`.
+fn grid_height(rows: usize, tile_width: f32) -> f32 {
+    (row_top(rows, tile_width) - STRIP_SPACING).max(0.0)
+}
+
 /// Scroll offset that shows grid `row` in a viewport at `top` with
-/// `height`, for strips of `strip_height`. `None` if the row is already
-/// fully visible.
-fn scroll_target(row: usize, top: f32, height: f32, strip_height: f32) -> Option<f32> {
+/// `height`, for strips of `strip_height`. `extent` is the height to show
+/// from the top of the row: the strip, or down to the end of its field
+/// note. The top of the row wins if both do not fit. `None` if the row is
+/// already fully visible.
+fn scroll_target(row: usize, top: f32, height: f32, strip_height: f32, extent: f32) -> Option<f32> {
     let row_top = row as f32 * (strip_height + STRIP_SPACING);
-    let row_bottom = row_top + strip_height;
+    let row_bottom = row_top + extent;
     if row_top < top {
         Some(row_top)
     } else if row_bottom > top + height {
-        Some(row_bottom - height)
+        Some((row_bottom - height).min(row_top))
     } else {
         None
     }
 }
 
+/// The manual edits in `overrides` of a frame of a roll of `film`, one
+/// line each, in the order of the frame view panel.
+fn edit_list(overrides: &FrameOverrides, film: FilmType) -> Vec<String> {
+    let slide = film == FilmType::E6;
+    let mut edits = Vec::new();
+    if overrides.crop.is_some() {
+        edits.push("Crop".to_owned());
+    }
+    if let Some(rotation) = overrides.rotation {
+        edits.push(format!("Rotation {rotation:+.1}°"));
+    }
+    if overrides.orientation.is_some() || overrides.mirror {
+        edits.push("Orientation".to_owned());
+    }
+    if overrides.film_base.is_some() {
+        edits.push(if slide { "Black point" } else { "Film base" }.to_owned());
+    }
+    if overrides.end_points.is_some() {
+        edits.push(
+            if slide {
+                "Black and white points"
+            } else {
+                "End points"
+            }
+            .to_owned(),
+        );
+    }
+    if let Some(exposure) = overrides.exposure {
+        edits.push(format!("Exposure {exposure:+.2} EV"));
+    }
+    if overrides.temperature.is_some() || overrides.tint.is_some() {
+        edits.push("White balance".to_owned());
+    }
+    if let Some(on) = overrides.gray_world {
+        edits.push(format!("Gray world {}", if on { "on" } else { "off" }));
+    }
+    if overrides.curve.is_some() {
+        edits.push("Tone curve".to_owned());
+    }
+    if overrides.defects.is_some() {
+        edits.push("Defect detection on".to_owned());
+    }
+    let manual = &overrides.manual_dust;
+    if !manual.added.is_empty() {
+        edits.push(format!(
+            "Dust spots repaired by hand: {}",
+            manual.added.len()
+        ));
+    }
+    if !manual.removed.is_empty() {
+        edits.push(format!("Dust spots kept by hand: {}", manual.removed.len()));
+    }
+    if !manual.areas.is_empty() {
+        edits.push(format!("Detection areas: {}", manual.areas.len()));
+    }
+    edits
+}
+
 /// A small label with `details` as tooltip.
 fn badge<'a>(
-    label: iced::widget::Text<'a>,
+    label: Text<'a>,
     details: &'a str,
     style: fn(&iced::Theme) -> container::Style,
 ) -> Element<'a, Message> {
@@ -705,18 +913,6 @@ fn switch_on(now: Instant) -> Animation<bool> {
         .duration(SWITCH_ON)
         .easing(Easing::EaseInOut)
         .go(true, now)
-}
-
-/// A menu entry closes the menu after its action.
-fn is_menu_command(message: &Message) -> bool {
-    matches!(
-        message,
-        Message::OnlyToCheckToggled(_)
-            | Message::CopySettings
-            | Message::PasteSettings
-            | Message::ResetToAutomatic
-            | Message::OpenAppSettings
-    )
 }
 
 /// Sorts the tiles by frame number. With `check_first`, the frames that
@@ -779,13 +975,19 @@ mod tests {
             thumbnail: None,
             check: check.then(|| "check".to_owned()),
             error: None,
-            edited: false,
+            edits: Vec::new(),
+            file_name: format!("scan-{index}.raf"),
         }
     }
 
     #[test]
     fn a_frame_without_its_badge_leaves_the_top_of_the_grid() {
-        let mut state = State::new(vec![tile(0, false), tile(1, true)], 1000.0, true);
+        let mut state = State::new(
+            vec![tile(0, false), tile(1, true)],
+            1000.0,
+            true,
+            &project(),
+        );
         assert_eq!(state.tiles[0].index, 1);
 
         // The frame has no detection now, so it has no badge.
@@ -805,9 +1007,21 @@ mod tests {
     }
 
     /// `count` frames; frames 2 and 4 need a check and come first.
+    fn project() -> Project {
+        Project {
+            roll: inverso_project::Roll::new(FilmType::C41, FilmFormat::Mm35, Vec::new()),
+            file: std::path::PathBuf::from("/rolls/Trieste/roll.inverso.toml"),
+        }
+    }
+
+    #[test]
+    fn the_grid_shows_the_roll_name() {
+        assert_eq!(grid_of(1).name, "Trieste");
+    }
+
     fn grid_of(count: usize) -> State {
         let tiles = (0..count).map(|index| tile(index, index == 2 || index == 4));
-        State::new(tiles.collect(), width_for(MAX_TILE_WIDTH), true)
+        State::new(tiles.collect(), width_for(MAX_TILE_WIDTH), true, &project())
     }
 
     /// Six frames: one strip.
@@ -848,7 +1062,7 @@ mod tests {
     fn failed_frames_come_first() {
         let mut failed = tile(3, false);
         failed.error = Some("cannot decode".to_owned());
-        let state = State::new(vec![tile(0, false), failed], 1000.0, true);
+        let state = State::new(vec![tile(0, false), failed], 1000.0, true, &project());
         assert_eq!(state.tiles[0].index, 3);
     }
 
@@ -951,11 +1165,21 @@ mod tests {
     fn scroll_target_shows_the_whole_row() {
         let strip = strip_height(MAX_TILE_WIDTH);
         let row = strip + STRIP_SPACING;
-        assert_eq!(scroll_target(1, 0.0, 2.0 * row, strip), None);
-        assert_eq!(scroll_target(0, row, 2.0 * row, strip), Some(0.0));
+        assert_eq!(scroll_target(1, 0.0, 2.0 * row, strip, strip), None);
+        assert_eq!(scroll_target(0, row, 2.0 * row, strip, strip), Some(0.0));
         assert_eq!(
-            scroll_target(3, 0.0, 2.0 * row, strip),
+            scroll_target(3, 0.0, 2.0 * row, strip, strip),
             Some(3.0 * row + strip - 2.0 * row)
+        );
+        // The note of the row also comes into view.
+        assert_eq!(
+            scroll_target(1, 0.0, 2.0 * row, strip, strip + NOTE_HEIGHT),
+            Some(row + strip + NOTE_HEIGHT - 2.0 * row)
+        );
+        // In a short viewport, the top of the row wins.
+        assert_eq!(
+            scroll_target(1, 0.0, strip, strip, strip + NOTE_HEIGHT),
+            Some(row)
         );
     }
 
@@ -973,7 +1197,7 @@ mod tests {
     #[test]
     fn frames_keep_the_roll_order_by_default() {
         let tiles = (0..4).map(|index| tile(index, index == 2)).collect();
-        let state = State::new(tiles, width_for(MAX_TILE_WIDTH), false);
+        let state = State::new(tiles, width_for(MAX_TILE_WIDTH), false, &project());
         let order: Vec<usize> = state.tiles.iter().map(|tile| tile.index).collect();
         assert_eq!(order, [0, 1, 2, 3]);
     }
@@ -991,24 +1215,76 @@ mod tests {
     #[test]
     fn changed_setting_sorts_the_open_grid_again() {
         let tiles = (0..4).map(|index| tile(index, index == 2)).collect();
-        let mut state = State::new(tiles, width_for(MAX_TILE_WIDTH), false);
+        let mut state = State::new(tiles, width_for(MAX_TILE_WIDTH), false, &project());
         state.set_check_first(true);
         let order: Vec<usize> = state.tiles.iter().map(|tile| tile.index).collect();
         assert_eq!(order, [2, 0, 1, 3]);
     }
 
     #[test]
-    fn menu_entry_and_escape_close_the_menu() {
+    fn the_edit_list_names_each_manual_edit() {
+        assert!(edit_list(&FrameOverrides::default(), FilmType::C41).is_empty());
+        let mut overrides = FrameOverrides {
+            exposure: Some(0.3),
+            tint: Some(0.1),
+            curve: Some(Default::default()),
+            ..FrameOverrides::default()
+        };
+        let spot = inverso_project::DustSpot {
+            x: 0.5,
+            y: 0.5,
+            radius: 0.01,
+        };
+        overrides.manual_dust.added = vec![spot; 2];
+        overrides.defects = Some(Default::default());
+        assert_eq!(
+            edit_list(&overrides, FilmType::C41),
+            [
+                "Exposure +0.30 EV",
+                "White balance",
+                "Tone curve",
+                "Defect detection on",
+                "Dust spots repaired by hand: 2",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_note_shows_under_the_focused_selected_frame() {
         let mut state = grid_of(3);
+        assert!(state.noted().is_none());
+        click(&mut state, 1, Modifiers::empty());
+        assert_eq!(state.noted().map(|(_, tile)| tile.index), Some(1));
+        // Ctrl-click takes the frame out of the selection: no note.
+        click(&mut state, 1, Modifiers::COMMAND);
+        assert!(state.noted().is_none());
+    }
+
+    #[test]
+    fn escape_closes_the_menu_before_the_note() {
+        let mut state = grid_of(3);
+        click(&mut state, 0, Modifiers::empty());
         let _ = state.update(Message::MenuToggled(true));
+        let _ = press(&mut state, Named::Escape, Modifiers::empty());
+        assert!(!state.menu_open);
+        assert_eq!(selected(&state), vec![0]);
+    }
+
+    #[test]
+    fn escape_clears_the_selection_and_closes_the_note() {
+        let mut state = grid_of(3);
+        click(&mut state, 0, Modifiers::empty());
+        let _ = press(&mut state, Named::Escape, Modifiers::empty());
+        assert!(selected(&state).is_empty());
+        assert!(state.noted().is_none());
+    }
+
+    #[test]
+    fn the_settings_button_opens_the_app_settings() {
+        let mut state = grid_of(3);
         assert!(matches!(
             state.update(Message::OpenAppSettings),
             Action::Navigate(Destination::Settings)
         ));
-        assert!(!state.menu_open);
-
-        let _ = state.update(Message::MenuToggled(true));
-        let _ = press(&mut state, Named::Escape, Modifiers::empty());
-        assert!(!state.menu_open);
     }
 }

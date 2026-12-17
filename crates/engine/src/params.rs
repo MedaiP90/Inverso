@@ -20,6 +20,8 @@ pub struct FrameParams {
     /// Crop in normalized source coordinates and its rotation in degrees;
     /// `None` means the full scan.
     pub crop: Option<(NormRect, f32)>,
+    /// Horizontal mirror of the converted frame, before the orientation.
+    pub mirror: bool,
     pub orientation: Orientation,
     /// Fine exposure and white balance; the default changes nothing.
     pub corrections: Corrections,
@@ -54,6 +56,7 @@ pub fn effective_params(roll: &Roll, frame: &Frame) -> FrameParams {
     };
     FrameParams {
         crop,
+        mirror: overrides.mirror,
         orientation: overrides.orientation.unwrap_or_default(),
         corrections: Corrections {
             exposure: overrides.exposure.unwrap_or_default(),

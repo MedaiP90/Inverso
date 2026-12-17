@@ -252,7 +252,12 @@ pub fn rerender_thumbnails(
 
 fn render_thumbnail(engine: &Engine, roll: &Roll, index: usize) -> Result<image::Handle, String> {
     engine
-        .render(roll, index, RenderSize::LongSide(THUMBNAIL_LONG_SIDE))
+        .render(
+            roll,
+            index,
+            RenderSize::LongSide(THUMBNAIL_LONG_SIDE),
+            |_| {},
+        )
         .map(|rendered| thumbnail_handle(&rendered.image))
         .map_err(error_text)
 }
@@ -270,6 +275,7 @@ fn progress_text(progress: Progress) -> String {
         Step::Statistics => "Statistics",
         Step::Thumbnails => "Thumbnails",
         Step::Export => "Exporting",
+        Step::Defects => "Detecting defects",
     };
     format!("{step}: frame {} of {}", progress.done, progress.total)
 }

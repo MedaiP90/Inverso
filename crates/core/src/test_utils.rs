@@ -39,3 +39,45 @@ pub fn gradient_positive(width: usize, height: usize) -> LinearImage {
     // The data has exactly width * height * 3 values.
     LinearImage::try_new(width, height, data).expect("gradient has a valid image size")
 }
+
+/// A grainy negative of a smooth scene with dark round specks: the film
+/// `base` times `10^-density`, where the density is a slow wave around 0.6
+/// with grain of about 0.015, plus `speck_density` inside each disc of
+/// `speck_radius` pixels around a center of `specks`. A fixed seed makes
+/// the same image each time.
+pub fn speckled_negative(
+    width: usize,
+    height: usize,
+    base: &FilmBase,
+    specks: &[(f32, f32)],
+    speck_radius: f32,
+    speck_density: f32,
+) -> LinearImage {
+    let mut state: u64 = 17;
+    // SplitMix64, mapped to 0.0..1.0.
+    let mut uniform = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let base = base.channels();
+    let mut data = Vec::with_capacity(width * height * CHANNELS);
+    for y in 0..height {
+        for x in 0..width {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let in_speck = specks
+                .iter()
+                .any(|&(sx, sy)| (px - sx).hypot(py - sy) <= speck_radius);
+            let scene = 0.6 + 0.1 * (px / 150.0).sin() * (py / 120.0).cos();
+            let speck = if in_speck { speck_density } else { 0.0 };
+            for channel_base in base {
+                // The sum of four uniform values is about normal.
+                let grain = (0..4).map(|_| uniform()).sum::<f32>() - 2.0;
+                data.push(channel_base * 10f32.powf(-(scene + speck + 0.015 * grain)));
+            }
+        }
+    }
+    LinearImage::try_new(width, height, data).expect("the data has the size of the image")
+}

@@ -1,5 +1,5 @@
 //! Custom widgets: histogram, tone curve editor, crop overlay, eyedropper
-//! overlay, zoomable image, XY pad, and film decorations (all `Canvas`), and
+//! overlay, dust mask overlay, zoomable image, XY pad, and film decorations (all `Canvas`), and
 //! a double click wrapper.
 //!
 //! Each widget owns its data and a draw cache. It does not change its data by
@@ -10,6 +10,7 @@
 pub mod crop_overlay;
 pub mod curve_editor;
 pub mod double_click;
+pub mod dust_overlay;
 pub mod film;
 pub mod histogram;
 pub mod image_view;
@@ -19,6 +20,7 @@ pub mod xy_pad;
 pub use crop_overlay::{Crop, CropEvent, CropOverlay, rotate_inside};
 pub use curve_editor::CurveEditor;
 pub use double_click::on_double_click;
+pub use dust_overlay::{AreaOutline, DiscTool, DustEvent, DustOverlay, Mark, MarkKind, Tool};
 pub use film::{album, canister, film_progress, sprocket_band};
 pub use histogram::Histogram;
 pub use image_view::{ImageView, Viewport};

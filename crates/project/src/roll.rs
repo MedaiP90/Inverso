@@ -4,35 +4,11 @@ use std::fmt;
 use std::path::PathBuf;
 
 use inverso_core::{
-    BwSource, EndPointPercentiles, EndPoints, FilmBase, NegativeParams, NormRect, ToneCurve,
+    BwSource, DefectSettings, EndPointPercentiles, EndPoints, FilmBase, FilmType, NegativeParams,
+    NormRect, ToneCurve,
 };
 use inverso_detect::{DetectParams, FrameGeometry, RollMedians};
 use serde::{Deserialize, Serialize};
-
-/// Film process of a roll.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FilmType {
-    /// Color negative film.
-    #[default]
-    C41,
-    /// Black-and-white negative film.
-    Bw,
-    /// Color slide (reversal) film.
-    E6,
-}
-
-impl FilmType {
-    /// Returns `true` for a film with one gray channel.
-    pub fn is_gray(self) -> bool {
-        self == Self::Bw
-    }
-
-    /// Returns `true` for a slide film: a positive with a dark border.
-    pub fn is_slide(self) -> bool {
-        self == Self::E6
-    }
-}
 
 /// Channels of the exported TIFF of a B&W roll.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,16 +47,6 @@ impl FilmFormat {
     pub const ALL: [Self; 5] = [Self::Mm35, Self::Mm645, Self::Mm66, Self::Mm67, Self::Mm69];
 }
 
-impl fmt::Display for FilmType {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::C41 => "C-41",
-            Self::Bw => "B&W",
-            Self::E6 => "E-6",
-        })
-    }
-}
-
 impl fmt::Display for BwOutput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -102,8 +68,8 @@ impl fmt::Display for FilmFormat {
     }
 }
 
-/// Turn of a frame by the user, in quarter turns clockwise. It comes after
-/// the automatic turn that makes the long side of the crop horizontal.
+/// Turn of the cropped frame by the user, in quarter turns clockwise. It
+/// comes after the mirror of the frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Orientation {
@@ -114,9 +80,78 @@ pub enum Orientation {
     Cw270,
 }
 
-/// Manual dust corrections of one frame.
+impl Orientation {
+    /// Number of quarter turns clockwise, 0 to 3.
+    pub fn quarter_turns(self) -> u8 {
+        self as u8
+    }
+
+    /// The orientation after `quarter_turns` clockwise from upright. A
+    /// negative value turns counterclockwise.
+    pub fn from_quarter_turns(quarter_turns: i32) -> Self {
+        match quarter_turns.rem_euclid(4) {
+            0 => Self::Upright,
+            1 => Self::Cw90,
+            2 => Self::Cw180,
+            _ => Self::Cw270,
+        }
+    }
+}
+
+/// A round spot that the user marked on the scan.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DustSpot {
+    /// Center in normalized source coordinates, before the rotation.
+    pub x: f32,
+    pub y: f32,
+    /// Radius as a fraction of the long side of the scan.
+    pub radius: f32,
+}
+
+/// What a detection area does with the detected defects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AreaKind {
+    /// Only defects in the include areas are repaired.
+    Include,
+    /// Defects in an exclude area stay as they are.
+    Exclude,
+}
+
+/// A rectangle that the user drew on the frame to limit the automatic
+/// defect detection. The corners are in normalized source coordinates,
+/// before the rotation, in drawing order. With a rotated crop the rectangle
+/// is not aligned with the scan, so all four corners are stored.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DetectionArea {
+    pub kind: AreaKind,
+    pub corners: [[f32; 2]; 4],
+}
+
+/// Manual dust corrections of one frame. They stay stored when the defect
+/// detection of the frame is off, so they act again when it is on.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct DustCorrections {}
+pub struct ManualDust {
+    /// Spots to repair that the automatic detection did not find.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<DustSpot>,
+    /// Spots that the automatic detection found, but that are image
+    /// detail. Each detected spot that one of them touches stays as it is.
+    /// They have no effect while no detection runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<DustSpot>,
+    /// Areas that limit the automatic detection. They have no effect on
+    /// the added spots, and none while no detection runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<DetectionArea>,
+}
+
+impl ManualDust {
+    /// Returns `true` if the user marked no spot and drew no area.
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty() && self.areas.is_empty()
+    }
+}
 
 /// Changes of one frame relative to the roll parameters. Each field stores
 /// only a difference: `None` means the roll value or the automatic value.
@@ -130,6 +165,9 @@ pub struct FrameOverrides {
     pub crop: Option<NormRect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orientation: Option<Orientation>,
+    /// Horizontal mirror of the cropped frame, before the orientation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirror: bool,
     /// Exposure correction in EV; see `inverso_core::Corrections`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exposure: Option<f32>,
@@ -159,10 +197,12 @@ pub struct FrameOverrides {
     /// Tone curve of this frame. It replaces the roll curve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curve: Option<ToneCurve>,
+    #[serde(default, skip_serializing_if = "ManualDust::is_empty")]
+    pub manual_dust: ManualDust,
+    /// Automatic detection of dust, hairs and scratches on this frame;
+    /// `None` is off. The detection has no roll value, because it is slow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dust_removal: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dust_corrections: Option<DustCorrections>,
+    pub defects: Option<DefectSettings>,
 }
 
 impl FrameOverrides {

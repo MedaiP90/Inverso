@@ -4,18 +4,23 @@
 //!   roll without one. The user then reviews it in `tools/annotate`.
 //! - `detect`: compares the detection with the reviewed annotations and
 //!   fails (exit code 1) if a target of the frame detection is missed.
+//! - `defects`: measures the defect detection on synthetic defects painted
+//!   on clean local tiles, and fails if a target is missed.
 //!
 //! Run from the workspace root: `cargo run --release -p inverso-metrics -- detect`.
 
 mod dataset;
+mod defects;
 mod detect;
 mod geometry;
 mod propose;
+mod synthetic;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use inverso_core::Sensitivity;
 
 /// Frame detection tools for `testdata/rolls/`.
 #[derive(Parser)]
@@ -42,6 +47,42 @@ enum Command {
         #[arg(long, default_value = "target/metrics/detect.json")]
         report: PathBuf,
     },
+    /// Measures the defect detection on synthetic defects painted on the
+    /// clean tiles of the tile list, prints a table per film type, and
+    /// exits with code 1 if a target fails.
+    Defects {
+        /// The tile list: projects, frames and squares of clean areas.
+        #[arg(long, default_value = "testdata/local/defects/tiles.json")]
+        tiles: PathBuf,
+        /// Painted variants of each tile.
+        #[arg(long, default_value_t = 4)]
+        seeds: u64,
+        /// Sensitivity of all defect classes.
+        #[arg(long, value_enum, default_value_t = SensitivityArg::Medium)]
+        sensitivity: SensitivityArg,
+        /// Folder for the detector debug images of each tile, clean and
+        /// with the first painted variant (about 15 MB per tile).
+        #[arg(long)]
+        debug: Option<PathBuf>,
+    },
+}
+
+/// Sensitivity of the defect detection.
+#[derive(Copy, Clone, Debug, ValueEnum)]
+enum SensitivityArg {
+    Low,
+    Medium,
+    High,
+}
+
+impl From<SensitivityArg> for Sensitivity {
+    fn from(value: SensitivityArg) -> Self {
+        match value {
+            SensitivityArg::Low => Self::Low,
+            SensitivityArg::Medium => Self::Medium,
+            SensitivityArg::High => Self::High,
+        }
+    }
 }
 
 fn main() -> anyhow::Result<ExitCode> {
@@ -49,13 +90,25 @@ fn main() -> anyhow::Result<ExitCode> {
     let args = Args::parse();
     match args.command {
         Command::Propose => propose::run(&args.rolls_dirs).map(|()| ExitCode::SUCCESS),
-        Command::Detect { report } => {
-            let passed = detect::run(&args.rolls_dirs, &report)?;
-            Ok(if passed {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            })
-        }
+        Command::Detect { report } => Ok(exit_code(detect::run(&args.rolls_dirs, &report)?)),
+        Command::Defects {
+            tiles,
+            seeds,
+            sensitivity,
+            debug,
+        } => Ok(exit_code(defects::run(
+            &tiles,
+            seeds,
+            sensitivity.into(),
+            debug.as_deref(),
+        )?)),
+    }
+}
+
+fn exit_code(passed: bool) -> ExitCode {
+    if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "inverso-metrics"
-description = "Measures the frame detection on the test dataset and makes reference proposals. Developer tool, not shipped."
+description = "Measures the frame detection on the test dataset and the defect detection on synthetic defects, and makes reference proposals. Developer tool, not shipped."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,7 @@ path = "src/main.rs"
 inverso-core = { path = "../../crates/core" }
 inverso-engine = { path = "../../crates/engine" }
 inverso-project = { path = "../../crates/project" }
+inverso-retouch = { path = "../../crates/retouch" }
 inverso-testdata = { path = "../testdata" }
 anyhow.workspace = true
 clap.workspace = true

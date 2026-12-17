@@ -1,12 +1,16 @@
 [package]
 name = "inverso-retouch"
-description = "Detection and removal of dust and scratches."
+description = "Repair of dust and scratches."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+
+[dependencies]
+inverso-core = { path = "../core" }
+rayon.workspace = true
 
 [lints]
 workspace = true

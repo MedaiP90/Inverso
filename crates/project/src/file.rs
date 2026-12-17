@@ -11,7 +11,7 @@ use crate::roll::Roll;
 pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 
 /// Version of the project file format that this code writes and reads.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// Error of the project file save and load.
 #[derive(Debug, thiserror::Error)]
@@ -142,7 +142,17 @@ fn migrate(file: &mut toml::Table, version: u32) {
     // save would drop the overrides. Version 4 adds B&W rolls: gray film
     // bases and end points, and the analysis key `negative` (`c41` before,
     // still read). Older versions refuse it, because they cannot read gray
-    // values and would drop the analysis.
+    // values and would drop the analysis. Version 5 adds the dust removal:
+    // the roll strength and the per-frame strength and manual spots. Older
+    // versions refuse it, because their save would drop the manual spots.
+    // Version 6 adds the frame mirror, and the frame orientation is now the
+    // only turn (no automatic turn of a tall crop). Older versions refuse
+    // it, because their save would drop the mirror. Version 7 removes the
+    // roll and frame strengths of the old dust detection: the new defect
+    // detection runs per frame on demand. An older file loads with these
+    // strengths ignored (unknown fields are skipped; they do not map to the
+    // new settings), and its manual spots stay. Older versions refuse it,
+    // because they would read the missing strengths as off.
     if version < SCHEMA_VERSION {
         file.insert("schema_version".into(), i64::from(SCHEMA_VERSION).into());
     }
@@ -202,12 +212,17 @@ fn normalize(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::{CurvePoint, DensityRange, EndPoints, FilmBase, NegativeParams, NormRect};
+    use inverso_core::{
+        ClassSettings, CurvePoint, DefectSettings, DensityRange, EndPoints, FilmBase,
+        NegativeParams, NormRect, Sensitivity,
+    };
     use inverso_detect::{ConfidenceFactors, DetectionFlag, FrameGeometry, RollMedians, Side};
 
     use super::*;
+    use crate::FilmType;
     use crate::roll::{
-        CropOffset, DustCorrections, FilmFormat, FilmType, Frame, FrameOverrides, Orientation,
+        AreaKind, CropOffset, DetectionArea, DustSpot, FilmFormat, Frame, FrameOverrides,
+        ManualDust, Orientation,
     };
 
     fn test_dir(name: &str) -> PathBuf {
@@ -278,6 +293,7 @@ mod tests {
             rotation: Some(0.3),
             crop: Some(crop),
             orientation: Some(Orientation::Cw90),
+            mirror: true,
             exposure: Some(-0.25),
             temperature: Some(0.1),
             tint: Some(-0.1),
@@ -291,8 +307,29 @@ mod tests {
                 },
                 points: vec![CurvePoint::new(0.6, 0.7)],
             }),
-            dust_removal: Some(false),
-            dust_corrections: Some(DustCorrections::default()),
+            manual_dust: ManualDust {
+                added: vec![DustSpot {
+                    x: 0.4,
+                    y: 0.6,
+                    radius: 0.002,
+                }],
+                removed: vec![DustSpot {
+                    x: 0.1,
+                    y: 0.2,
+                    radius: 0.001,
+                }],
+                areas: vec![DetectionArea {
+                    kind: AreaKind::Exclude,
+                    corners: [[0.1, 0.1], [0.5, 0.1], [0.5, 0.3], [0.1, 0.3]],
+                }],
+            },
+            defects: Some(DefectSettings {
+                hair: ClassSettings {
+                    enabled: false,
+                    sensitivity: Sensitivity::High,
+                },
+                ..DefectSettings::default()
+            }),
         };
         roll.negative = Some(NegativeParams {
             film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
@@ -315,7 +352,19 @@ mod tests {
         save(&roll, &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
-        assert!(text.starts_with("schema_version = 4\n"), "{text}");
+        assert!(text.starts_with("schema_version = 8\n"), "{text}");
+        assert!(text.contains("orientation = \"cw90\""), "{text}");
+        assert!(text.contains("mirror = true"), "{text}");
+        assert!(
+            text.contains("[[frames.overrides.manual_dust.added]]"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "[frames.overrides.defects.hair]\nenabled = false\nsensitivity = \"high\""
+            ),
+            "{text}"
+        );
         assert!(text.contains("source = \"scans/001.raf\""), "{text}");
         assert!(text.contains("flat_field = \"../flat.raf\""), "{text}");
         assert!(text.contains("rotation = -0.5"), "{text}");
@@ -350,7 +399,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 4\n")
+                .starts_with("schema_version = 8\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -373,7 +422,39 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 4\n")
+                .starts_with("schema_version = 8\n")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn version_6_file_drops_the_old_strengths_and_keeps_the_manual_spots() {
+        let dir = test_dir("version-6");
+        let path = dir.join(PROJECT_FILE_NAME);
+        // The strengths of format 6 have no special case: the load skips
+        // every unknown field, so stand-in names test the same path.
+        let text = "schema_version = 6\n\
+            film = \"c41\"\n\
+            format = \"35mm\"\n\
+            old_roll_strength = \"medium\"\n\
+            [[frames]]\nnumber = 1\nsource = \"scans/001.raf\"\n\
+            [frames.overrides]\nold_frame_strength = \"high\"\n\
+            [[frames.overrides.manual_dust.added]]\nx = 0.4\ny = 0.6\nradius = 0.002\n";
+        fs::write(&path, text).unwrap();
+
+        let roll = load(&path).unwrap();
+
+        let added = &roll.frames[0].overrides.manual_dust.added;
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].x, 0.4);
+        save(&roll, &path).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with("schema_version = 8\n"), "{saved}");
+        assert!(!saved.contains("old_roll_strength"), "{saved}");
+        assert!(!saved.contains("old_frame_strength"), "{saved}");
+        assert!(
+            saved.contains("[[frames.overrides.manual_dust.added]]"),
+            "{saved}"
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -396,6 +477,7 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
 
         let (_, overrides) = text.split_once("[frames.overrides]\n").unwrap();
+        // `mirror = false` and `defects = None` are not written.
         assert_eq!(overrides.trim(), "exposure = 0.5", "{text}");
         assert_eq!(text.matches("overrides").count(), 1, "{text}");
         assert_eq!(load(&path).unwrap(), roll);
@@ -418,14 +500,14 @@ mod tests {
     fn load_refuses_a_newer_schema_version() {
         let dir = test_dir("future");
         let path = dir.join(PROJECT_FILE_NAME);
-        fs::write(&path, "schema_version = 5\nnew_field = true\n").unwrap();
+        fs::write(&path, "schema_version = 9\nnew_field = true\n").unwrap();
 
         let result = load(&path);
 
         assert!(
             matches!(
                 result,
-                Err(ProjectError::UnsupportedVersion { found: 5, .. })
+                Err(ProjectError::UnsupportedVersion { found: 9, .. })
             ),
             "{result:?}"
         );

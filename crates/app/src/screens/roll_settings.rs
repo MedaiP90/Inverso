@@ -1,6 +1,6 @@
 //! New roll dialog: import of the scan files and the roll settings (film
-//! type and its B&W settings, format, flat field, inner margin, advanced
-//! detection parameters).
+//! type and its B&W settings, format, flat field, inner margin, advanced detection
+//! parameters).
 
 mod advanced;
 
@@ -15,7 +15,7 @@ use inverso_engine::{DecodeWarning, DetectParams, SourceKind};
 use inverso_project::{BwOutput, BwSource, FilmFormat, FilmType, Frame, PROJECT_FILE_NAME, Roll};
 
 use self::advanced::Advanced;
-use super::{Action, Destination, Project};
+use super::{Action, Destination, Project, file_dialog};
 use crate::import::{Import, import};
 use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, readout, rule, section_label};
 
@@ -52,6 +52,8 @@ pub struct State {
     /// come from more than one folder.
     project_folder: Option<Folder>,
     advanced: Advanced,
+    /// Where the file dialogs start; `None` lets the system choose.
+    default_folder: Option<PathBuf>,
 }
 
 /// A scan folder in the project folder list.
@@ -77,6 +79,7 @@ impl Default for State {
             inner_margin: format!("{:.1}", DetectParams::default().inner_margin * 100.0),
             project_folder: None,
             advanced: Advanced::default(),
+            default_folder: None,
         }
     }
 }
@@ -108,26 +111,33 @@ pub enum Message {
 }
 
 impl State {
+    /// Sets the folder where the file dialogs start.
+    pub fn set_default_folder(&mut self, folder: Option<PathBuf>) {
+        self.default_folder = folder;
+    }
+
+    /// A file dialog with `title` that starts in the default folder.
+    fn dialog(&self, title: &str) -> rfd::AsyncFileDialog {
+        file_dialog(title, self.default_folder.as_deref())
+    }
+
     pub fn update(&mut self, message: Message) -> Action<Message> {
         match message {
             Message::Back => Action::Navigate(Destination::Welcome),
             Message::AddFolder => Action::Run(Task::perform(
-                async {
-                    let folders = rfd::AsyncFileDialog::new()
-                        .set_title("Import the scans of a folder")
-                        .pick_folders()
-                        .await;
-                    import(&dialog_paths(folders))
+                {
+                    let dialog = self.dialog("Import the scans of a folder");
+                    async move {
+                        let folders = dialog.pick_folders().await;
+                        import(&dialog_paths(folders))
+                    }
                 },
                 Message::Imported,
             )),
             Message::AddFiles => Action::Run(Task::perform(
-                async {
-                    let files = rfd::AsyncFileDialog::new()
-                        .set_title("Import scans")
-                        .pick_files()
-                        .await;
-                    import(&dialog_paths(files))
+                {
+                    let dialog = self.dialog("Import scans");
+                    async move { import(&dialog_paths(dialog.pick_files().await)) }
                 },
                 Message::Imported,
             )),
@@ -161,12 +171,12 @@ impl State {
                 Action::None
             }
             Message::PickFlatField => Action::Run(Task::perform(
-                async {
-                    let file = rfd::AsyncFileDialog::new()
-                        .set_title("Select the flat-field photo")
-                        .pick_file()
-                        .await?;
-                    Some(import(&[file.path().to_path_buf()]))
+                {
+                    let dialog = self.dialog("Select the flat-field photo");
+                    async move {
+                        let file = dialog.pick_file().await?;
+                        Some(import(&[file.path().to_path_buf()]))
+                    }
                 },
                 Message::FlatFieldPicked,
             )),

@@ -51,6 +51,8 @@ pub const MUTED: Color = color!(0xa89a8c);
 pub const LIGHT_TABLE: Color = color!(0xece5d8);
 /// The text on the light table.
 pub const LIGHT_TABLE_TEXT: Color = color!(0x4a3f35);
+/// Paper of the field note on the light table, warmer than the table.
+pub const NOTE_PAPER: Color = color!(0xfaf3df);
 /// The film base (the rebate) of a strip.
 pub const FILM_BASE: Color = color!(0x3a2414);
 /// The sprocket holes: the light table shows through them.
@@ -66,6 +68,16 @@ pub const EDGE_PRINT: Color = color!(0xf0a15a);
 pub const NEUTRAL_SURROUND: Color = color!(0x2b2b2b);
 /// The metal of the easel blades.
 pub const EASEL_BLADE: Color = color!(0xc9c5be);
+/// The dust spots that the app repairs, on the dust mask overlay. The
+/// mask is a tool that the user turns on, so it can be a strong color.
+pub const DUST_REPAIRED: Color = Color::from_rgba(1.0, 0.23, 0.19, 0.5);
+/// The spots and strokes that the user marked for repair.
+pub const DUST_ADDED: Color = Color::from_rgba(1.0, 0.8, 0.0, 0.55);
+/// The outline of a detection area on the dust mask overlay.
+pub const DETECTION_AREA: Color = LIGHT_TABLE;
+/// The fill of an exclude area: darker, because the detection does not
+/// work there.
+pub const EXCLUDED_AREA: Color = Color::from_rgba(0.04, 0.03, 0.03, 0.35);
 /// The dark layer between a dialog and the screen behind it.
 pub const SCRIM: Color = Color::from_rgba(0.04, 0.03, 0.03, 0.72);
 
@@ -165,6 +177,26 @@ pub fn top_bar<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> 
         .width(Fill)
         .style(chrome)
         .into()
+}
+
+/// A primary button with only an icon and `tip` as tooltip, at its own
+/// width. It sends `message` on a press, or is off if `message` is `None`.
+pub fn icon_only_button<'a, M: Clone + 'a>(
+    glyph: Icon,
+    tip: impl text::IntoFragment<'a>,
+    message: impl Into<Option<M>>,
+) -> Element<'a, M> {
+    let button = button(icon(glyph))
+        .style(button::primary)
+        .on_press_maybe(message.into());
+    tooltip(
+        button,
+        container(text(tip).size(12))
+            .padding(8)
+            .style(container::rounded_box),
+        tooltip::Position::Bottom,
+    )
+    .into()
 }
 
 /// The primary button that opens and closes a drop-down menu.
@@ -365,6 +397,28 @@ pub fn menu_style(_theme: &Theme) -> container::Style {
 /// A color sample, such as the film base, with a thin outline.
 pub fn swatch(color: Color) -> impl Fn(&Theme) -> container::Style {
     move |_theme| solid(color).border(Border::default().color(DIVIDER).width(1).rounded(3))
+}
+
+/// A field note on the light table: a sheet of paper with dark ink.
+pub fn field_note(_theme: &Theme) -> container::Style {
+    solid(NOTE_PAPER)
+        .color(LIGHT_TABLE_TEXT)
+        .border(Border::default().rounded(2))
+        .shadow(Shadow {
+            color: Color::BLACK.scale_alpha(0.25),
+            offset: Vector::new(0.0, 3.0),
+            blur_radius: 8.0,
+        })
+}
+
+/// A chip on a field note, such as one manual edit of a frame.
+pub fn note_chip(_theme: &Theme) -> container::Style {
+    container::Style::default().border(
+        Border::default()
+            .color(LIGHT_TABLE_TEXT.scale_alpha(0.4))
+            .width(1)
+            .rounded(10),
+    )
 }
 
 /// A small dark label over an image, such as the zoom level.

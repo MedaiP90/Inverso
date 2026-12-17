@@ -4,8 +4,10 @@ pub mod bw;
 pub mod channels;
 pub mod color;
 pub mod corrections;
+pub mod defects;
 pub mod density;
 pub mod film_base;
+pub mod film_type;
 pub mod flat_field;
 pub mod image;
 pub mod negative;
@@ -20,6 +22,7 @@ pub use bw::BwSource;
 pub use channels::{EndPoints, PerChannel};
 pub use color::Matrix3;
 pub use corrections::{Corrections, EXPOSURE_RANGE, WHITE_BALANCE_RANGE};
+pub use defects::{ClassSettings, DefectSettings, Sensitivity};
 pub use density::{
     DensityError, DensityHistogram, DensityRange, EndPointPercentiles, density, normalize,
 };
@@ -27,11 +30,12 @@ pub use film_base::{
     DEFAULT_BASE_PERCENTILE, FAR_BASE_DENSITY, FilmBase, FilmBaseError, frame_sample_in_rect,
     frame_sample_percentile,
 };
+pub use film_type::FilmType;
 pub use flat_field::{FlatField, FlatFieldError};
 pub use image::{CHANNELS, CameraImage, ImageError, LinearImage};
 pub use negative::NegativeParams;
 pub use output::{OutputColorSpace, OutputTransform};
-pub use resample::{NormRect, crop_rotate, downscale, rotate_cw90};
+pub use resample::{NormRect, crop_rotate, downscale, orient, orient_pixels};
 pub use slide::{
     MIN_SLIDE_VALUE, SLIDE_BLACK_PERCENTILE, gray_world, levels, log_values, rebase_slide_points,
     slide_end_points,

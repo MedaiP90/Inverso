@@ -1,5 +1,7 @@
 //! Roll operations shared by the command line and the app: analyze, render, export.
 
+mod defects;
+mod dust;
 mod engine;
 mod error;
 mod params;
@@ -7,6 +9,8 @@ mod pipeline;
 
 use std::path::Path;
 
+pub use defects::film_axis;
+pub use dust::{DetectedSpot, DustSpots, PixelRect};
 pub use engine::{
     Analysis, Engine, EngineOptions, ExportReport, Progress, Step, detect_images,
     format_aspect_ratio, frame_format,
@@ -20,8 +24,9 @@ pub use inverso_io::{
     DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,
     probe,
 };
+pub use inverso_retouch::{DefectClass, DefectFlag, DefectMap, Disc, FilmAxis, ScratchKind};
 pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_end_points};
-pub use pipeline::{RenderSize, Rendered, exposure_gain, reference_exposure};
+pub use pipeline::{DefectScan, RenderSize, Rendered, exposure_gain, reference_exposure};
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.
 ///

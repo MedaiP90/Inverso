@@ -6,18 +6,21 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use inverso_core::{
-    DensityHistogram, FilmBase, FlatField, LinearImage, Matrix3, NegativeParams, NormRect,
-    downscale,
+    DefectSettings, DensityHistogram, FilmBase, FlatField, LinearImage, Matrix3, NegativeParams,
+    NormRect, downscale,
 };
 use inverso_detect::{DetectParams, FrameFormat, FrameMasks, Polarity, RollDetection};
 use inverso_project::{FilmFormat, FilmType, Frame, Roll};
+use inverso_retouch::DefectMap;
 use rayon::prelude::*;
 
+use crate::defects::DefectCache;
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::params::frame_curve;
 use crate::pipeline::{
-    FrameStats, OUTPUT_SPACE, Pipeline, Process, RenderSize, Rendered, convert, crop_frame,
-    frame_at, frame_negative, frame_stats, load_flat_field, reference_exposure,
+    DefectScan, FrameStats, OUTPUT_SPACE, Pipeline, Process, RenderSize, Rendered, convert,
+    crop_frame, frame_at, frame_negative, frame_stats, load_flat_field, orient_frame,
+    reference_exposure,
 };
 
 /// Long side of the frame copies that the analysis keeps for the roll
@@ -63,6 +66,9 @@ pub enum Step {
     Thumbnails,
     /// Write the output files.
     Export,
+    /// Detect the dust, hairs and scratches of one frame before its render
+    /// (about 2 s at 24 MP).
+    Defects,
 }
 
 /// Progress of a roll operation: `done` of `total` frames of `step` are
@@ -107,6 +113,8 @@ pub struct Engine {
     /// The last flat field, by the path of its photo. A viewer renders many
     /// frames, and the decode of the photo takes as long as a frame.
     flat_cache: Arc<Mutex<Option<CachedFlatField>>>,
+    /// The last detected defect masks, shared by all renders and exports.
+    defect_cache: Arc<DefectCache>,
 }
 
 impl Engine {
@@ -115,7 +123,48 @@ impl Engine {
         Self {
             options,
             flat_cache: Arc::default(),
+            defect_cache: Arc::default(),
         }
+    }
+
+    /// Runs the defect detection on the frame at `frame_index` of an
+    /// analyzed roll with `settings`, at full resolution inside its crop,
+    /// and writes the debug images of the detector to `folder`. The frame
+    /// settings and the cache are not used.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the roll is not analyzed, if the index is out of
+    /// range, if the frame or the flat field cannot be used, or if the
+    /// images cannot be written.
+    pub fn write_defect_debug_images(
+        &self,
+        roll: &Roll,
+        frame_index: usize,
+        settings: &DefectSettings,
+        folder: &Path,
+    ) -> Result<DefectMap, EngineError> {
+        let pipeline = self.pipeline(roll)?;
+        let frame = pipeline.frame(frame_index)?;
+        Ok(pipeline.write_defect_debug_images(frame, settings, folder)?)
+    }
+
+    /// The input of the defect detection of the frame at `frame_index`:
+    /// its full-resolution crop with the film base and the film axis.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the roll is not analyzed, if the index is out of
+    /// range, or if the frame or the flat field cannot be used.
+    pub fn defect_scan(&self, roll: &Roll, frame_index: usize) -> Result<DefectScan, EngineError> {
+        let pipeline = self.pipeline(roll)?;
+        let frame = pipeline.frame(frame_index)?;
+        Ok(pipeline.defect_scan(frame)?)
+    }
+
+    /// The conversion of `roll` with its flat field and the defect cache.
+    fn pipeline<'a>(&'a self, roll: &'a Roll) -> Result<Pipeline<'a>, EngineError> {
+        Pipeline::new(roll, self.flat_field(roll)?, &self.defect_cache)
     }
 
     /// The flat field of `roll`, if it has one: from the cache if the
@@ -283,6 +332,11 @@ impl Engine {
     /// Converts one frame of an analyzed roll to the final image (encoded
     /// output values in 0.0–1.0) at the requested size.
     ///
+    /// A frame with its defect detection on needs the detected mask. If the
+    /// cache does not have it, `progress` gets [`Step::Defects`] with 0 of 1
+    /// before the detection (or the wait for another render that detects
+    /// it), and 1 of 1 after it.
+    ///
     /// # Errors
     ///
     /// Returns an error if the roll is not analyzed, if the index is out of
@@ -292,9 +346,10 @@ impl Engine {
         roll: &Roll,
         frame_index: usize,
         size: RenderSize,
+        progress: impl Fn(Progress),
     ) -> Result<Rendered, EngineError> {
-        let pipeline = Pipeline::new(roll, self.flat_field(roll)?)?;
-        Ok(pipeline.develop(pipeline.frame(frame_index)?, size, None)?)
+        let pipeline = self.pipeline(roll)?;
+        Ok(pipeline.develop(pipeline.frame(frame_index)?, size, None, &progress)?)
     }
 
     /// Same as [`Engine::render`], and also gives the density histogram of
@@ -310,11 +365,16 @@ impl Engine {
         roll: &Roll,
         frame_index: usize,
         size: RenderSize,
+        progress: impl Fn(Progress),
     ) -> Result<(Rendered, DensityHistogram), EngineError> {
-        let pipeline = Pipeline::new(roll, self.flat_field(roll)?)?;
+        let pipeline = self.pipeline(roll)?;
         let mut histogram = DensityHistogram::default();
-        let rendered =
-            pipeline.develop(pipeline.frame(frame_index)?, size, Some(&mut histogram))?;
+        let rendered = pipeline.develop(
+            pipeline.frame(frame_index)?,
+            size,
+            Some(&mut histogram),
+            &progress,
+        )?;
         Ok((rendered, histogram))
     }
 
@@ -397,7 +457,7 @@ impl Engine {
         progress: impl Fn(Progress) + Sync,
         cancel: &AtomicBool,
     ) -> Result<ExportReport, EngineError> {
-        let pipeline = Pipeline::new(roll, self.flat_field(roll)?)?;
+        let pipeline = self.pipeline(roll)?;
         for &index in frames {
             pipeline.frame(index)?;
         }
@@ -567,7 +627,7 @@ fn render_thumbnails(
                 done,
                 total,
             });
-            (index, thumbnail)
+            (index, orient_frame(roll, frame, thumbnail))
         })
         .collect()
 }
@@ -685,7 +745,10 @@ fn log_base_difference(area: &FilmBase, rebate: &FilmBase) {
 
 /// Writes one frame and returns the path of the file.
 fn export_frame(pipeline: &Pipeline, frame: &Frame, out_dir: &Path) -> Result<PathBuf, FrameError> {
-    let image = pipeline.develop(frame, RenderSize::Full, None)?.image;
+    // The export reports its progress per frame, not per detection.
+    let image = pipeline
+        .develop(frame, RenderSize::Full, None, &|_| {})?
+        .image;
     let stem = frame.source.file_stem().unwrap_or(frame.source.as_os_str());
     let path = out_dir.join(stem).with_extension("tif");
     inverso_io::export_tiff16(

@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0-alpha.1] - 2026-12-17
+
+Automatic detection and repair of dust, hairs, and scratches, manual
+repair marks, and manual orientation of each frame.
+
+### Added
+
+- Automatic defect detection for each frame, off by default. It finds
+  dust, hairs, and scratches in the film density before the inversion,
+  with a switch and a Low / Medium / High sensitivity for each class.
+  The detection runs on demand at full resolution, and the app keeps the
+  results of the last 8 frames.
+- Repair of the detected defects: an exemplar fill that keeps the film
+  grain, with a soft border of 3 px around dust and 4 px around hairs
+  and scratches.
+- Frame view, "Automatic defect detection" section: "Detect" and "Mask"
+  switches, the class settings, detector notes (star field, high
+  texture), and "Include", "Exclude", and "Clear areas" tools. Areas limit
+  the detection to parts of the frame; a region is kept or dropped whole.
+- Frame view, "Manual defect detection" section with "Repair" and
+  "Keep" brushes: "Repair" marks an area to fill, "Keep" leaves the
+  detected defects under it as they are. A click marks one spot, a drag
+  paints a stroke. Each section has its own mask overlay.
+- Orientation section in the frame view: rotate left and right, flip
+  horizontally and vertically. `Ctrl/Cmd+L` and `Ctrl/Cmd+R` turn the
+  frame, or all selected frames in the roll grid.
+- Roll grid: "Defect detection on" chip, and a top-bar menu with "Open
+  folder" and "App settings".
+- Welcome screen: an "Open the folder" button on recent rolls.
+- Settings: a default folder for the "Open project" and new roll
+  dialogs.
+- CLI: `convert --defects low|medium|high` detects and repairs the
+  defects of every frame; `defects <project> --debug <dir>` writes the
+  debug images of the detector.
+
+### Changed
+
+- Frames keep the shape of their crop: a tall frame is no longer turned
+  automatically. Mirror and turn are the last steps, after the
+  conversion.
+- The roll-level dust strength is removed; dust repair is set for each
+  frame.
+- The project file has format version 8. Older files open (old dust
+  strengths are ignored); older versions of Inverso do not open the new
+  files.
+- Linux: the window has the application id `io.github.MedaiP90.Inverso`
+  and the app icon, so the dock shows the app name and icon.
+
+### Removed
+
+- CLI: `convert --dust`. Use `--defects`.
+
+### Known limitations
+
+- File drag and drop does not work on native Wayland.
+- The detection takes about 3 to 3.5 s for a 24 MP frame.
+- On color negatives, thin image lines with the same tone on both sides
+  (railings, rims, stair edges) can be found as hairs or scratches. Use
+  an exclude area or the "Keep" brush.
+- On B&W negatives at High sensitivity, small bright gaps in tree tops
+  can be found as dust.
+- No dark-field (infrared) dust image.
+
 ## [0.3.0-alpha.1] - 2026-12-16
 
 Black-and-white negatives, E-6 slides, and 120 film formats.
@@ -207,7 +270,8 @@ Packages are not signed. On macOS they are ad-hoc signed only.
 - File drag and drop does not work on native Wayland.
 - Only C-41 color negatives in 35 mm format.
 
-[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v0.3.0-alpha.1...HEAD
+[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v0.4.0-alpha.1...HEAD
+[0.4.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.3.0-alpha.1...v0.4.0-alpha.1
 [0.3.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.2.0-alpha.1...v0.3.0-alpha.1
 [0.2.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.1.0-alpha.2...v0.2.0-alpha.1
 [0.1.0-alpha.2]: https://github.com/MedaiP90/Inverso/compare/v0.1.0-alpha.1...v0.1.0-alpha.2

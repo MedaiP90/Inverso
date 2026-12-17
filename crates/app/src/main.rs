@@ -25,6 +25,8 @@ fn main() -> iced::Result {
         State::view,
     )
     .title("Inverso")
+    // `window` replaces all window settings, so it comes before the other window calls.
+    .window(window_settings())
     .window_size(window_size)
     // The app asks about unsaved changes before it closes.
     .exit_on_close_request(false)
@@ -37,4 +39,37 @@ fn main() -> iced::Result {
     .subscription(State::subscription)
     .theme(State::theme)
     .run()
+}
+
+/// Application id of the desktop entry: on Wayland the dock finds the name
+/// and the icon of the window from the desktop file with this name.
+#[cfg(target_os = "linux")]
+const APP_ID: &str = "io.github.MedaiP90.Inverso";
+
+const ICON_PNG: &[u8] = include_bytes!("../../../icon/io.github.MedaiP90.Inverso.png");
+
+/// Window settings that identify the app to the desktop: the application id
+/// and the window icon (X11 shows it when no desktop entry is installed).
+fn window_settings() -> iced::window::Settings {
+    iced::window::Settings {
+        icon: window_icon(),
+        #[cfg(target_os = "linux")]
+        platform_specific: iced::window::settings::PlatformSpecific {
+            application_id: APP_ID.to_owned(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// Decodes the embedded app icon. A bad icon only loses the window icon.
+fn window_icon() -> Option<iced::window::Icon> {
+    let decoded = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png)
+        .map_err(|error| tracing::warn!("cannot decode the window icon: {error}"))
+        .ok()?
+        .into_rgba8();
+    let (width, height) = decoded.dimensions();
+    iced::window::icon::from_rgba(decoded.into_raw(), width, height)
+        .map_err(|error| tracing::warn!("cannot make the window icon: {error}"))
+        .ok()
 }

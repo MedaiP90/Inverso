@@ -31,6 +31,10 @@ pub struct Settings {
     /// default size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_size: Option<WindowSize>,
+    /// The folder where the file dialogs of a new roll and of "Open
+    /// project" start; `None` lets the system choose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_folder: Option<PathBuf>,
 }
 
 /// Size of the window in logical pixels.
@@ -54,6 +58,7 @@ impl Default for Settings {
             recent_projects: Vec::new(),
             frames_to_check_first: false,
             window_size: None,
+            default_folder: None,
         }
     }
 }
@@ -155,6 +160,27 @@ mod tests {
     }
 
     #[test]
+    fn a_file_with_the_old_strength_key_loads() {
+        // The load skips every unknown key, so a stand-in name tests the
+        // same path as the removed default strength.
+        let dir = test_dir("old-dust-key");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE_NAME);
+        std::fs::write(
+            &path,
+            "version = 1\nauto_save = false\nold_strength = \"medium\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            Settings::load(&path),
+            Settings {
+                auto_save: false,
+                ..Settings::default()
+            }
+        );
+    }
+
+    #[test]
     fn save_and_load_round_trip() {
         let path = test_dir("round-trip").join("nested").join(FILE_NAME);
         let settings = Settings {
@@ -166,6 +192,7 @@ mod tests {
                 width: 1600,
                 height: 900,
             }),
+            default_folder: Some(PathBuf::from("/scans")),
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

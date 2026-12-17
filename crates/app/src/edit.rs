@@ -10,7 +10,7 @@ use std::mem;
 
 use inverso_core::{EndPoints, FilmBase, ToneCurve};
 use inverso_engine::{crop_offset, effective_params, frame_curve};
-use inverso_project::{CropOffset, FrameOverrides, NormRect, Roll};
+use inverso_project::{CropOffset, FrameOverrides, NormRect, Orientation, Roll};
 
 /// Largest number of commands that undo can go back.
 pub const MAX_HISTORY: usize = 100;
@@ -121,6 +121,50 @@ fn non_zero(value: f32) -> Option<f32> {
     (value != 0.0).then_some(value)
 }
 
+/// Keeps the orientation and the mirror of `own`: they belong to one image,
+/// so a paste or a reset does not change them.
+fn keep_orientation(own: &FrameOverrides, overrides: &mut FrameOverrides) {
+    overrides.orientation = own.orientation;
+    overrides.mirror = own.mirror;
+}
+
+/// A change of the orientation of a frame, as the user sees the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Left,
+    Right,
+    FlipHorizontally,
+    FlipVertically,
+}
+
+impl Turn {
+    /// The mirror and the quarter turns clockwise that this change adds to
+    /// the frame on screen.
+    pub fn on_screen(self) -> (bool, u8) {
+        match self {
+            Self::Left => (false, 3),
+            Self::Right => (false, 1),
+            Self::FlipHorizontally => (true, 0),
+            // A vertical flip is a horizontal flip and a half turn.
+            Self::FlipVertically => (true, 2),
+        }
+    }
+
+    /// The mirror and the orientation of a frame with `mirror` and
+    /// `orientation` after this change.
+    fn apply(self, mirror: bool, orientation: Orientation) -> (bool, Orientation) {
+        let (flip, turns) = self.on_screen();
+        let own = i32::from(orientation.quarter_turns());
+        // The engine mirrors first, then turns: a flip of the turned frame
+        // also inverts the turn.
+        let own = if flip { -own } else { own };
+        (
+            mirror != flip,
+            Orientation::from_quarter_turns(own + i32::from(turns)),
+        )
+    }
+}
+
 /// One undoable change of the roll parameters. Each change in it writes to
 /// a different target (the roll or one frame).
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +186,57 @@ impl Command {
             .map(|index| Change::Frame {
                 index,
                 overrides: overrides.clone(),
+            })
+            .collect();
+        Self { changes }
+    }
+
+    /// Gives each frame in `frames` the `copied` overrides of another
+    /// frame. Each frame keeps its own manual dust spots, defect detection,
+    /// orientation, and mirror, because they belong to one image.
+    pub fn paste(
+        roll: &Roll,
+        frames: impl IntoIterator<Item = usize>,
+        copied: &FrameOverrides,
+    ) -> Self {
+        Self::map_frames(roll, frames, |own| {
+            let mut overrides = FrameOverrides {
+                manual_dust: own.manual_dust.clone(),
+                defects: own.defects,
+                ..copied.clone()
+            };
+            keep_orientation(own, &mut overrides);
+            overrides
+        })
+    }
+
+    /// Changes the orientation of each frame in `frames` by `turn`.
+    pub fn orient(roll: &Roll, frames: impl IntoIterator<Item = usize>, turn: Turn) -> Self {
+        Self::map_frames(roll, frames, |own| {
+            let (mirror, orientation) = turn.apply(own.mirror, own.orientation.unwrap_or_default());
+            FrameOverrides {
+                mirror,
+                orientation: (orientation != Orientation::Upright).then_some(orientation),
+                ..own.clone()
+            }
+        })
+    }
+
+    /// Gives each frame in `frames` the overrides that `new` makes from its
+    /// current overrides.
+    fn map_frames(
+        roll: &Roll,
+        frames: impl IntoIterator<Item = usize>,
+        new: impl Fn(&FrameOverrides) -> FrameOverrides,
+    ) -> Self {
+        let mut frames: Vec<usize> = frames.into_iter().collect();
+        frames.sort_unstable();
+        frames.dedup();
+        let changes = frames
+            .into_iter()
+            .map(|index| Change::Frame {
+                index,
+                overrides: new(&overrides_of(roll, index)),
             })
             .collect();
         Self { changes }
@@ -360,9 +455,13 @@ impl Command {
     }
 
     /// Clears the overrides of `frames`, so they use the roll values and the
-    /// detection again.
-    pub fn reset(frames: impl IntoIterator<Item = usize>) -> Self {
-        Self::set_overrides(frames, &FrameOverrides::default())
+    /// detection again. Each frame keeps its orientation and mirror.
+    pub fn reset(roll: &Roll, frames: impl IntoIterator<Item = usize>) -> Self {
+        Self::map_frames(roll, frames, |own| {
+            let mut overrides = FrameOverrides::default();
+            keep_orientation(own, &mut overrides);
+            overrides
+        })
     }
 
     /// Moves the overridden values of the frame at `index` to the roll and
@@ -631,7 +730,7 @@ mod tests {
             exposure(0, 0.5),
             exposure(1, -0.5),
             exposure(0, 1.0),
-            Command::reset([0]),
+            Command::reset(&roll, [0]),
             Command::set_overrides([1, 2], &FrameOverrides::default()),
         ];
         for command in commands {
@@ -709,7 +808,9 @@ mod tests {
         let mut roll = roll(1);
         let mut history = History::default();
 
-        assert!(history.apply(&mut roll, Command::reset([])).is_empty());
+        let empty = Command::reset(&roll, []);
+
+        assert!(history.apply(&mut roll, empty).is_empty());
         assert_eq!(history.undo(&mut roll), None);
     }
 
@@ -962,9 +1063,74 @@ mod tests {
     #[test]
     fn apply_to_roll_without_overrides_does_nothing() {
         let mut roll = roll(1);
-        roll.frames[0].overrides.dust_removal = Some(false);
+        // Manual dust spots belong to one frame, so they are no roll value.
+        roll.frames[0]
+            .overrides
+            .manual_dust
+            .added
+            .push(inverso_project::DustSpot {
+                x: 0.5,
+                y: 0.5,
+                radius: 0.01,
+            });
 
         assert_eq!(Command::apply_to_roll(&roll, 0), None);
         assert_eq!(Command::apply_to_roll(&roll, 5), None);
+    }
+
+    #[test]
+    fn paste_keeps_the_manual_dust_spots_of_each_frame() {
+        let mut roll = roll(2);
+        let spot = |x| inverso_project::DustSpot {
+            x,
+            y: 0.5,
+            radius: 0.01,
+        };
+        roll.frames[0].overrides.exposure = Some(0.5);
+        roll.frames[0].overrides.manual_dust.added.push(spot(0.1));
+        roll.frames[1].overrides.manual_dust.added.push(spot(0.9));
+        roll.frames[0].overrides.mirror = true;
+        roll.frames[1].overrides.orientation = Some(Orientation::Cw90);
+        roll.frames[0].overrides.defects = Some(Default::default());
+        let copied = roll.frames[0].overrides.clone();
+
+        Command::paste(&roll, [1], &copied).apply(&mut roll);
+
+        let pasted = &roll.frames[1].overrides;
+        assert_eq!(pasted.exposure, Some(0.5));
+        assert_eq!(pasted.manual_dust.added, vec![spot(0.9)]);
+        // The defect detection is per frame too.
+        assert_eq!(pasted.defects, None);
+        // The orientation and the mirror also belong to one image.
+        assert_eq!(
+            (pasted.orientation, pasted.mirror),
+            (Some(Orientation::Cw90), false)
+        );
+    }
+
+    #[test]
+    fn reset_keeps_the_orientation_and_the_mirror() {
+        let mut roll = roll(1);
+        let overrides = &mut roll.frames[0].overrides;
+        (overrides.exposure, overrides.orientation, overrides.mirror) =
+            (Some(0.5), Some(Orientation::Cw270), true);
+        overrides.defects = Some(Default::default());
+        overrides.manual_dust.added.push(inverso_project::DustSpot {
+            x: 0.5,
+            y: 0.5,
+            radius: 0.01,
+        });
+
+        Command::reset(&roll, [0]).apply(&mut roll);
+
+        let reset = &roll.frames[0].overrides;
+        assert_eq!(reset.exposure, None);
+        // Reset turns the detection off and clears the manual spots.
+        assert_eq!(reset.defects, None);
+        assert!(reset.manual_dust.is_empty());
+        assert_eq!(
+            (reset.orientation, reset.mirror),
+            (Some(Orientation::Cw270), true)
+        );
     }
 }

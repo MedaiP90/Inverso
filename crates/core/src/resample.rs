@@ -61,17 +61,63 @@ pub fn crop_rotate(image: &LinearImage, rect: NormRect, angle_deg: f32) -> Linea
     LinearImage::try_new(width, height, data).expect("crop keeps a valid image size")
 }
 
-/// Turns the image 90° clockwise: the output width is the input height.
-pub fn rotate_cw90(image: &LinearImage) -> LinearImage {
-    let (width, height) = (image.height(), image.width());
-    let data = (0..height)
-        .flat_map(|y| {
-            // Output pixel (x, y) is input pixel (y, last_row - x).
-            (0..width).flat_map(move |x| image.pixel(y, width - 1 - x).unwrap_or_default())
-        })
-        .collect();
-    // The data has exactly width * height * 3 values.
-    LinearImage::try_new(width, height, data).expect("rotation keeps a valid image size")
+/// Mirrors `image` horizontally if `mirror` is `true`, then turns it
+/// `quarter_turns` × 90° clockwise. With no change, the image is returned
+/// without a copy.
+pub fn orient(image: LinearImage, mirror: bool, quarter_turns: u8) -> LinearImage {
+    if !mirror && quarter_turns.is_multiple_of(4) {
+        return image;
+    }
+    let (width, height) = (image.width(), image.height());
+    let (width, height, data) = orient_pixels(
+        &image.into_data(),
+        width,
+        height,
+        CHANNELS,
+        mirror,
+        quarter_turns,
+    );
+    // The data has the same values in a new order.
+    LinearImage::try_new(width, height, data).expect("orientation keeps a valid image size")
+}
+
+/// The same transform as [`orient`] for any interleaved pixels with
+/// `channels` values each, such as an 8-bit RGBA preview. Returns the new
+/// width, the new height, and the pixels.
+pub fn orient_pixels<T: Copy>(
+    pixels: &[T],
+    width: usize,
+    height: usize,
+    channels: usize,
+    mirror: bool,
+    quarter_turns: u8,
+) -> (usize, usize, Vec<T>) {
+    let turns = quarter_turns % 4;
+    let (out_width, out_height) = if turns % 2 == 1 {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let mut out = Vec::with_capacity(pixels.len());
+    for y in 0..out_height {
+        for x in 0..out_width {
+            // Undo the turn, then the mirror, to find the source pixel.
+            let (source_x, source_y) = match turns {
+                0 => (x, y),
+                1 => (y, height - 1 - x),
+                2 => (width - 1 - x, height - 1 - y),
+                _ => (width - 1 - y, x),
+            };
+            let source_x = if mirror {
+                width - 1 - source_x
+            } else {
+                source_x
+            };
+            let start = (source_y * width + source_x) * channels;
+            out.extend_from_slice(&pixels[start..start + channels]);
+        }
+    }
+    (out_width, out_height, out)
 }
 
 /// Size with the long side at most `long_side` and the same aspect ratio.
@@ -159,16 +205,39 @@ mod tests {
         height: 1.0,
     };
 
-    #[test]
-    fn rotate_cw90_moves_the_left_column_to_the_top_row() {
-        let image = numbered(3, 2);
+    /// The first channel of each pixel, row by row.
+    fn values(image: &LinearImage) -> Vec<f32> {
+        image.rows().flatten().step_by(CHANNELS).copied().collect()
+    }
 
-        let turned = rotate_cw90(&image);
+    #[test]
+    fn a_quarter_turn_moves_the_left_column_to_the_top_row() {
+        let turned = orient(numbered(3, 2), false, 1);
 
         assert_eq!((turned.width(), turned.height()), (2, 3));
         // Input rows: [0 1 2], [3 4 5]. Clockwise: [3 0], [4 1], [5 2].
-        let values: Vec<f32> = turned.rows().flatten().step_by(CHANNELS).copied().collect();
-        assert_eq!(values, [3.0, 0.0, 4.0, 1.0, 5.0, 2.0]);
+        assert_eq!(values(&turned), [3.0, 0.0, 4.0, 1.0, 5.0, 2.0]);
+    }
+
+    #[test]
+    fn half_and_three_quarter_turns_match_repeated_quarter_turns() {
+        let once = |image| orient(image, false, 1);
+        assert_eq!(orient(numbered(3, 2), false, 2), once(once(numbered(3, 2))));
+        assert_eq!(
+            orient(numbered(3, 2), false, 3),
+            once(once(once(numbered(3, 2))))
+        );
+        assert_eq!(orient(numbered(3, 2), false, 4), numbered(3, 2));
+    }
+
+    #[test]
+    fn the_mirror_comes_before_the_turn() {
+        let mirrored = orient(numbered(3, 2), true, 0);
+        assert_eq!(values(&mirrored), [2.0, 1.0, 0.0, 5.0, 4.0, 3.0]);
+
+        // Mirrored rows [2 1 0], [5 4 3], then turned clockwise.
+        let turned = orient(numbered(3, 2), true, 1);
+        assert_eq!(values(&turned), [5.0, 2.0, 4.0, 1.0, 3.0, 0.0]);
     }
 
     /// Image where each pixel has the value `y * width + x` in all channels.

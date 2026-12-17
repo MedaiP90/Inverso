@@ -11,12 +11,15 @@ publish = false
 [features]
 # Lets `Engine::detect_roll` write the debug images of the detection.
 debug-images = ["inverso-detect/debug-images"]
+# Exposes helpers for the tests of other crates.
+test-utils = []
 
 [dependencies]
 inverso-core = { path = "../core" }
 inverso-detect = { path = "../detect" }
 inverso-io = { path = "../io" }
 inverso-project = { path = "../project" }
+inverso-retouch = { path = "../retouch" }
 rayon.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
