@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use indicatif::ProgressBar;
-use inverso_engine::{DefectClass, DefectMap, Engine, EngineOptions, Progress};
+use inverso_engine::{Backend, DefectClass, DefectMap, Engine, EngineOptions, Progress};
 use inverso_project::DefectSettings;
 
 use crate::args::DefectsArgs;
@@ -15,9 +15,14 @@ use crate::convert::Outcome;
 /// project with all classes on, writes the debug images of each frame to
 /// a subfolder named after its scan, and prints one line for each frame.
 /// `cancel` stops it before the next frame.
-pub fn run(args: &DefectsArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow::Result<Outcome> {
+pub fn run(
+    args: &DefectsArgs,
+    backend: Backend,
+    bar: &ProgressBar,
+    cancel: &AtomicBool,
+) -> anyhow::Result<Outcome> {
     let mut roll = inverso_project::load(&args.project)?;
-    let engine = Engine::new(EngineOptions::default());
+    let engine = Engine::new(EngineOptions::default()).with_backend(backend);
     let show = |progress: Progress| {
         bar.set_length(progress.total as u64);
         bar.set_position(progress.done as u64);

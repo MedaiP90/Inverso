@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+use inverso_engine::GpuMode;
 use inverso_project::{FilmFormat, NormRect, Sensitivity};
 
 /// Batch conversion of scanned film negatives without the GUI.
@@ -17,6 +18,11 @@ pub struct Cli {
     /// Show fewer log messages (-q warnings, -qq errors only).
     #[arg(short, long, action = ArgAction::Count, global = true, conflicts_with = "verbose")]
     pub quiet: u8,
+
+    /// GPU processing: off (CPU only), auto (the GPU if one works), or on
+    /// (the GPU; an error message and the CPU if it fails).
+    #[arg(long, value_enum, default_value = "auto", global = true)]
+    pub gpu: GpuArg,
 
     #[command(subcommand)]
     pub command: Command,
@@ -213,6 +219,24 @@ impl SensitivityArg {
             Self::Low => Sensitivity::Low,
             Self::Medium => Sensitivity::Medium,
             Self::High => Sensitivity::High,
+        }
+    }
+}
+
+/// GPU processing setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum GpuArg {
+    Off,
+    Auto,
+    On,
+}
+
+impl GpuArg {
+    pub fn mode(self) -> GpuMode {
+        match self {
+            Self::Off => GpuMode::Off,
+            Self::Auto => GpuMode::Auto,
+            Self::On => GpuMode::On,
         }
     }
 }

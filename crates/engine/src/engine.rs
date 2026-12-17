@@ -14,6 +14,7 @@ use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 use inverso_retouch::DefectMap;
 use rayon::prelude::*;
 
+use crate::backend::Backend;
 use crate::defects::DefectCache;
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::params::frame_curve;
@@ -115,16 +116,28 @@ pub struct Engine {
     flat_cache: Arc<Mutex<Option<CachedFlatField>>>,
     /// The last detected defect masks, shared by all renders and exports.
     defect_cache: Arc<DefectCache>,
+    /// Where the pixel work runs. The CPU by default.
+    backend: Backend,
 }
 
 impl Engine {
-    /// Makes an engine with the given settings.
+    /// Makes an engine with the given settings, on the CPU.
     pub fn new(options: EngineOptions) -> Self {
         Self {
             options,
-            flat_cache: Arc::default(),
-            defect_cache: Arc::default(),
+            ..Self::default()
         }
+    }
+
+    /// The same engine on `backend`.
+    #[must_use]
+    pub fn with_backend(mut self, backend: Backend) -> Self {
+        self.backend = backend;
+        self
+    }
+
+    pub fn backend(&self) -> &Backend {
+        &self.backend
     }
 
     /// Runs the defect detection on the frame at `frame_index` of an

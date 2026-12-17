@@ -1877,10 +1877,12 @@ version = "0.4.0-alpha.1"
 dependencies = [
  "inverso-core",
  "inverso-detect",
+ "inverso-gpu",
  "inverso-io",
  "inverso-project",
  "inverso-retouch",
  "rayon",
+ "serde",
  "thiserror 2.0.21",
  "tiff",
  "tracing",
@@ -1889,6 +1891,12 @@ dependencies = [
 [[package]]
 name = "inverso-gpu"
 version = "0.4.0-alpha.1"
+dependencies = [
+ "pollster",
+ "thiserror 2.0.21",
+ "tracing",
+ "wgpu",
+]
 
 [[package]]
 name = "inverso-io"

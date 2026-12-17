@@ -17,10 +17,12 @@ test-utils = []
 [dependencies]
 inverso-core = { path = "../core" }
 inverso-detect = { path = "../detect" }
+inverso-gpu = { path = "../gpu" }
 inverso-io = { path = "../io" }
 inverso-project = { path = "../project" }
 inverso-retouch = { path = "../retouch" }
 rayon.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

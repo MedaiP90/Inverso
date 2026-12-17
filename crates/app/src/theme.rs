@@ -441,6 +441,20 @@ pub fn segment_off(theme: &Theme, status: button::Status) -> button::Style {
     button::text(theme, status)
 }
 
+/// One button of a segmented control: amber when `selected`.
+pub fn segment<'a, M: Clone + 'a>(
+    label: impl text::IntoFragment<'a>,
+    selected: bool,
+    message: M,
+) -> Element<'a, M> {
+    let style = if selected { segment_on } else { segment_off };
+    button(text(label).center())
+        .width(Fill)
+        .style(style)
+        .on_press(message)
+        .into()
+}
+
 fn solid(background: Color) -> container::Style {
     container::Style::default().background(Background::Color(background))
 }

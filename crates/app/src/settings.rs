@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use directories::ProjectDirs;
+use inverso_engine::GpuMode;
 use serde::{Deserialize, Serialize};
 
 /// Format version of the settings file.
@@ -35,6 +36,8 @@ pub struct Settings {
     /// project" start; `None` lets the system choose.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_folder: Option<PathBuf>,
+    /// GPU processing: off, auto, or on.
+    pub gpu: GpuMode,
 }
 
 /// Size of the window in logical pixels.
@@ -59,6 +62,7 @@ impl Default for Settings {
             frames_to_check_first: false,
             window_size: None,
             default_folder: None,
+            gpu: GpuMode::Auto,
         }
     }
 }
@@ -193,6 +197,7 @@ mod tests {
                 height: 900,
             }),
             default_folder: Some(PathBuf::from("/scans")),
+            gpu: GpuMode::Off,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

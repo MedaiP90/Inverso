@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, bail, ensure};
 use indicatif::ProgressBar;
-use inverso_engine::{Engine, EngineOptions, Progress, has_supported_extension};
+use inverso_engine::{Backend, Engine, EngineOptions, Progress, has_supported_extension};
 use inverso_project::{BwOutput, BwSource, DefectSettings, FilmFormat, FilmType, Frame, Roll};
 
 use crate::args::{BwChannelArg, BwOutputArg, ConvertArgs, FilmTypeArg, FormatArg};
@@ -23,7 +23,12 @@ pub enum Outcome {
 
 /// Runs the `convert` command. `bar` shows the progress, `cancel` stops it
 /// after the frames that are in work.
-pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow::Result<Outcome> {
+pub fn run(
+    args: ConvertArgs,
+    backend: Backend,
+    bar: &ProgressBar,
+    cancel: &AtomicBool,
+) -> anyhow::Result<Outcome> {
     let film = args.film_type.map(film_type);
     if let Some(jobs) = args.jobs {
         rayon::ThreadPoolBuilder::new()
@@ -38,7 +43,8 @@ pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow:
     let engine = Engine::new(EngineOptions {
         detect_frames: !args.no_detect,
         ..EngineOptions::default()
-    });
+    })
+    .with_backend(backend);
     let show = |progress: Progress| {
         bar.set_length(progress.total as u64);
         bar.set_position(progress.done as u64);

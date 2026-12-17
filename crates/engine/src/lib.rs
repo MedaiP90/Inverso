@@ -1,5 +1,6 @@
 //! Roll operations shared by the command line and the app: analyze, render, export.
 
+mod backend;
 mod defects;
 mod dust;
 mod engine;
@@ -9,6 +10,7 @@ mod pipeline;
 
 use std::path::Path;
 
+pub use backend::{Backend, GpuMode, GpuNotice};
 pub use defects::film_axis;
 pub use dust::{DetectedSpot, DustSpots, PixelRect};
 pub use engine::{
@@ -20,6 +22,7 @@ pub use inverso_detect::{
     ConfidenceFactors, DetectParams, DetectionFlag, FrameFormat, FrameGeometry, FrameMasks, Mask,
     Polarity, RollDetection, RollMedians, Side,
 };
+pub use inverso_gpu::{GpuContext, GpuError, GpuInfo};
 pub use inverso_io::{
     DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,
     probe,

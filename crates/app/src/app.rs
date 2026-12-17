@@ -12,6 +12,7 @@ use iced::futures::channel::oneshot;
 use iced::keyboard::Key;
 use iced::widget::{button, column, container, image, row, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
+use inverso_engine::{Backend, GpuMode, GpuNotice};
 use inverso_project::{FrameOverrides, Roll};
 
 use crate::edit::{Command, History, Turn};
@@ -76,6 +77,9 @@ pub struct State {
     /// Increases with each change of the roll. Only the auto-save of the
     /// last change writes the file, so a series of changes gives one save.
     save_generation: u64,
+    /// The backend for the GPU setting and its message; `None` while the
+    /// app looks for the GPU.
+    gpu: Option<(Backend, Option<GpuNotice>)>,
 }
 
 /// Events of the app.
@@ -116,6 +120,8 @@ pub enum Message {
     /// The render delay after the edit with this generation ended.
     RenderStale(u64),
     ThumbnailRendered(analysis::Rerendered),
+    /// The backend selection for this GPU mode ended.
+    GpuSelected(GpuMode, Backend, Option<GpuNotice>),
 }
 
 /// A step that closes the open roll: its unsaved changes are lost after it.
@@ -159,7 +165,8 @@ impl State {
     ) -> (Self, Task<Message>) {
         let mut state = Self::new(settings, settings_path);
         let task = file.map_or_else(Task::none, |file| state.import_dropped(file));
-        (state, task)
+        let gpu = state.select_gpu();
+        (state, Task::batch([task, gpu]))
     }
 
     /// Makes the state on the welcome screen.
@@ -184,6 +191,7 @@ impl State {
             window_size,
             unsaved: false,
             save_generation: 0,
+            gpu: None,
         };
         state.apply_default_folder();
         state
@@ -253,6 +261,10 @@ impl State {
                 if let Screen::RollGrid(grid) = screen {
                     let _ = grid.update(roll_grid::Message::Resized(size.width));
                 }
+                Action::None
+            }
+            (_, Message::GpuSelected(mode, backend, notice)) => {
+                self.gpu_selected(mode, backend, notice);
                 Action::None
             }
             (_, Message::ErrorDismissed) => {
@@ -340,7 +352,11 @@ impl State {
         if !self.settings_open {
             return screen;
         }
-        let dialog = settings::view(&self.settings, self.settings_path.as_deref());
+        let dialog = settings::view(
+            &self.settings,
+            self.settings_path.as_deref(),
+            self.gpu_status(),
+        );
         theme::modal(
             screen,
             dialog.map(Message::Settings),
@@ -408,7 +424,13 @@ impl State {
             Action::Back => self.settings_open = false,
             Action::Run(task) => return task,
             Action::Error(error) => self.error = Some(error),
-            Action::SaveSettings(settings) => self.save_settings(settings),
+            Action::SaveSettings(settings) => {
+                let gpu_changed = settings.gpu != self.settings.gpu;
+                self.save_settings(settings);
+                if gpu_changed {
+                    return self.select_gpu();
+                }
+            }
             Action::ForgetRecentProject(file) => {
                 let mut settings = self.settings.clone();
                 settings.recent_projects.retain(|recent| *recent != file);
@@ -866,6 +888,43 @@ impl State {
                 welcome.set_default_folder(folder.clone());
             }
             Screen::Analysis(_) | Screen::RollGrid(_) | Screen::FrameView(_) => {}
+        }
+    }
+
+    /// Starts the backend selection for the GPU setting on its own thread,
+    /// because opening a GPU can take about a second.
+    fn select_gpu(&mut self) -> Task<Message> {
+        self.gpu = None;
+        let mode = self.settings.gpu;
+        let (sender, receiver) = oneshot::channel();
+        thread::spawn(move || {
+            _ = sender.send(Backend::select(mode));
+        });
+        Task::perform(receiver, move |selection| {
+            let (backend, notice) = selection.unwrap_or_default();
+            Message::GpuSelected(mode, backend, notice)
+        })
+    }
+
+    /// Keeps the selected backend. A failed "On" also shows its error in
+    /// the banner. A result for an older setting is dropped.
+    fn gpu_selected(&mut self, mode: GpuMode, backend: Backend, notice: Option<GpuNotice>) {
+        if mode != self.settings.gpu {
+            return;
+        }
+        if let Some(GpuNotice::Error(text)) = &notice {
+            self.error = Some(text.clone());
+        }
+        self.gpu = Some((backend, notice));
+    }
+
+    /// The GPU line of the settings dialog.
+    fn gpu_status(&self) -> String {
+        match &self.gpu {
+            None => "Looking for a GPU…".to_owned(),
+            Some((Backend::Gpu(context), _)) => format!("Uses {}.", context.info()),
+            Some((Backend::Cpu, Some(notice))) => notice.text().to_owned(),
+            Some((Backend::Cpu, None)) => "The CPU processes the images.".to_owned(),
         }
     }
 
@@ -1364,6 +1423,33 @@ mod tests {
         assert_eq!(state.destination(), Destination::Welcome);
         let _ = state.update(Message::Settings(settings::Message::Close));
         assert!(!state.settings_open);
+    }
+
+    #[test]
+    fn gpu_selection_shows_its_message_and_drops_an_old_result() {
+        let mut state = state();
+        assert_eq!(state.gpu_status(), "Looking for a GPU…");
+
+        let failed = GpuNotice::Error("GPU failed".to_owned());
+        let _ = state.update(Message::GpuSelected(
+            GpuMode::On,
+            Backend::Cpu,
+            Some(failed),
+        ));
+        assert!(
+            state.gpu.is_none(),
+            "a result for an old mode must be dropped"
+        );
+
+        state.settings.gpu = GpuMode::On;
+        let failed = GpuNotice::Error("GPU failed".to_owned());
+        let _ = state.update(Message::GpuSelected(
+            GpuMode::On,
+            Backend::Cpu,
+            Some(failed),
+        ));
+        assert_eq!(state.gpu_status(), "GPU failed");
+        assert_eq!(state.error(), Some("GPU failed"));
     }
 
     #[test]

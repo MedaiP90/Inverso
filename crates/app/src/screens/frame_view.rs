@@ -867,7 +867,7 @@ impl State {
         .spacing(10)
         .align_y(iced::Center);
         let stage = row![
-            segment(
+            theme::segment(
                 if self.roll.film.is_slide() {
                     "Scan"
                 } else {
@@ -876,7 +876,7 @@ impl State {
                 before,
                 Message::BeforeToggled(true),
             ),
-            segment("Print", !before, Message::BeforeToggled(false)),
+            theme::segment("Print", !before, Message::BeforeToggled(false)),
         ]
         .spacing(4)
         .width(STAGE_WIDTH);
@@ -1637,7 +1637,7 @@ impl State {
                 Message::DefectsChanged(Some(settings))
             };
             let sensitivities = Sensitivity::ALL.map(|sensitivity| {
-                segment(
+                theme::segment(
                     sensitivity.to_string(),
                     class.sensitivity == sensitivity,
                     changed(ClassSettings {
@@ -2349,24 +2349,6 @@ fn is_menu_command(message: &Message) -> bool {
             | Message::ResetToAutomatic
             | Message::ApplyToRoll
     )
-}
-
-/// One button of a segmented control: amber when `selected`.
-fn segment<'a>(
-    label: impl text::IntoFragment<'a>,
-    selected: bool,
-    message: Message,
-) -> Element<'a, Message> {
-    let style = if selected {
-        theme::segment_on
-    } else {
-        theme::segment_off
-    };
-    button(text(label).center())
-        .width(Length::Fill)
-        .style(style)
-        .on_press(message)
-        .into()
 }
 
 /// A dimmed layer with `label` in the middle, over the image that loads.
