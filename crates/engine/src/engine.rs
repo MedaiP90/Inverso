@@ -18,8 +18,9 @@ use crate::defects::DefectCache;
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::params::frame_curve;
 use crate::pipeline::{
-    FrameStats, OUTPUT_SPACE, Pipeline, Process, RenderSize, Rendered, convert, crop_frame,
-    frame_at, frame_negative, frame_stats, load_flat_field, orient_frame, reference_exposure,
+    DefectScan, FrameStats, OUTPUT_SPACE, Pipeline, Process, RenderSize, Rendered, convert,
+    crop_frame, frame_at, frame_negative, frame_stats, load_flat_field, orient_frame,
+    reference_exposure,
 };
 
 /// Long side of the frame copies that the analysis keeps for the roll
@@ -146,6 +147,19 @@ impl Engine {
         let pipeline = self.pipeline(roll)?;
         let frame = pipeline.frame(frame_index)?;
         Ok(pipeline.write_defect_debug_images(frame, settings, folder)?)
+    }
+
+    /// The input of the defect detection of the frame at `frame_index`:
+    /// its full-resolution crop with the film base and the film axis.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the roll is not analyzed, if the index is out of
+    /// range, or if the frame or the flat field cannot be used.
+    pub fn defect_scan(&self, roll: &Roll, frame_index: usize) -> Result<DefectScan, EngineError> {
+        let pipeline = self.pipeline(roll)?;
+        let frame = pipeline.frame(frame_index)?;
+        Ok(pipeline.defect_scan(frame)?)
     }
 
     /// The conversion of `roll` with its flat field and the defect cache.

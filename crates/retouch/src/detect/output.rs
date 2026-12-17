@@ -6,7 +6,7 @@ use crate::mask::{DustCandidate, DustMask, grow};
 use super::density::Polarity;
 
 /// Width of the soft border of a dust region in the credibility map.
-const DUST_EDGE_PX: u32 = 2;
+const DUST_EDGE_PX: u32 = 3;
 
 /// Width of the soft border of a hair or a scratch. A line blends into the
 /// image over a wider band than its detected pixels, and a repair that
@@ -212,9 +212,10 @@ mod tests {
         assert_eq!(credibility.get(11, 11), to_byte(0.6));
         // The second region covers column 13 with a higher score.
         assert_eq!(credibility.get(13, 11), 255);
-        assert_eq!(credibility.get(9, 11), to_byte(0.6 * 2.0 / 3.0));
-        assert_eq!(credibility.get(8, 11), to_byte(0.6 / 3.0));
-        assert_eq!(credibility.get(7, 11), 0);
+        assert_eq!(credibility.get(9, 11), to_byte(0.6 * 3.0 / 4.0));
+        assert_eq!(credibility.get(8, 11), to_byte(0.6 * 2.0 / 4.0));
+        assert_eq!(credibility.get(7, 11), to_byte(0.6 / 4.0));
+        assert_eq!(credibility.get(6, 11), 0);
     }
 
     #[test]

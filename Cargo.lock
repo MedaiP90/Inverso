@@ -1927,6 +1927,7 @@ dependencies = [
  "inverso-core",
  "inverso-engine",
  "inverso-project",
+ "inverso-retouch",
  "inverso-testdata",
  "serde",
  "serde_json",

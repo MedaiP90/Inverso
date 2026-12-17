@@ -11,7 +11,7 @@
 //! channel of the linear data.
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use inverso_core::{CHANNELS, LinearImage};
 use rayon::prelude::*;
@@ -52,6 +52,14 @@ const LEVEL_RADIUS: usize = 4;
 /// it, nearly every copy starts in a new place, so the fill is a mosaic of
 /// small squares with straight seams that show as square grain.
 const COHERENCE_BONUS: f32 = 3.0;
+/// Smallest copied piece whose source level is one plane; a smaller piece
+/// keeps the local level of each source pixel.
+const MIN_PIECE_PX: usize = 12;
+/// Largest move of a piece level away from the local level, in grain
+/// deviations.
+const GRAIN_CLUSTER_SIGMAS: f32 = 2.0;
+/// Deviation of a normal distribution over its median absolute value.
+const MAD_TO_SIGMA: f32 = 1.4826;
 
 /// Fills the pixels of `mask` from the pixels around them.
 ///
@@ -214,6 +222,13 @@ fn ray_exit(window: &Window, at: usize, dx: isize, dy: isize) -> Option<(usize, 
 /// Value at (0, 0) of the plane that best fits `points` (x, y, value) in
 /// each channel (least squares); `None` if the points give no plane.
 fn plane_at_origin(points: &[(f64, f64, [f32; CHANNELS])]) -> Option<[f32; CHANNELS]> {
+    plane_fit(points).map(|plane| plane.map(|(origin, _, _)| origin as f32))
+}
+
+/// The plane `v = a + b·x + c·y` that best fits `points` (x, y, value) in
+/// each channel (least squares), as `(a, b, c)`; `None` if the points give
+/// no plane.
+fn plane_fit(points: &[(f64, f64, [f32; CHANNELS])]) -> Option<[(f64, f64, f64); CHANNELS]> {
     let n = points.len() as f64;
     if n < 3.0 {
         return None;
@@ -240,7 +255,7 @@ fn plane_at_origin(points: &[(f64, f64, [f32; CHANNELS])]) -> Option<[f32; CHANN
         }
         let slope_x = (cxv * cyy - cyv * cxy) / determinant;
         let slope_y = (cyv * cxx - cxv * cxy) / determinant;
-        (mean - slope_x * mx - slope_y * my) as f32
+        (mean - slope_x * mx - slope_y * my, slope_x, slope_y)
     }))
 }
 
@@ -911,6 +926,7 @@ impl<'a> ExemplarFill<'a> {
     /// the weight `1 / d` for a ray of length `d`. Across a thin hole this
     /// is the straight line between the levels of its two sides.
     fn leveled(&self, pixels: &[usize]) -> Vec<[f32; CHANNELS]> {
+        let source_levels = self.piece_source_levels(pixels);
         let mut exits: Vec<Option<[f32; CHANNELS]>> = vec![None; self.values.len()];
         pixels
             .iter()
@@ -934,12 +950,120 @@ impl<'a> ExemplarFill<'a> {
                 if weights == 0.0 {
                     return self.values[at];
                 }
-                let source_level = local_level(self.window, &self.values, source);
-                std::array::from_fn(|c| {
-                    (self.values[source][c] - source_level[c] + sum[c] / weights).max(0.0)
-                })
+                let grain = self.seam_grain(at, source, source_levels[&at]);
+                std::array::from_fn(|c| (grain[c] + sum[c] / weights).max(0.0))
             })
             .collect()
+    }
+
+    /// Largest move of the piece level away from the local level, per
+    /// channel: [`GRAIN_CLUSTER_SIGMAS`] times the grain deviation of the
+    /// piece (robust, from the median absolute grain). A grain cluster
+    /// moves the level by about the grain; a tone edge in the sources
+    /// moves it much more, and the plane of the piece cannot follow it.
+    fn grain_limit(&self, piece: &[(usize, usize)], local: &[[f32; CHANNELS]]) -> [f32; CHANNELS] {
+        std::array::from_fn(|c| {
+            let mut grain: Vec<f32> = piece
+                .iter()
+                .zip(local)
+                .map(|(&(_, source), level)| (self.values[source][c] - level[c]).abs())
+                .collect();
+            let middle = grain.len() / 2;
+            let median = *grain.select_nth_unstable_by(middle, f32::total_cmp).1;
+            GRAIN_CLUSTER_SIGMAS * MAD_TO_SIGMA * median
+        })
+    }
+
+    /// Grain of the filled pixel `at`: its source minus `source_level`.
+    /// Where `at` touches a pixel of another copied piece, the grain of the
+    /// two pieces do not continue each other and the border shows as a
+    /// seam. There the grain of each touching piece, continued to `at`,
+    /// joins with the same weight; the sum is divided by the square root
+    /// of the count, so the variance stays that of the grain.
+    fn seam_grain(
+        &self,
+        at: usize,
+        source: usize,
+        source_level: [f32; CHANNELS],
+    ) -> [f32; CHANNELS] {
+        let mut sum: [f32; CHANNELS] =
+            std::array::from_fn(|c| self.values[source][c] - source_level[c]);
+        let offset = source as isize - at as isize;
+        let mut offsets = vec![offset];
+        for (dx, dy) in NEIGHBORS {
+            let Some(near) = self.window.neighbor(at, dx, dy) else {
+                continue;
+            };
+            let Some(near_source) = self.sources[near] else {
+                continue;
+            };
+            let near_offset = near_source as isize - near as isize;
+            if offsets.contains(&near_offset) {
+                continue;
+            }
+            let Some(other) = usize::try_from(at as isize + near_offset)
+                .ok()
+                .filter(|&other| other < self.values.len() && !self.window.masked[other])
+            else {
+                continue;
+            };
+            let level = local_level(self.window, &self.values, other);
+            for c in 0..CHANNELS {
+                sum[c] += self.values[other][c] - level[c];
+            }
+            offsets.push(near_offset);
+        }
+        let norm = (offsets.len() as f32).sqrt();
+        sum.map(|total| total / norm)
+    }
+
+    /// Level of the source of each filled pixel of `pixels`, smooth over
+    /// each copied piece (the pixels with the same copy offset): the plane
+    /// that fits the local levels at all sources of the piece. A local
+    /// level per pixel takes out the grain clusters larger than its box;
+    /// over a piece they stay. A piece with fewer than [`MIN_PIECE_PX`]
+    /// pixels keeps the local level of each source.
+    fn piece_source_levels(&self, pixels: &[usize]) -> HashMap<usize, [f32; CHANNELS]> {
+        let width = self.window.width;
+        let mut pieces: HashMap<isize, Vec<(usize, usize)>> = HashMap::new();
+        for &at in pixels {
+            if let Some(source) = self.sources[at] {
+                pieces
+                    .entry(source as isize - at as isize)
+                    .or_default()
+                    .push((at, source));
+            }
+        }
+        let mut levels = HashMap::new();
+        for piece in pieces.values() {
+            let local: Vec<[f32; CHANNELS]> = piece
+                .iter()
+                .map(|&(_, source)| local_level(self.window, &self.values, source))
+                .collect();
+            let points: Vec<(f64, f64, [f32; CHANNELS])> = piece
+                .iter()
+                .zip(&local)
+                .map(|(&(_, source), &level)| {
+                    ((source % width) as f64, (source / width) as f64, level)
+                })
+                .collect();
+            let plane = (piece.len() >= MIN_PIECE_PX)
+                .then(|| plane_fit(&points))
+                .flatten();
+            let limit = self.grain_limit(piece, &local);
+            for (index, (&(at, _), &level)) in piece.iter().zip(&local).enumerate() {
+                let (x, y, _) = points[index];
+                let smooth = plane.map_or(level, |plane| {
+                    std::array::from_fn(|c| {
+                        let (mean, slope_x, slope_y) = plane[c];
+                        let deviation = (mean + slope_x * x + slope_y * y) as f32 - level[c];
+                        level[c] + deviation.clamp(-limit[c], limit[c])
+                    })
+                });
+                levels.insert(at, smooth);
+            }
+        }
+        levels
     }
 }
 
@@ -1559,6 +1683,95 @@ mod tests {
                 });
             let (grain, seam, inner) = (grain / count, seam / count, inner / count);
             println!("{name}: grain {grain:.3}, edge seam {seam:.3}, inner steps {inner:.3}");
+        }
+    }
+
+    /// [`seeded_clumped_grain`] plus a coarse layer: bilinear blobs from a
+    /// grid of 8 px, ±0.03, like the grain clusters of a fast film.
+    fn seeded_coarse_grain(seed: u32) -> LinearImage {
+        const STEP: usize = 8;
+        let cells = SIZE / STEP + 2;
+        let mut state = seed ^ 0x5bd1_e995;
+        let grid: Vec<f32> = (0..cells * cells)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as f32 / (1u32 << 24) as f32 * 0.06 - 0.03
+            })
+            .collect();
+        let coarse = |x: usize, y: usize| {
+            let (fx, fy) = (x as f32 / STEP as f32, y as f32 / STEP as f32);
+            let (ix, iy) = (fx as usize, fy as usize);
+            let (tx, ty) = (fx - ix as f32, fy - iy as f32);
+            let at = |i: usize, j: usize| grid[j * cells + i];
+            let top = at(ix, iy) * (1.0 - tx) + at(ix + 1, iy) * tx;
+            let bottom = at(ix, iy + 1) * (1.0 - tx) + at(ix + 1, iy + 1) * tx;
+            top * (1.0 - ty) + bottom * ty
+        };
+        let data = seeded_clumped_grain(seed)
+            .into_data()
+            .chunks(CHANNELS)
+            .enumerate()
+            .flat_map(|(i, pixel)| {
+                let shift = coarse(i % SIZE, i / SIZE);
+                pixel.iter().map(move |v| v + shift).collect::<Vec<_>>()
+            })
+            .collect();
+        LinearImage::try_new(SIZE, SIZE, data).unwrap()
+    }
+
+    /// Deviation of the 5 × 5 box means of the fill of `mask` (boxes fully
+    /// in the mask) over that of the image (boxes fully in the image): 1
+    /// when the fill keeps the grain clusters, below 1 when it is finer.
+    fn coarse_grain_ratio(mask: &[Run], seed: u32) -> f32 {
+        let image = seeded_coarse_grain(seed);
+        let filled = inpaint(image.clone(), mask);
+        let in_mask = |x: usize, y: usize| {
+            mask.iter().any(|run| {
+                run.y as usize == y && (run.x_start as usize..run.x_end as usize).contains(&x)
+            })
+        };
+        let box_means = |source: &LinearImage, keep: &dyn Fn(usize, usize) -> bool| {
+            let mut means = Vec::new();
+            for y in 2..SIZE - 2 {
+                for x in 2..SIZE - 2 {
+                    let inside = (y - 2..=y + 2).all(|by| (x - 2..=x + 2).all(|bx| keep(bx, by)));
+                    if inside {
+                        let sum: f32 = (y - 2..=y + 2)
+                            .flat_map(|by| (x - 2..=x + 2).map(move |bx| (bx, by)))
+                            .map(|(bx, by)| source.pixel(bx, by).unwrap()[0])
+                            .sum();
+                        means.push([sum / 25.0; CHANNELS]);
+                    }
+                }
+            }
+            means
+        };
+        deviation(&box_means(&filled, &in_mask)) / deviation(&box_means(&image, &|_, _| true))
+    }
+
+    #[test]
+    fn a_band_fill_keeps_the_grain_clusters() {
+        // A local level per source pixel kept 0.77 of the clusters.
+        let ratio: f32 = (1..=4u32)
+            .map(|seed| coarse_grain_ratio(&band(8), seed * 7919))
+            .sum::<f32>()
+            / 4.0;
+        assert!(ratio > 0.85, "coarse grain {ratio}");
+    }
+
+    #[test]
+    #[ignore = "prints measures, run by hand"]
+    fn measure_coarse_grain() {
+        for (name, mask) in [
+            ("disc 12", hole(12.0)),
+            ("band 8", band(8)),
+            ("band 12", band(12)),
+        ] {
+            let ratio: f32 = (1..=8u32)
+                .map(|seed| coarse_grain_ratio(&mask, seed * 7919))
+                .sum::<f32>()
+                / 8.0;
+            println!("{name}: coarse grain {ratio:.3}");
         }
     }
 

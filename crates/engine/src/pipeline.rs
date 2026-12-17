@@ -341,6 +341,17 @@ pub(crate) struct Pipeline<'a> {
     defects: &'a DefectCache,
 }
 
+/// The input of the defect detection of one frame (see
+/// [`Pipeline::defect_scan`]).
+#[derive(Clone, Debug)]
+pub struct DefectScan {
+    pub image: LinearImage,
+    pub film_base: FilmBase,
+    pub film_axis: FilmAxis,
+    /// Size of the whole scan, which sets the pixel scale of the detector.
+    pub scan_size: (usize, usize),
+}
+
 impl<'a> Pipeline<'a> {
     /// Prepares the conversion with the flat field of the roll and the
     /// cache of the detected defects. An analysis of another film type
@@ -453,6 +464,20 @@ impl<'a> Pipeline<'a> {
         (film_base, axis)
     }
 
+    /// The input of the defect detection of `frame`: its full-resolution
+    /// crop after the flat field, with the film base and the film axis.
+    pub fn defect_scan(&self, frame: &Frame) -> Result<DefectScan, FrameError> {
+        let scan = self.cropped_scan(frame)?;
+        let (film_base, film_axis) =
+            self.defect_input(frame, &scan.image, scan.scan_size, scan.gain);
+        Ok(DefectScan {
+            image: scan.image,
+            film_base,
+            film_axis,
+            scan_size: scan.scan_size,
+        })
+    }
+
     /// Runs the defect detection on `frame` with `settings` and writes its
     /// debug images to `folder`. The cache does not change.
     pub fn write_defect_debug_images(
@@ -461,13 +486,12 @@ impl<'a> Pipeline<'a> {
         settings: &DefectSettings,
         folder: &Path,
     ) -> Result<DefectMap, FrameError> {
-        let scan = self.cropped_scan(frame)?;
-        let (film_base, axis) = self.defect_input(frame, &scan.image, scan.scan_size, scan.gain);
+        let scan = self.defect_scan(frame)?;
         write_debug_images(
             &scan.image,
-            &film_base,
+            &scan.film_base,
             self.roll.film,
-            axis,
+            scan.film_axis,
             scan.scan_size,
             settings,
             folder,

@@ -33,8 +33,9 @@ pub(crate) fn remove_dust(
     );
     let (width, height) = (rendered.image.width(), rendered.image.height());
     // Without detection, an empty mask: its size clips the added spots.
+    let scale = width as f32 / rendered.full_width.max(1) as f32;
     let mask = Arc::new(detected.map_or_else(
-        || DustMask::new(width, height, Vec::new()),
+        || DustMask::empty(width, height, scale),
         |mask| mask.scaled(width, height),
     ));
     let manual = &frame.overrides.manual_dust;

@@ -130,6 +130,13 @@ impl DustMask {
         Self::with_scale(width, height, spots, 1.0)
     }
 
+    /// An empty mask of `width` × `height` pixels, with `scale` mask pixels
+    /// for one pixel of the full-resolution frame. Only the spots that the
+    /// user adds are repaired, grown by the same border as detected dust.
+    pub fn empty(width: usize, height: usize, scale: f32) -> Self {
+        Self::with_scale(width, height, Vec::new(), scale)
+    }
+
     fn with_scale(width: usize, height: usize, spots: Vec<DustCandidate>, scale: f32) -> Self {
         let mut mask = Self {
             width,
@@ -160,6 +167,10 @@ impl DustMask {
     /// Pixels to repair after the manual corrections of the user: only
     /// the spots that [`Self::is_kept`] keeps, and the pixels of the
     /// `added` discs. The runs are in row order, with no overlap.
+    ///
+    /// The added discs grow by the soft border of dust, like the detected
+    /// spots: a mark drawn tight around a defect then leaves room for the
+    /// blend of the fill into the image.
     pub fn corrected(&self, removed: &[Disc], added: &[Disc], areas: &[MaskArea]) -> Vec<Run> {
         let (width, height) = (self.width as u32, self.height as u32);
         let kept = self
@@ -167,7 +178,15 @@ impl DustMask {
             .iter()
             .filter(|spot| Self::is_kept(spot, removed, areas));
         let grown = self.grown(kept);
-        let painted = added.iter().flat_map(|disc| disc.runs(width, height));
+        let border = DefectClass::Dust.edge_px() as f32 * self.scale;
+        let painted: Vec<Run> = added
+            .iter()
+            .map(|disc| Disc {
+                radius: disc.radius() + border,
+                ..*disc
+            })
+            .flat_map(|disc| disc.runs(width, height).collect::<Vec<_>>())
+            .collect();
         merged(grown.chain(painted).collect())
     }
 
@@ -341,9 +360,9 @@ mod tests {
                 x_end: 11,
             }])],
         );
-        // Rows 8..=12 with half widths 0, 1, 2, 1, 0.
-        assert_eq!(mask.area(), 1 + 3 + 5 + 3 + 1);
-        assert_eq!(mask.runs.len(), 5);
+        // Rows 7..=13 with half widths 0, 2, 2, 3, 2, 2, 0.
+        assert_eq!(mask.area(), 1 + 5 + 5 + 7 + 5 + 5 + 1);
+        assert_eq!(mask.runs.len(), 7);
         assert!(mask.runs.is_sorted_by_key(|run| run.y));
     }
 
@@ -369,11 +388,12 @@ mod tests {
 
         let runs = mask.corrected(&[removed], &[added], &[]);
 
-        assert!(runs.iter().all(|run| run.x_end <= 4 || run.x_start >= 18));
+        assert!(runs.iter().all(|run| run.x_end <= 4 || run.x_start >= 15));
         assert!(runs.iter().any(|run| run.x_start >= 29));
-        let painted: usize = runs.iter().filter(|r| r.x_end <= 23).map(Run::len).sum();
-        // Pixel centers within 2 px of (20, 5): 12 pixels.
-        assert_eq!(painted, 12);
+        let painted: usize = runs.iter().filter(|r| r.x_end <= 25).map(Run::len).sum();
+        // The disc grows by the dust border of 3 px: pixel centers within
+        // 5 px of (20, 5), 80 pixels.
+        assert_eq!(painted, 80);
         assert_eq!(mask.corrected(&[], &[], &[]), mask.runs);
     }
 
@@ -412,7 +432,7 @@ mod tests {
             (bounds.left, bounds.top, bounds.right, bounds.bottom),
             (8, 4, 9, 5)
         );
-        // The dust border of 2 px becomes 1 px: a disc of radius 1 around the pixel.
+        // The dust border of 3 px becomes 1 px: a disc of radius 1 around the pixel.
         assert_eq!(small.area(), 5);
         assert_eq!(mask.scaled(200, 100), mask);
     }
@@ -431,7 +451,7 @@ mod tests {
                 x_end: 5,
             }]),
         ];
-        let mask = DustMask::new(5, 3, spots);
+        let mask = DustMask::new(5, 4, spots);
         assert_eq!(
             mask.runs,
             vec![
@@ -448,10 +468,15 @@ mod tests {
                 Run {
                     y: 2,
                     x_start: 0,
+                    x_end: 5
+                },
+                Run {
+                    y: 3,
+                    x_start: 0,
                     x_end: 2
                 },
                 Run {
-                    y: 2,
+                    y: 3,
                     x_start: 3,
                     x_end: 5
                 },
@@ -474,7 +499,7 @@ mod tests {
         };
         let mask = DustMask::new(40, 40, vec![spot(pixel()), hair]);
         let rows = |runs: &[Run]| runs.iter().map(|run| run.y).collect::<Vec<_>>();
-        // The hair border of 4 px covers the dust border of 2 px.
+        // The hair border of 4 px covers the dust border of 3 px.
         assert_eq!(rows(&mask.runs), (16..=24).collect::<Vec<_>>());
         let scaled = mask.scaled(20, 20);
         assert_eq!(rows(&scaled.runs), (8..=12).collect::<Vec<_>>());

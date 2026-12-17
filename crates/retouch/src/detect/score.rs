@@ -13,6 +13,15 @@ use super::output::{DefectClass, ScratchKind};
 const BW_ISOLATION: f32 = 1.5;
 const BW_SHARPNESS: f32 = 1.0;
 const BW_BIAS: f32 = 0.5;
+/// More edge sharpness weight for B&W dust and hairs. Without color, image
+/// detail is the main false defect: sky seen through leaves makes bright
+/// specks, and grass blades make thin lines. The lens blurs them
+/// (sharpness about 0.3), but dust and hairs on the film are sharp (about
+/// 0.6). The bias moves by the weight times [`BW_SHARP_EDGE`], so a region
+/// with this sharpness keeps its score. Scratches keep the start weights:
+/// a soft base scratch is a real defect.
+const BW_SOFT_DETAIL_SHARPNESS: f32 = 6.0;
+const BW_SHARP_EDGE: f32 = 0.5;
 /// Bias added to dust in a star field cell.
 const STAR_FIELD_BIAS: f32 = 1.5;
 
@@ -26,6 +35,7 @@ struct Weights {
     shape: f32,
     axis: f32,
     length: f32,
+    ridge: f32,
     /// Subtracted.
     texture: f32,
     /// Subtracted.
@@ -35,6 +45,12 @@ struct Weights {
     /// Lowest contrast feature `f_z`.
     gate: f32,
 }
+
+/// Weight of the two-sidedness of hairs and scratches. The bias grows by
+/// the share of a typical defect line, so a line that is a ridge over most
+/// of its length keeps its score and an image edge loses.
+const RIDGE: f32 = 3.0;
+const RIDGE_BIAS: f32 = 0.9 * RIDGE;
 
 // The biases and gates are start values: tune them with the synthetic test
 // set (M6-07), together with the weights of design 7.3.
@@ -46,6 +62,7 @@ const DUST: Weights = Weights {
     shape: 1.0,
     axis: 0.0,
     length: 0.0,
+    ridge: 0.0,
     texture: 2.0,
     context: 1.5,
     bias: 4.0,
@@ -60,9 +77,10 @@ const HAIR: Weights = Weights {
     shape: 2.0,
     axis: 0.0,
     length: 2.0,
+    ridge: RIDGE,
     texture: 1.5,
     context: 1.0,
-    bias: 3.5,
+    bias: 4.2 + RIDGE_BIAS,
     gate: 0.4,
 };
 
@@ -78,9 +96,10 @@ const SCRATCH: Weights = Weights {
     // score and an off-axis line loses.
     axis: 4.5,
     length: 2.0,
+    ridge: RIDGE,
     texture: 1.0,
     context: 0.5,
-    bias: 6.0,
+    bias: 6.7 + RIDGE_BIAS,
     gate: 0.4,
 };
 
@@ -112,6 +131,10 @@ impl ScoreRule {
             weights.isolation += BW_ISOLATION;
             weights.sharpness += BW_SHARPNESS;
             weights.bias += BW_BIAS;
+            if matches!(class, DefectClass::Dust | DefectClass::Hair) {
+                weights.sharpness += BW_SOFT_DETAIL_SHARPNESS;
+                weights.bias += BW_SOFT_DETAIL_SHARPNESS * BW_SHARP_EDGE;
+            }
         }
         weights.bias += match sensitivity {
             Sensitivity::Low => 1.0,
@@ -149,6 +172,7 @@ impl ScoreRule {
             + w.shape * features.shape
             + w.axis * features.axis
             + w.length * features.length
+            + w.ridge * features.ridge
             - w.texture * texture
             - w.context * features.context
             - w.bias;
@@ -171,6 +195,7 @@ mod tests {
             shape: 0.8,
             axis: 0.0,
             length: 0.0,
+            ridge: 0.9,
         }
     }
 
@@ -183,6 +208,22 @@ mod tests {
         };
         assert!(rule(Sensitivity::Low) < rule(Sensitivity::Medium));
         assert!(rule(Sensitivity::Medium) < rule(Sensitivity::High));
+    }
+
+    #[test]
+    fn soft_bw_detail_scores_low_but_sharp_bw_dust_passes() {
+        let rule = ScoreRule::new(DefectClass::Dust, FilmType::Bw, Sensitivity::Medium, false);
+        // The median features of the specks in tree tops on a B&W test frame.
+        let speck = |sharpness| Features {
+            sharpness,
+            neutrality: None,
+            isolation: 0.79,
+            context: 0.13,
+            shape: 0.73,
+            ..features(0.94, 0.14)
+        };
+        assert!(rule.score(&speck(0.3)).unwrap() < 0.5);
+        assert!(rule.score(&speck(0.6)).unwrap() > 0.5);
     }
 
     #[test]

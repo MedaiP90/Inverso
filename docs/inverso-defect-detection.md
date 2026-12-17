@@ -262,9 +262,13 @@ Thin scratches of 1 px may be weak at half resolution. This is a known limit. Th
 
 > **Changed (D-170).** The exemplar fill prefers a source that continues the copy of a filled neighbor, so the fill has fewer, longer seams and no longer looks like square grain. See D-170 in the README.
 
+> **Changed (D-173).** The fill matches the level per copied piece (a plane over the piece, at most 2 grain deviations from the local level), not per pixel, so grain clumps larger than 9 px stay. At the border of two pieces the grain of both pieces is blended.
+
 > **Changed (D-167).** The user can draw include and exclude rectangles per frame. They filter the accepted regions after the detection; a region is kept or dropped whole, never cut. See D-167 in the README.
 
 > **Changed (D-164).** The border is 2 px for dust and 4 px for hairs and scratches. A line blends into the image over a wider band than its detected pixels. The dust mask grows each region by the border of its class.
+
+> **Changed (D-174).** The dust border is 3 px; a 2 px border left a faint outline after the fill. The manual "Repair" discs grow by the same border.
 
 ---
 
@@ -322,6 +326,10 @@ Each class uses a gated logistic score:
 These weights are a start. Tune them with the synthetic test set (section 11).
 
 > **Changed (D-163).** Scratch: `f_a` 4.5 and `b` + 3.0, so only off-axis lines lose. Hair and scratch: `f_len` 2.0.
+
+> **Changed (D-171).** New feature `f_r` (hairs and scratches): the share of the line where the density has the same level on both sides, as next to a defect on the film; an image edge or outline has two levels. Weight 3.0, `b` + 2.7 (neutral at 0.9). Hair and scratch `b` + 0.7 more after the M6-07 metric.
+
+> **Changed (D-175).** B&W dust and hairs: sharpness weight + 6, `b` + 3 (neutral at sharpness 0.5). Without color, blurred image detail (sky through leaves, grass blades) is the main false defect.
 
 ### 7.4 Hard cases
 
@@ -486,7 +494,7 @@ This target is a guideline, not a hard limit. A time near 2 s is acceptable. The
 
 Rules that make the budget possible:
 
-- Features run only inside candidate boxes.
+- Features run only inside candidate boxes. A box with more than 65 536 background pixels (a long line) takes a regular sample of them (D-176).
 - Morphology runs in cache-sized tiles, with vectorized line steps (D-159).
 - Each class runs at the lowest resolution that keeps it visible.
 - Image operations run in tiles with overlap, in parallel (`rayon`).
@@ -525,6 +533,8 @@ Also include frames with hard cases: night sky with stars, portraits with catchl
 | Time per 24 MP frame | About 2 s (guideline, not a CI failure condition) |
 
 A region matches a ground-truth defect if their IoU is ≥ 0.3.
+
+> **Changed (D-172).** The tiles are local only, so CI does not run the defect metric. The painted defects get the blur of the scan optics, and the ground truth is the footprint above a quarter of the peak. The tiles are real scans with real dust: the clean target counts hairs and scratches only, and a painted variant ignores the regions found on the clean tile. The targets are the reached values (precision 0.90, dust 0.85, hair 0.80, scratch 0.75, 2.5 false lines per MP).
 
 CI runs the metrics on every push to `main`, as in the main plan. A drop of more than 2 points in any metric fails the run.
 

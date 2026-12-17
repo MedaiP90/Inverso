@@ -13,6 +13,7 @@ use super::output::DefectClass;
 use super::params::{DetectParams, scaled_px};
 use super::plane::Plane;
 use super::regions::Region;
+use super::ridge::{MAX_ASYMMETRY, RidgeMeter};
 use crate::components::{BoundingBox, Component, Run};
 
 /// The median `z` of the core that gives the full contrast feature.
@@ -27,6 +28,9 @@ const FULL_TEXTURE_RATIO: f32 = 3.0;
 const MAX_WIDTH_SPREAD: f32 = 1.0;
 /// Size of the box around a region, in region sizes.
 const BOX_FACTOR: u32 = 3;
+/// Most background pixels for the statistics of one region. Only the
+/// feature box of a long line has more; it then takes a regular sample.
+const MAX_BACKGROUND_PX: usize = 1 << 16;
 
 /// Feature values of one region, each from 0 to 1.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -51,6 +55,9 @@ pub(crate) struct Features {
     /// the full line length; 0 for dust. Grain or texture rarely makes a
     /// line that long.
     pub length: f32,
+    /// `f_r`: share of the line where the image has the same level on both
+    /// sides, as next to a hair or a scratch; 0 for dust.
+    pub ridge: f32,
 }
 
 /// Measures the features of the regions of one frame.
@@ -81,8 +88,15 @@ impl FeatureMeter<'_> {
         // Background pixels are far enough that the texture box mean does
         // not see the region.
         let near = inside.dilated(texture_radius + 1);
+        // A long line has a feature box of millions of pixels; a regular
+        // sample of them gives the same statistics.
+        let area = (window.width() * window.height()) as f64;
+        let step = ((area / MAX_BACKGROUND_PX as f64).sqrt().ceil() as usize).max(1);
         let background: Vec<(usize, usize)> = window
             .pixels()
+            .filter(|&(x, y)| {
+                (x - window.left).is_multiple_of(step) && (y - window.top).is_multiple_of(step)
+            })
             .filter(|&(x, y)| !near.contains(x, y))
             .collect();
 
@@ -137,6 +151,7 @@ impl FeatureMeter<'_> {
                 let long = self.params.full_line_length_px * self.scale;
                 ((length - short) / (long - short)).clamp(0.0, 1.0)
             }),
+            ridge: self.ridge(region),
         }
     }
 
@@ -189,6 +204,24 @@ impl FeatureMeter<'_> {
                 (1.0 - region.fit_residual_px / limit).clamp(0.0, 1.0)
             }
         }
+    }
+
+    fn ridge(&self, region: &Region) -> f32 {
+        if region.class == DefectClass::Dust {
+            return 0.0;
+        }
+        let mut widths = half_widths(region);
+        let half_width = median_of(&mut widths).unwrap_or(1.0);
+        let meter = RidgeMeter {
+            density: &self.candidates.d_w,
+            scale: self.scale,
+        };
+        let asymmetries = meter.asymmetries(region, half_width);
+        if asymmetries.is_empty() {
+            return 0.0;
+        }
+        let ridges = asymmetries.iter().filter(|&&a| a <= MAX_ASYMMETRY).count();
+        ridges as f32 / asymmetries.len() as f32
     }
 
     fn axis(&self, region: &Region) -> f32 {
@@ -519,40 +552,49 @@ impl LocalMask {
             .filter_map(|(pixel, &on)| on.then_some(pixel))
     }
 
-    /// One step of a 3 × 3 dilation (`grow`) or erosion. Pixels outside the
-    /// window count as outside the set.
-    fn step(&self, grow: bool) -> Self {
+    /// The pixels whose (2 `steps` + 1)² box is all inside the set: the
+    /// same as `steps` erosions by 3 × 3. Pixels outside the window count
+    /// as outside the set.
+    fn eroded(&self, steps: usize) -> Self {
+        let full = ((2 * steps + 1) * (2 * steps + 1)) as u32;
+        self.by_box_count(steps, |count| count == full)
+    }
+
+    /// The pixels whose (2 `steps` + 1)² box holds a pixel of the set: the
+    /// same as `steps` dilations by 3 × 3.
+    fn dilated(&self, steps: usize) -> Self {
+        self.by_box_count(steps, |count| count > 0)
+    }
+
+    /// The pixels where `keep` accepts the count of set pixels in the box
+    /// of the given radius. A summed-area table gives each count in
+    /// constant time, so the cost does not grow with the radius.
+    fn by_box_count(&self, radius: usize, keep: impl Fn(u32) -> bool) -> Self {
         let (width, height) = (self.window.width(), self.window.height());
-        let at = |x: isize, y: isize| {
-            x >= 0
-                && y >= 0
-                && (x as usize) < width
-                && (y as usize) < height
-                && self.cells[y as usize * width + x as usize]
-        };
+        let stride = width + 1;
+        let mut sums = vec![0u32; stride * (height + 1)];
+        for y in 0..height {
+            let mut row = 0;
+            for x in 0..width {
+                row += u32::from(self.cells[y * width + x]);
+                sums[(y + 1) * stride + x + 1] = sums[y * stride + x + 1] + row;
+            }
+        }
         let mut cells = vec![false; self.cells.len()];
-        for y in 0..height as isize {
-            for x in 0..width as isize {
-                let mut neighbors = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)));
-                cells[y as usize * width + x as usize] = if grow {
-                    neighbors.any(|(dx, dy)| at(x + dx, y + dy))
-                } else {
-                    neighbors.all(|(dx, dy)| at(x + dx, y + dy))
-                };
+        for y in 0..height {
+            let (top, bottom) = (y.saturating_sub(radius), (y + radius + 1).min(height));
+            for x in 0..width {
+                let (left, right) = (x.saturating_sub(radius), (x + radius + 1).min(width));
+                let count = sums[bottom * stride + right] + sums[top * stride + left]
+                    - sums[top * stride + right]
+                    - sums[bottom * stride + left];
+                cells[y * width + x] = keep(count);
             }
         }
         Self {
             window: self.window,
             cells,
         }
-    }
-
-    fn eroded(&self, steps: usize) -> Self {
-        (0..steps).fold(self.clone(), |mask, _| mask.step(false))
-    }
-
-    fn dilated(&self, steps: usize) -> Self {
-        (0..steps).fold(self.clone(), |mask, _| mask.step(true))
     }
 }
 

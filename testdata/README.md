@@ -30,6 +30,32 @@ annotations are only on this computer: keep a backup of the annotations.
 `tools/metrics` reads `testdata/rolls` and `testdata/local/rolls` (repeat
 `--rolls-dir` to choose other folders). CI has only the committed rolls.
 
+## Defect tiles (local)
+
+The defect metric (`cargo run --release -p inverso-metrics -- defects`)
+paints synthetic defects on clean squares of full-resolution scans. The
+scans stay on this computer, so the tile list is local only:
+`testdata/local/defects/tiles.json`. CI does not run this metric.
+
+```json
+{
+  "schema_version": 1,
+  "tiles": [
+    { "name": "c41-sky", "project": "/path/to/roll.inverso.toml",
+      "frame": 1, "x": 4096, "y": 1024, "size": 1024 }
+  ]
+}
+```
+
+- `project`: the project file of the roll; it must be analyzed.
+- `frame`: the frame number in the project (not the file name).
+- `x`, `y`, `size`: the square, in pixels of the full-resolution crop. If
+  the crop of the frame changes, the square moves with it.
+
+Pick areas with hard content (sky with small bright points, foliage,
+fabric, wires, stairs, railings) and with little real dust: the metric
+counts the dust that it finds on the clean tile only as information.
+
 ## Layout
 
 ```

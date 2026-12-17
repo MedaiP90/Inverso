@@ -40,7 +40,8 @@ const SCRATCH_COLOR: [f32; 3] = [1.0, 0.3, 0.9];
 ///   the spot and line candidates;
 /// - `feature_<name>.pgm`: each feature of each scored region;
 /// - `credibility.ppm`: the credibility map, colored by class (dust amber,
-///   hair cyan, scratch magenta).
+///   hair cyan, scratch magenta);
+/// - `regions.tsv`: the box, score and features of each scored region.
 ///
 /// Nothing is written if every class is off.
 pub fn write_debug_images(
@@ -126,7 +127,7 @@ pub fn write_debug_images(
         )?;
     }
 
-    let features: [(&str, FeatureValue); 9] = [
+    let features: [(&str, FeatureValue); 10] = [
         ("contrast", |f| f.contrast),
         ("neutrality", |f| f.neutrality.unwrap_or(0.0)),
         ("isolation", |f| f.isolation),
@@ -136,6 +137,7 @@ pub fn write_debug_images(
         ("shape", |f| f.shape),
         ("axis", |f| f.axis),
         ("length", |f| f.length),
+        ("ridge", |f| f.ridge),
     ];
     for (name, value) in features {
         let regions = detection
@@ -151,9 +153,47 @@ pub fn write_debug_images(
         )?;
     }
 
+    write_region_table(&folder.join("regions.tsv"), &detection)?;
     let map = detection.into_map();
     write_credibility(&folder.join("credibility.ppm"), &map)?;
     Ok(map)
+}
+
+/// Writes one row per scored region: class, polarity, box, length, score
+/// (empty if the gate failed) and each feature, for the tuning of weights.
+fn write_region_table(path: &Path, detection: &Detection) -> io::Result<()> {
+    let mut file = BufWriter::new(File::create(path)?);
+    writeln!(
+        file,
+        "class\tpolarity\tleft\ttop\tright\tbottom\tlength\tscore\tcontrast\tneutrality\tisolation\tsharpness\ttexture\tcontext\tshape\taxis\tlength_f\tridge"
+    )?;
+    for scored in &detection.scored {
+        let (region, f) = (&scored.region, &scored.features);
+        let b = region.bounding_box;
+        let score = scored.score.map_or(String::new(), |s| format!("{s:.3}"));
+        writeln!(
+            file,
+            "{:?}\t{:?}\t{}\t{}\t{}\t{}\t{:.0}\t{score}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}",
+            region.class,
+            region.polarity,
+            b.left,
+            b.top,
+            b.right,
+            b.bottom,
+            region.length_px.unwrap_or(0.0),
+            f.contrast,
+            f.neutrality.unwrap_or(-1.0),
+            f.isolation,
+            f.sharpness,
+            f.texture,
+            f.context,
+            f.shape,
+            f.axis,
+            f.length,
+            f.ridge,
+        )?;
+    }
+    file.flush()
 }
 
 fn polarity_pair<T>(values: &PerPolarity<T>) -> [(&'static str, &T); 2] {

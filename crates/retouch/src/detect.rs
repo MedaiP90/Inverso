@@ -14,6 +14,7 @@ mod output;
 mod params;
 mod plane;
 mod regions;
+mod ridge;
 mod score;
 mod spots;
 mod trace;
