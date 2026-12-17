@@ -15,7 +15,9 @@ use anyhow::{Context, bail};
 use inverso_core::{CHANNELS, DefectSettings, LinearImage, Sensitivity};
 use inverso_engine::{DefectScan, Engine, EngineOptions};
 use inverso_project::FilmType;
-use inverso_retouch::{DefectClass, DefectMap, Run, detect_defects, write_debug_images};
+use inverso_retouch::{
+    DefectClass, DefectMap, DefectRegion, Run, detect_defects, write_debug_images,
+};
 use serde::Deserialize;
 
 use crate::synthetic::{Defect, Kind, paint};
@@ -51,6 +53,19 @@ struct TileSpec {
     x: usize,
     y: usize,
     size: usize,
+    /// Boxes `[left, top, right, bottom]` in tile pixels of real hairs and
+    /// scratches on the film. A clean line that touches one is not false.
+    #[serde(default)]
+    real_lines: Vec<[u32; 4]>,
+}
+
+impl TileSpec {
+    fn is_real_line(&self, region: &DefectRegion) -> bool {
+        let b = region.bbox;
+        self.real_lines.iter().any(|&[left, top, right, bottom]| {
+            b.left < right && left < b.right && b.top < bottom && top < b.bottom
+        })
+    }
 }
 
 /// Counts of one group of tiles.
@@ -164,7 +179,7 @@ pub fn run(
         film_counts.detected_px += scan.image.width() * scan.image.height();
         for spec in specs {
             let tile = Tile {
-                name: &spec.name,
+                spec: &spec,
                 image: cut(&scan.image, &spec)?,
                 scan: &scan,
                 film: roll.film,
@@ -225,6 +240,7 @@ fn measure_tile(tile: &Tile<'_>, seeds: u64, debug: Option<&Path>) -> anyhow::Re
     for region in &clean.regions {
         let class = match region.class {
             DefectClass::Dust => 0,
+            _ if tile.spec.is_real_line(region) => continue,
             DefectClass::Hair => 1,
             DefectClass::Scratch(_) => 2,
         };
@@ -232,14 +248,18 @@ fn measure_tile(tile: &Tile<'_>, seeds: u64, debug: Option<&Path>) -> anyhow::Re
     }
     counts.clean_px = tile.image.width() * tile.image.height();
     if let Some(dir) = debug {
-        tile.write_debug(&tile.image, &[], &dir.join(format!("{}-clean", tile.name)))?;
+        tile.write_debug(
+            &tile.image,
+            &[],
+            &dir.join(format!("{}-clean", tile.spec.name)),
+        )?;
     }
     for variant in 0..seeds {
         let (painted, truth) = paint(
             &tile.image,
             tile.scan.film_base.channels(),
             tile.scan.film_axis,
-            tile_seed(tile.name, variant),
+            tile_seed(&tile.spec.name, variant),
         );
         let map = tile.detect(&painted);
         add_matches(&mut counts, &map, &truth, &clean, tile.image.width());
@@ -247,7 +267,7 @@ fn measure_tile(tile: &Tile<'_>, seeds: u64, debug: Option<&Path>) -> anyhow::Re
             tile.write_debug(
                 &painted,
                 &truth,
-                &dir.join(format!("{}-painted", tile.name)),
+                &dir.join(format!("{}-painted", tile.spec.name)),
             )?;
         }
     }
@@ -256,7 +276,7 @@ fn measure_tile(tile: &Tile<'_>, seeds: u64, debug: Option<&Path>) -> anyhow::Re
 
 /// One clean tile with the detector input of its frame.
 struct Tile<'a> {
-    name: &'a str,
+    spec: &'a TileSpec,
     image: LinearImage,
     scan: &'a DefectScan,
     film: FilmType,
@@ -525,6 +545,32 @@ fn check_targets(all: &Counts) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clean_line_on_a_real_line_box_is_real() {
+        let spec: TileSpec = serde_json::from_str(
+            r#"{"name": "t", "project": "p", "frame": 1, "x": 0, "y": 0, "size": 64,
+                "real_lines": [[10, 10, 20, 40]]}"#,
+        )
+        .unwrap();
+        let line = |left, top| DefectRegion {
+            id: 0,
+            class: DefectClass::Hair,
+            polarity: inverso_retouch::Polarity::DensityUp,
+            score: 0.9,
+            bbox: inverso_retouch::BoundingBox {
+                left,
+                top,
+                right: left + 4,
+                bottom: top + 30,
+            },
+            area_px: 0,
+            length_px: Some(30.0),
+            runs: Vec::new(),
+        };
+        assert!(spec.is_real_line(&line(18, 5)));
+        assert!(!spec.is_real_line(&line(20, 5)));
+    }
 
     #[test]
     fn targets_compare_in_their_direction() {

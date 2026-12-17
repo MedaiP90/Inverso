@@ -42,7 +42,8 @@ scans stay on this computer, so the tile list is local only:
   "schema_version": 1,
   "tiles": [
     { "name": "c41-sky", "project": "/path/to/roll.inverso.toml",
-      "frame": 1, "x": 4096, "y": 1024, "size": 1024 }
+      "frame": 1, "x": 4096, "y": 1024, "size": 1024,
+      "real_lines": [[916, 184, 976, 292]] }
   ]
 }
 ```
@@ -51,6 +52,10 @@ scans stay on this computer, so the tile list is local only:
 - `frame`: the frame number in the project (not the file name).
 - `x`, `y`, `size`: the square, in pixels of the full-resolution crop. If
   the crop of the frame changes, the square moves with it.
+- `real_lines` (optional): boxes `[left, top, right, bottom]`, in tile
+  pixels, of real hairs and scratches on the film. A line that the
+  detector finds on the clean tile and that touches one of these boxes
+  does not count as a false line.
 
 Pick areas with hard content (sky with small bright points, foliage,
 fabric, wires, stairs, railings) and with little real dust: the metric
