@@ -13,7 +13,7 @@ use iced::widget::canvas::{self, Action, Cache, Event, Geometry, Path, Stroke};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
 use super::image_view::Viewport;
-use crate::theme::{DUST_ADDED, DUST_REPAIRED};
+use crate::theme::{DUST_ADDED, DUST_REPAIRED, MONO};
 
 /// Smallest radius of a mark on screen, so a spot of a few pixels shows
 /// also when the frame fits the window.
@@ -21,6 +21,8 @@ const MIN_MARK_RADIUS: f32 = 4.0;
 /// Smallest radius of the tool outline on screen: the pointer is hidden, so
 /// the outline must show also for a small tool at a low zoom.
 const MIN_TOOL_RADIUS: f32 = 3.0;
+/// Text size of a mark label on screen.
+const LABEL_SIZE: f32 = 11.0;
 /// Distance between two discs of a stroke, as a share of the radius: the
 /// discs overlap, so the stroke has no gaps.
 const STROKE_SPACING: f32 = 0.5;
@@ -49,6 +51,8 @@ pub struct Mark {
     pub center: Point,
     pub radius: f32,
     pub kind: MarkKind,
+    /// A short name next to the mark, for example the defect class.
+    pub label: Option<&'static str>,
 }
 
 /// The tool that marks the image.
@@ -68,7 +72,8 @@ pub struct Tool {
 #[derive(Debug, Default)]
 pub struct DustOverlay {
     marks: Vec<Mark>,
-    show_marks: bool,
+    /// The kinds of marks that show.
+    shown: Vec<MarkKind>,
     /// Zoom and pan, and the full image size; `None` if the image fills
     /// the canvas.
     placement: Option<(Viewport, Size)>,
@@ -93,10 +98,18 @@ impl DustOverlay {
         self.cache.clear();
     }
 
-    /// Shows or hides the marks. The tool works in both cases.
-    pub fn set_show_marks(&mut self, show: bool) {
-        self.show_marks = show;
+    /// Shows or hides the marks of `kind`. The tool works in both cases.
+    pub fn set_show_marks(&mut self, kind: MarkKind, show: bool) {
+        self.shown.retain(|&shown| shown != kind);
+        if show {
+            self.shown.push(kind);
+        }
         self.cache.clear();
+    }
+
+    /// Returns `true` if the marks of `kind` show.
+    pub fn shows(&self, kind: MarkKind) -> bool {
+        self.shown.contains(&kind)
     }
 
     /// Places the overlay on an image of `image_size` pixels that is shown
@@ -207,9 +220,12 @@ impl canvas::Program<DustEvent> for DustOverlay {
             })
         };
         let mut geometry = Vec::new();
-        if self.show_marks {
+        if !self.shown.is_empty() {
             geometry.push(self.cache.draw(renderer, bounds.size(), |frame| {
                 for kind in [MarkKind::Detected, MarkKind::Added] {
+                    if !self.shows(kind) {
+                        continue;
+                    }
                     let path = discs(
                         &mut self
                             .marks
@@ -218,6 +234,20 @@ impl canvas::Program<DustEvent> for DustOverlay {
                             .map(|mark| (mark.center, mark.radius)),
                     );
                     paint(frame, &path, kind);
+                }
+                for mark in self.marks.iter().filter(|mark| self.shows(mark.kind)) {
+                    let Some(label) = mark.label else { continue };
+                    let radius = (mark.radius * scale).max(MIN_MARK_RADIUS);
+                    let center = to_screen(mark.center);
+                    frame.fill_text(canvas::Text {
+                        content: label.to_owned(),
+                        // At the top right of the disc, out of the way of the defect.
+                        position: Point::new(center.x + radius, center.y - radius - LABEL_SIZE),
+                        color: Color::WHITE,
+                        size: LABEL_SIZE.into(),
+                        font: MONO,
+                        ..canvas::Text::default()
+                    });
                 }
             }));
         }
@@ -292,6 +322,17 @@ fn stroke_points(last: Point, point: Point, spacing: f32) -> Vec<Point> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_mask_shows_on_its_own() {
+        let mut overlay = DustOverlay::default();
+        overlay.set_show_marks(MarkKind::Detected, true);
+        overlay.set_show_marks(MarkKind::Added, true);
+        overlay.set_show_marks(MarkKind::Added, false);
+
+        assert!(overlay.shows(MarkKind::Detected));
+        assert!(!overlay.shows(MarkKind::Added));
+    }
 
     #[test]
     fn a_fast_drag_gives_evenly_spaced_points() {

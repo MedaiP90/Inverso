@@ -160,12 +160,14 @@ impl DefectMap {
                 score: region.score,
             })
             .collect();
-        DustMask::new(
+        let mut mask = DustMask::new(
             self.credibility.width,
             self.credibility.height,
             spots,
             EDGE_PX,
-        )
+        );
+        mask.flags.clone_from(&self.flags);
+        mask
     }
 }
 
@@ -207,8 +209,11 @@ mod tests {
 
     #[test]
     fn dust_mask_covers_the_pixels_with_credibility() {
-        let map = DefectMap::new(40, 30, vec![region(10, 0.6), region(25, 0.9)], vec![]);
+        let flags = vec![DefectFlag::HighTextureFrame];
+        let map = DefectMap::new(40, 30, vec![region(10, 0.6), region(25, 0.9)], flags);
         let mask = map.dust_mask();
+        assert_eq!(mask.flags, map.flags);
+        assert_eq!(mask.scaled(20, 15).flags, map.flags);
         let painted = map.credibility.data().iter().filter(|&&v| v > 0).count();
         assert_eq!(mask.area(), painted);
         assert_eq!(mask.spots.len(), 2);

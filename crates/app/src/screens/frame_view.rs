@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::thread;
 
-use iced::futures::channel::oneshot;
+use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
     button, center, column, container, image, row, scrollable, slider, space, stack, text,
@@ -19,14 +19,14 @@ use iced::widget::{
 };
 use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Size, Task, Theme, border};
 use inverso_core::{
-    CHANNELS, Corrections, DensityHistogram, DensityRange, EXPOSURE_RANGE, EndPoints, FilmBase,
-    FilmicCurve, PerChannel, ToneCurve,
+    CHANNELS, ClassSettings, Corrections, DefectSettings, DensityHistogram, DensityRange,
+    EXPOSURE_RANGE, EndPoints, FilmBase, FilmicCurve, PerChannel, Sensitivity, ToneCurve,
 };
 use inverso_engine::{
-    DustSpots, Engine, RenderSize, effective_params, format_aspect_ratio, frame_curve,
-    frame_end_points,
+    DefectClass, DefectFlag, DustSpots, Engine, Progress, RenderSize, Step, effective_params,
+    format_aspect_ratio, frame_curve, frame_end_points,
 };
-use inverso_project::{Frame, NormRect, Roll};
+use inverso_project::{Frame, FrameOverrides, NormRect, Roll};
 
 use super::roll_grid::check_reason;
 use super::{Action, Destination, error_text};
@@ -150,6 +150,8 @@ pub struct State {
     running: Option<Request>,
     /// The image on screen. It stays until the next one is ready.
     shown: Option<Shown>,
+    /// The running render waits for the defect detection.
+    detecting: bool,
     viewport: Viewport,
     overlay: CropOverlay,
     grid: bool,
@@ -187,7 +189,6 @@ pub struct State {
     /// them the corrections of the frame on screen.
     selection: Vec<usize>,
     dust_overlay: DustOverlay,
-    show_mask: bool,
     /// The dust brush that is on, if any.
     brush: Option<Brush>,
     /// Brush radius in pixels of the full-resolution frame.
@@ -207,6 +208,8 @@ pub enum Message {
     ActualPixels,
     ViewportChanged(Viewport),
     Rendered(Request, Result<Shown, String>),
+    /// The render of this request waits for the defect detection.
+    DetectingDefects(Request),
     Keyboard(keyboard::Event),
     CopySettings,
     PasteSettings,
@@ -267,7 +270,8 @@ pub enum Message {
     /// Gives the frames selected in the grid the corrections of the frame
     /// on screen.
     ApplyCorrectionsToSelected,
-    ShowMaskToggled(bool),
+    /// Shows or hides the mask of the automatic detection or of the user.
+    MaskToggled(MarkKind, bool),
     /// Turns a brush on, or off if it is on.
     BrushSelected(Brush),
     /// Multiplies the brush radius by this factor.
@@ -278,6 +282,9 @@ pub enum Message {
     StrokeSelected(bool),
     /// The disc centers of a finished spot or stroke.
     Painted(Vec<Point>),
+    /// New defect detection settings of the frame on screen; `None` turns
+    /// the detection off.
+    DefectsChanged(Option<DefectSettings>),
 }
 
 impl State {
@@ -303,6 +310,7 @@ impl State {
             queued: None,
             running: None,
             shown: None,
+            detecting: false,
             viewport: Viewport::fit(),
             overlay,
             grid: false,
@@ -324,7 +332,6 @@ impl State {
             curve_editor: CurveEditor::default(),
             selection: Vec::new(),
             dust_overlay: DustOverlay::default(),
-            show_mask: false,
             brush: None,
             brush_radius: DEFAULT_BRUSH_RADIUS,
             stroke: false,
@@ -365,6 +372,10 @@ impl State {
             Message::ActualPixels => self.set_viewport(self.viewport.actual_pixels()),
             Message::ViewportChanged(viewport) => self.set_viewport(viewport),
             Message::Rendered(request, result) => return self.finish(request, result),
+            Message::DetectingDefects(request) => {
+                self.detecting = self.running == Some(request);
+                Task::none()
+            }
             Message::Keyboard(event) => return self.key(event),
             Message::CopySettings => return Action::CopySettings(self.wanted.frame),
             Message::PasteSettings => return Action::PasteSettings(vec![self.wanted.frame]),
@@ -580,9 +591,8 @@ impl State {
                 return Command::apply_corrections_to(&self.roll, self.wanted.frame, selection)
                     .map_or(Action::None, Action::Edit);
             }
-            Message::ShowMaskToggled(show) => {
-                self.show_mask = show;
-                self.dust_overlay.set_show_marks(show);
+            Message::MaskToggled(kind, show) => {
+                self.dust_overlay.set_show_marks(kind, show);
                 Task::none()
             }
             Message::BrushSelected(brush) => {
@@ -603,6 +613,7 @@ impl State {
                 Task::none()
             }
             Message::Painted(points) => return self.paint(&points),
+            Message::DefectsChanged(defects) => return self.set_defects(defects),
         };
         Action::Run(task)
     }
@@ -797,6 +808,9 @@ impl State {
     /// What the running render loads, for the user; `None` if nothing loads.
     fn loading_text(&self) -> Option<String> {
         self.running?;
+        if self.detecting {
+            return Some("Detecting defects…".to_owned());
+        }
         let number = self.roll.frames.get(self.wanted.frame)?.number;
         Some(match self.wanted {
             Request {
@@ -949,11 +963,18 @@ impl State {
             section_label("Tone curve"),
             self.curve_controls(),
             theme::rule(),
-            section_label("Dust"),
+            section_label("Automatic defect detection"),
             print_only(
                 before,
-                self.dust_controls(),
-                "The dust mask shows only on the print.",
+                self.automatic_controls(),
+                "The defect mask shows only on the print.",
+            ),
+            theme::rule(),
+            section_label("Manual defect detection"),
+            print_only(
+                before,
+                self.manual_controls(),
+                "The defect mask shows only on the print.",
             ),
         ]
         .spacing(14)
@@ -1485,8 +1506,8 @@ impl State {
         .into()
     }
 
-    /// The mask and the brush of the frame on screen.
-    fn dust_controls(&self) -> Element<'_, Message> {
+    /// The mask of the user and the brush of the frame on screen.
+    fn manual_controls(&self) -> Element<'_, Message> {
         let brush_button = |brush, glyph, label| {
             let style = if self.brush == Some(brush) {
                 theme::segment_on
@@ -1515,9 +1536,7 @@ impl State {
         ]
         .spacing(4);
         column![
-            toggler(self.show_mask)
-                .label("Show mask")
-                .on_toggle(Message::ShowMaskToggled),
+            mask_toggler(&self.dust_overlay, MarkKind::Added),
             row![
                 brush_button(Brush::Add, Icon::Brush, "Repair"),
                 brush_button(Brush::Remove, Icon::Eraser, "Keep"),
@@ -1530,9 +1549,9 @@ impl State {
             .spacing(4),
             size,
             text(
-                "Repair: the app fills the marked area. Keep: detected spots there stay. \
-                 Spot: one click. Brush: drag a stroke. Mask: red = found, yellow = \
-                 marked by hand. Wheel: zoom. [ and ]: size.",
+                "Repair: the app fills the marked area (yellow mask). Keep: detected \
+                 defects there stay. Spot: one click. Brush: drag a stroke. Wheel: zoom. \
+                 [ and ]: size.",
             )
             .size(12),
         ]
@@ -1540,12 +1559,89 @@ impl State {
         .into()
     }
 
+    /// The defect detection switch of the frame on screen, the switch of
+    /// its mask, the notes of the detector, and one switch and sensitivity
+    /// per defect class.
+    fn automatic_controls(&self) -> Element<'_, Message> {
+        let defects = self
+            .current_frame()
+            .and_then(|frame| frame.overrides.defects);
+        let switches = row![
+            toggler(defects.is_some())
+                .label("Detect")
+                .on_toggle(|on| Message::DefectsChanged(on.then(DefectSettings::default)))
+                .width(Length::Fill),
+            mask_toggler(&self.dust_overlay, MarkKind::Detected),
+        ]
+        .spacing(8);
+        let mut controls = column![switches].spacing(8);
+        let notes = self.dust_spots().map_or(&[][..], DustSpots::flags);
+        for note in notes.iter().map(|&flag| flag_text(flag)) {
+            controls = controls.push(text(note).size(12).color(MUTED));
+        }
+        let Some(settings) = defects else {
+            return controls.into();
+        };
+        type Field = fn(&mut DefectSettings) -> &mut ClassSettings;
+        let classes: [(&str, Field); 3] = [
+            ("Dust", |settings| &mut settings.dust),
+            ("Hairs", |settings| &mut settings.hair),
+            ("Scratches", |settings| &mut settings.scratch),
+        ];
+        for (label, field) in classes {
+            let class = *field(&mut settings.clone());
+            let changed = move |class: ClassSettings| {
+                let mut settings = settings;
+                *field(&mut settings) = class;
+                Message::DefectsChanged(Some(settings))
+            };
+            let sensitivities = Sensitivity::ALL.map(|sensitivity| {
+                segment(
+                    sensitivity.to_string(),
+                    class.sensitivity == sensitivity,
+                    changed(ClassSettings {
+                        sensitivity,
+                        ..class
+                    }),
+                )
+            });
+            controls = controls.push(
+                column![
+                    toggler(class.enabled)
+                        .label(label)
+                        .on_toggle(move |enabled| changed(ClassSettings { enabled, ..class })),
+                    row(sensitivities).spacing(4),
+                ]
+                .spacing(4),
+            );
+        }
+        controls.into()
+    }
+
+    /// Gives the frame on screen the defect detection `defects`, as one undo
+    /// step. The manual spots stay.
+    fn set_defects(&self, defects: Option<DefectSettings>) -> Action<Message> {
+        let Some(frame) = self.current_frame() else {
+            return Action::None;
+        };
+        if frame.overrides.defects == defects {
+            return Action::None;
+        }
+        let overrides = FrameOverrides {
+            defects,
+            ..frame.overrides.clone()
+        };
+        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+    }
+
     /// The dust overlay shows on the positive of the frame on screen while
     /// the mask or a brush is on.
     fn shows_dust_overlay(&self, shown: &Shown) -> bool {
         self.dust_spots()
             .is_some_and(|_| shown.request.stage == Stage::After)
-            && (self.show_mask || self.brush.is_some())
+            && (self.dust_overlay.shows(MarkKind::Detected)
+                || self.dust_overlay.shows(MarkKind::Added)
+                || self.brush.is_some())
     }
 
     /// The dust spots of the positive of the frame on screen; `None` if it
@@ -1574,21 +1670,22 @@ impl State {
             return;
         };
         let manual = &frame.overrides.manual_dust;
-        let mark = |disc: inverso_engine::Disc, kind| Mark {
+        let mark = |disc: inverso_engine::Disc, kind, label| Mark {
             center: Point::new(disc.x, disc.y),
             radius: disc.radius,
             kind,
+            label,
         };
         // A spot that the user keeps is not repaired, so it has no mark.
         let detected = spots
             .detected(&manual.removed)
             .into_iter()
             .filter(|&(_, _, repaired)| repaired)
-            .map(|(disc, _, _)| mark(disc, MarkKind::Detected));
+            .map(|(disc, class, _)| mark(disc, MarkKind::Detected, class_label(class)));
         let added = manual
             .added
             .iter()
-            .map(|spot| mark(spots.disc(spot), MarkKind::Added));
+            .map(|spot| mark(spots.disc(spot), MarkKind::Added, None));
         let marks = detected.chain(added).collect();
         self.dust_overlay.set_marks(marks);
     }
@@ -1812,6 +1909,7 @@ impl State {
     fn finish(&mut self, request: Request, result: Result<Shown, String>) -> Action<Message> {
         if self.running == Some(request) {
             self.running = None;
+            self.detecting = false;
         }
         let stale = request != self.wanted;
         let task = self.start_queued();
@@ -1883,12 +1981,22 @@ impl State {
     }
 }
 
-/// Renders the image of `request` in the background.
+/// Renders the image of `request` on its own thread, because the CPU work
+/// must not block the async executor of the window. The stream tells when
+/// the render waits for the defect detection, and ends with the image.
 fn render(engine: Engine, roll: Roll, request: Request) -> Task<Message> {
-    Task::perform(
-        on_thread(move || render_image(&engine, &roll, request)),
-        move |result| Message::Rendered(request, result),
-    )
+    let (sender, receiver) = mpsc::unbounded();
+    thread::spawn(move || {
+        let detecting = |progress: Progress| {
+            if progress.step == Step::Defects && progress.done == 0 {
+                // The send fails only when the screen is closed.
+                _ = sender.unbounded_send(Message::DetectingDefects(request));
+            }
+        };
+        let result = render_image(&engine, &roll, request, detecting);
+        _ = sender.unbounded_send(Message::Rendered(request, result));
+    });
+    Task::run(receiver, std::convert::identity)
 }
 
 /// Runs `work` on its own thread, because the CPU work must not block the
@@ -1957,6 +2065,33 @@ fn orientation_controls<'a>() -> Element<'a, Message> {
     .into()
 }
 
+/// The switch that shows the mask of `kind`.
+fn mask_toggler(overlay: &DustOverlay, kind: MarkKind) -> Element<'_, Message> {
+    toggler(overlay.shows(kind))
+        .label("Mask")
+        .on_toggle(move |show| Message::MaskToggled(kind, show))
+        .width(Length::Fill)
+        .into()
+}
+
+/// The short note for a frame-level note of the defect detector.
+fn flag_text(flag: DefectFlag) -> &'static str {
+    match flag {
+        DefectFlag::StarFieldSuspected => "Many small spots in dark areas: some dust may stay.",
+        DefectFlag::HighTextureFrame => "Busy texture: some defects may be missed.",
+    }
+}
+
+/// The class label of a detected region on the mask: dust, the most
+/// common class, has none.
+fn class_label(class: DefectClass) -> Option<&'static str> {
+    match class {
+        DefectClass::Dust => None,
+        DefectClass::Hair => Some("Hair"),
+        DefectClass::Scratch(_) => Some("Scratch"),
+    }
+}
+
 /// A panel section that works only on the print: on the negative it is
 /// locked, with `reason` and a button that switches to the print.
 fn print_only<'a>(
@@ -1976,7 +2111,12 @@ fn print_only<'a>(
     }
 }
 
-fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown, String> {
+fn render_image(
+    engine: &Engine,
+    roll: &Roll,
+    request: Request,
+    progress: impl Fn(Progress),
+) -> Result<Shown, String> {
     let size = if request.full_resolution {
         RenderSize::Full
     } else {
@@ -1993,9 +2133,7 @@ fn render_image(engine: &Engine, roll: &Roll, request: Request) -> Result<Shown,
         }
         Stage::After => {
             let (rendered, histogram) = engine
-                // shortcut: the detection wait is not shown yet; M6-06f shows the
-                // `Step::Defects` progress of this callback.
-                .render_with_histogram(roll, request.frame, size, |_| {})
+                .render_with_histogram(roll, request.frame, size, progress)
                 .map_err(error_text)?;
             let rgba = encoded_to_rgba(&rendered.image);
             let luminance = luminance_bins(&rendered.image);
@@ -2647,5 +2785,51 @@ mod tests {
         assert_eq!(manual.removed.len(), 1);
         // Keep removes marks and draws none.
         assert!(state.dust_overlay.marks().is_empty());
+    }
+    #[test]
+    fn each_defect_control_is_one_undo_step_and_keeps_the_manual_spots() {
+        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
+        let _ = state.update(rendered(request(0, Stage::After, false)));
+        let _ = state.update(Message::BrushSelected(Brush::Add));
+        let mut history = crate::edit::History::default();
+        let mut roll = state.roll.clone();
+        let edit = state.update(Message::Painted(vec![Point::new(100.0, 50.0)]));
+        history.apply(&mut roll, apply_edit(&mut state, edit));
+
+        let on = DefectSettings::default();
+        let mut high_hairs = on;
+        high_hairs.hair.sensitivity = Sensitivity::High;
+        for defects in [Some(on), Some(high_hairs), None] {
+            let edit = state.update(Message::DefectsChanged(defects));
+            history.apply(&mut roll, apply_edit(&mut state, edit));
+            assert_eq!(roll.frames[0].overrides.defects, defects);
+            assert_eq!(roll.frames[0].overrides.manual_dust.added.len(), 1);
+        }
+        // The same value is no edit.
+        assert!(matches!(
+            state.update(Message::DefectsChanged(None)),
+            Action::None
+        ));
+
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[0].overrides.defects, Some(high_hairs));
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[0].overrides.defects, Some(on));
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[0].overrides.defects, None);
+        assert_eq!(roll.frames[0].overrides.manual_dust.added.len(), 1);
+    }
+
+    #[test]
+    fn the_detection_shows_while_its_render_runs() {
+        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
+        let running = request(0, Stage::After, false);
+        let _ = state.update(Message::DetectingDefects(request(0, Stage::Before, false)));
+        assert_ne!(state.loading_text().as_deref(), Some("Detecting defects…"));
+
+        let _ = state.update(Message::DetectingDefects(running));
+        assert_eq!(state.loading_text().as_deref(), Some("Detecting defects…"));
+        let _ = state.update(rendered(running));
+        assert_eq!(state.loading_text(), None);
     }
 }

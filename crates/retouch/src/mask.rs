@@ -1,7 +1,7 @@
 //! Dust mask of one frame.
 
 use crate::components::{BoundingBox, Run};
-use crate::detect::DefectClass;
+use crate::detect::{DefectClass, DefectFlag};
 
 /// One group of connected pixels that looks like dust, a scratch, or a hair.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +40,8 @@ pub struct DustMask {
     pub spots: Vec<DustCandidate>,
     /// Growth of the spots in `runs`, in pixels.
     margin: u32,
+    /// Frame-level notes of the detector, for the UI.
+    pub flags: Vec<DefectFlag>,
 }
 
 /// Circle in pixel coordinates of the image. Pixel (x, y) covers the area
@@ -100,6 +102,7 @@ impl DustMask {
             runs: merged(grown.collect()),
             spots,
             margin,
+            flags: Vec::new(),
         }
     }
 
@@ -180,7 +183,10 @@ impl DustMask {
             })
             .collect();
         let margin = (self.margin as f32 * scale_x.max(scale_y)).ceil() as u32;
-        Self::new(width, height, spots, margin)
+        Self {
+            flags: self.flags.clone(),
+            ..Self::new(width, height, spots, margin)
+        }
     }
 }
 

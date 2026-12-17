@@ -824,6 +824,9 @@ fn edit_list(overrides: &FrameOverrides, film: FilmType) -> Vec<String> {
     if overrides.curve.is_some() {
         edits.push("Tone curve".to_owned());
     }
+    if overrides.defects.is_some() {
+        edits.push("Defect detection on".to_owned());
+    }
     let manual = &overrides.manual_dust;
     if !manual.added.is_empty() {
         edits.push(format!(
@@ -1185,12 +1188,14 @@ mod tests {
             radius: 0.01,
         };
         overrides.manual_dust.added = vec![spot; 2];
+        overrides.defects = Some(Default::default());
         assert_eq!(
             edit_list(&overrides, FilmType::C41),
             [
                 "Exposure +0.30 EV",
                 "White balance",
                 "Tone curve",
+                "Defect detection on",
                 "Dust spots repaired by hand: 2",
             ]
         );

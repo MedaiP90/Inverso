@@ -192,8 +192,8 @@ impl Command {
     }
 
     /// Gives each frame in `frames` the `copied` overrides of another
-    /// frame. Each frame keeps its own manual dust spots, orientation, and
-    /// mirror, because they belong to one image.
+    /// frame. Each frame keeps its own manual dust spots, defect detection,
+    /// orientation, and mirror, because they belong to one image.
     pub fn paste(
         roll: &Roll,
         frames: impl IntoIterator<Item = usize>,
@@ -202,6 +202,7 @@ impl Command {
         Self::map_frames(roll, frames, |own| {
             let mut overrides = FrameOverrides {
                 manual_dust: own.manual_dust.clone(),
+                defects: own.defects,
                 ..copied.clone()
             };
             keep_orientation(own, &mut overrides);
@@ -1090,6 +1091,7 @@ mod tests {
         roll.frames[1].overrides.manual_dust.added.push(spot(0.9));
         roll.frames[0].overrides.mirror = true;
         roll.frames[1].overrides.orientation = Some(Orientation::Cw90);
+        roll.frames[0].overrides.defects = Some(Default::default());
         let copied = roll.frames[0].overrides.clone();
 
         Command::paste(&roll, [1], &copied).apply(&mut roll);
@@ -1097,6 +1099,8 @@ mod tests {
         let pasted = &roll.frames[1].overrides;
         assert_eq!(pasted.exposure, Some(0.5));
         assert_eq!(pasted.manual_dust.added, vec![spot(0.9)]);
+        // The defect detection is per frame too.
+        assert_eq!(pasted.defects, None);
         // The orientation and the mirror also belong to one image.
         assert_eq!(
             (pasted.orientation, pasted.mirror),
@@ -1110,11 +1114,20 @@ mod tests {
         let overrides = &mut roll.frames[0].overrides;
         (overrides.exposure, overrides.orientation, overrides.mirror) =
             (Some(0.5), Some(Orientation::Cw270), true);
+        overrides.defects = Some(Default::default());
+        overrides.manual_dust.added.push(inverso_project::DustSpot {
+            x: 0.5,
+            y: 0.5,
+            radius: 0.01,
+        });
 
         Command::reset(&roll, [0]).apply(&mut roll);
 
         let reset = &roll.frames[0].overrides;
         assert_eq!(reset.exposure, None);
+        // Reset turns the detection off and clears the manual spots.
+        assert_eq!(reset.defects, None);
+        assert!(reset.manual_dust.is_empty());
         assert_eq!(
             (reset.orientation, reset.mirror),
             (Some(Orientation::Cw270), true)

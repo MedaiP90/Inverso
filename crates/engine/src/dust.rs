@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use inverso_core::NormRect;
 use inverso_project::{DustSpot, Frame, Roll};
-use inverso_retouch::{DefectClass, Disc, DustMask, inpaint};
+use inverso_retouch::{DefectClass, DefectFlag, Disc, DustMask, inpaint};
 
 use crate::params::effective_params;
 use crate::pipeline::Rendered;
@@ -86,6 +86,11 @@ impl DustSpots {
                 (self.mapping.to_full(disc), spot.class, repaired)
             })
             .collect()
+    }
+
+    /// Frame-level notes of the defect detection; empty if it is off.
+    pub fn flags(&self) -> &[DefectFlag] {
+        &self.mask.flags
     }
 
     /// The disc of a spot that the user marked.
