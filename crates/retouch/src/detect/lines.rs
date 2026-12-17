@@ -4,8 +4,10 @@
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 use rayon::slice::ParallelSliceMut;
 
+use super::FilmAxis;
 use super::density::{PerPolarity, Polarity};
-use super::noise::{NoiseModel, robust_sigma};
+use super::noise::{NoiseModel, percentile_of, robust_sigma};
+use super::oriented::oriented_line_z_both;
 use super::params::DetectParams;
 use super::plane::Plane;
 use crate::components::{BoundingBox, Component, Run};
@@ -14,6 +16,9 @@ use crate::components::{BoundingBox, Component, Run};
 const FRANGI_BETA: f32 = 0.5;
 /// The Gaussian kernel reaches 3 `σ`.
 const KERNEL_REACH: f32 = 3.0;
+/// Percentile of the line `z` of a component that gives its contrast: the
+/// center of the line, not the weak pixels at its sides.
+const LINE_Z_PERCENTILE: f32 = 0.75;
 /// Kulpa weights of a straight and a diagonal skeleton link.
 const STRAIGHT_LINK: f32 = 0.948;
 const DIAGONAL_LINK: f32 = 1.343;
@@ -27,6 +32,22 @@ pub(crate) struct LineCandidate {
     /// RMS distance of the skeleton from its best straight line, in
     /// full-resolution pixels: low for a straight line, high for a curve.
     pub fit_residual_px: f32,
+    /// Line `z` of the line center (a high percentile of the pixels);
+    /// `None` for a line that the spot mask found.
+    pub center_z: Option<f32>,
+}
+
+impl LineCandidate {
+    /// Skeleton measures of a component found at full resolution.
+    pub(crate) fn of_full_res(component: Component) -> Self {
+        let skeleton = skeleton(&component);
+        Self {
+            component,
+            length_px: skeleton_length(&skeleton),
+            fit_residual_px: fit_residual(&skeleton),
+            center_z: None,
+        }
+    }
 }
 
 /// Finds the line candidates of both polarities in `d_w`.
@@ -42,6 +63,7 @@ pub(crate) fn line_candidates(
     sigma: &Plane,
     z_maps: &PerPolarity<Plane>,
     noise: &NoiseModel,
+    film_axis: FilmAxis,
     params: &DetectParams,
     scale: f32,
 ) -> PerPolarity<Vec<LineCandidate>> {
@@ -74,15 +96,22 @@ pub(crate) fn line_candidates(
         });
     }
 
+    let z_maps = PerPolarity::from_fn(|polarity| z_maps.get(polarity).downscale(factor));
+    let length = params.oriented_length_px * scale / factor as f32;
+    let oriented = oriented_line_z_both(&z_maps, film_axis, &samples, params, length);
     PerPolarity::from_fn(|polarity| {
-        let z_map = z_maps.get(polarity).downscale(factor);
+        let z_map = z_maps.get(polarity);
         let ridge_z = best.get(polarity);
+        let oriented = oriented.get(polarity);
         let z = Plane::from_fn(work.width(), work.height(), |x, y| {
-            ridge_z.get(x, y).min(z_map.get(x, y))
+            ridge_z
+                .get(x, y)
+                .min(z_map.get(x, y))
+                .max(oriented.get(x, y))
         });
         z.hysteresis(params.line_z_high, params.line_z_low)
             .iter()
-            .map(|component| measure(component, factor, d_w.width(), d_w.height()))
+            .map(|component| measure(component, &z, factor, d_w.width(), d_w.height()))
             .collect()
     })
 }
@@ -195,13 +224,25 @@ fn gaussian_blur(plane: &Plane, sigma: f32) -> Plane {
 
 /// Skeleton measures of a component at the work resolution, and the
 /// component at full resolution.
-fn measure(component: &Component, factor: usize, width: usize, height: usize) -> LineCandidate {
+fn measure(
+    component: &Component,
+    z: &Plane,
+    factor: usize,
+    width: usize,
+    height: usize,
+) -> LineCandidate {
     let skeleton = skeleton(component);
     let scale = factor as f32;
+    let mut values: Vec<f32> = component
+        .runs
+        .iter()
+        .flat_map(|run| (run.x_start..run.x_end).map(|x| z.get(x as usize, run.y as usize)))
+        .collect();
     LineCandidate {
         component: upscale(component, factor, width, height),
         length_px: skeleton_length(&skeleton) * scale,
         fit_residual_px: fit_residual(&skeleton) * scale,
+        center_z: percentile_of(&mut values, LINE_Z_PERCENTILE),
     }
 }
 
@@ -387,7 +428,15 @@ mod tests {
         let background = Background::estimate(&d_w, 5);
         let sigma = background.sigma_map(&noise);
         let z_maps = PerPolarity::from_fn(|polarity| background.z_map(&d_w, &sigma, polarity));
-        line_candidates(&d_w, &sigma, &z_maps, &noise, &DetectParams::default(), 1.0)
+        line_candidates(
+            &d_w,
+            &sigma,
+            &z_maps,
+            &noise,
+            FilmAxis::Horizontal,
+            &DetectParams::default(),
+            1.0,
+        )
     }
 
     fn assert_one_arc(lines: &[LineCandidate]) {

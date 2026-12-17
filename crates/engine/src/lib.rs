@@ -10,7 +10,7 @@ mod pipeline;
 use std::path::Path;
 
 pub use defects::film_axis;
-pub use dust::DustSpots;
+pub use dust::{DetectedSpot, DustSpots, PixelRect};
 pub use engine::{
     Analysis, Engine, EngineOptions, ExportReport, Progress, Step, detect_images,
     format_aspect_ratio, frame_format,

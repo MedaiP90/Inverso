@@ -9,6 +9,7 @@ mod hard_cases;
 mod lines;
 mod morph;
 mod noise;
+mod oriented;
 mod output;
 mod params;
 mod plane;
@@ -122,7 +123,14 @@ impl Detection {
         }
         let (scan_width, scan_height) = input.scan_size;
         let scale = pixel_scale(scan_width, scan_height);
-        let candidates = Candidates::find(image, film_base, scan_width, scan_height, params);
+        let candidates = Candidates::find(
+            image,
+            film_base,
+            input.film_axis,
+            scan_width,
+            scan_height,
+            params,
+        );
 
         let mut regions = extract_regions(&candidates, params, scale);
         regions.retain(|region| input.class_settings(region.class).enabled);

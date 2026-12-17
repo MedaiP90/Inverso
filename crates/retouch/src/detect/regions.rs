@@ -26,6 +26,9 @@ pub(crate) struct Region {
     pub length_px: Option<f32>,
     /// RMS distance of the skeleton from a straight line; 0 for dust.
     pub fit_residual_px: f32,
+    /// Line `z` of the center of a region from the line filter. A thin line on
+    /// grain is weak in each pixel; this is its evidence over its length.
+    pub line_z: Option<f32>,
 }
 
 impl Region {
@@ -47,6 +50,7 @@ impl Region {
             bounding_box,
             length_px,
             fit_residual_px,
+            line_z: None,
         }
     }
 
@@ -54,13 +58,16 @@ impl Region {
     fn absorb(&mut self, spot: &Component) {
         let mut runs = std::mem::take(&mut self.runs);
         runs.extend_from_slice(&spot.runs);
-        *self = Self::new(
-            self.class,
-            self.polarity,
-            runs,
-            self.length_px,
-            self.fit_residual_px,
-        );
+        *self = Self {
+            line_z: self.line_z,
+            ..Self::new(
+                self.class,
+                self.polarity,
+                runs,
+                self.length_px,
+                self.fit_residual_px,
+            )
+        };
     }
 
     /// Width of the region: the line width for a line, the smaller box side
@@ -180,6 +187,29 @@ impl Limits {
         let region = Region::new(DefectClass::Dust, polarity, spot.runs.clone(), None, 0.0);
         (region.moments().elongation() < self.max_dust_elongation).then_some(region)
     }
+
+    /// Region of a spot candidate that no line candidate holds: dust if it
+    /// is small and round, a hair or a scratch if it is long. A thin line
+    /// on grain is often too weak for the ridge filter, but the spot mask
+    /// holds all its length. Without this, only its round parts stay, as
+    /// dust, and the repair leaves the rest of the line.
+    fn spot_region(&self, spot: &Component, polarity: Polarity) -> Option<Region> {
+        if Moments::of(&spot.runs).elongation() < self.max_dust_elongation {
+            return self.dust(spot, polarity);
+        }
+        if (spot.area as f32) < self.min_area {
+            return None;
+        }
+        let line = LineCandidate::of_full_res(spot.clone());
+        let class = self.line_class(&line, polarity)?;
+        Some(Region::new(
+            class,
+            polarity,
+            line.component.runs,
+            Some(line.length_px),
+            line.fit_residual_px,
+        ))
+    }
 }
 
 /// Regions of both polarities (design 6.7).
@@ -200,16 +230,19 @@ pub(crate) fn extract_regions(
             .iter()
             .filter_map(|line| {
                 let class = limits.line_class(line, polarity)?;
-                Some(Region::new(
-                    class,
-                    polarity,
-                    line.component.runs.clone(),
-                    Some(line.length_px),
-                    line.fit_residual_px,
-                ))
+                Some(Region {
+                    line_z: line.center_z,
+                    ..Region::new(
+                        class,
+                        polarity,
+                        line.component.runs.clone(),
+                        Some(line.length_px),
+                        line.fit_residual_px,
+                    )
+                })
             })
             .collect();
-        let mut dust = Vec::new();
+        let mut spot_regions = Vec::new();
         for spot in candidates.spots.get(polarity) {
             let overlapping = lines.iter_mut().find(|line| {
                 line.bounding_box.is_near(&spot.bounding_box, 0)
@@ -217,7 +250,7 @@ pub(crate) fn extract_regions(
             });
             match overlapping {
                 Some(line) => line.absorb(spot),
-                None => dust.extend(limits.dust(spot, polarity)),
+                None => spot_regions.extend(limits.spot_region(spot, polarity)),
             }
         }
         regions.extend(
@@ -225,7 +258,7 @@ pub(crate) fn extract_regions(
                 .into_iter()
                 .filter(|line| line.area as f32 >= limits.min_area),
         );
-        regions.extend(dust);
+        regions.extend(spot_regions);
     }
     regions
 }
@@ -266,6 +299,7 @@ mod tests {
             },
             length_px,
             fit_residual_px,
+            center_z: None,
         }
     }
 
@@ -309,5 +343,32 @@ mod tests {
         assert!(limits.dust(&spot(rectangle(5, 5, 1, 3)), up).is_none());
         assert!(limits.dust(&spot(rectangle(5, 5, 40, 40)), up).is_none());
         assert!(limits.dust(&spot(rectangle(5, 5, 20, 3)), up).is_none());
+    }
+
+    #[test]
+    fn a_long_spot_keeps_its_full_length_as_a_line() {
+        let limits = Limits::new(&DetectParams::default(), 1.0);
+        let spot = |runs: Vec<Run>| Component {
+            area: runs.iter().map(Run::len).sum(),
+            bounding_box: BoundingBox::of_runs(&runs).unwrap(),
+            runs,
+            peak: 10.0,
+        };
+        let up = Polarity::DensityUp;
+        let scratch = limits
+            .spot_region(&spot(rectangle(5, 5, 300, 3)), up)
+            .expect("a long straight spot is a scratch");
+        assert_eq!(scratch.class, DefectClass::Scratch(ScratchKind::Base));
+        assert_eq!(scratch.area, 900);
+        assert!(
+            limits
+                .spot_region(&spot(rectangle(5, 5, 20, 3)), up)
+                .is_none()
+        );
+        assert!(
+            limits
+                .spot_region(&spot(rectangle(5, 5, 4, 4)), up)
+                .is_some()
+        );
     }
 }

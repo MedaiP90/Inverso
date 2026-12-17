@@ -47,6 +47,10 @@ pub(crate) struct Features {
     pub shape: f32,
     /// `f_a`: alignment of a scratch with the film axis; 0 for the others.
     pub axis: f32,
+    /// `f_l`: length of a line, from 0 at the texture line length to 1 at
+    /// the full line length; 0 for dust. Grain or texture rarely makes a
+    /// line that long.
+    pub length: f32,
 }
 
 /// Measures the features of the regions of one frame.
@@ -84,7 +88,9 @@ impl FeatureMeter<'_> {
 
         let z_map = candidates.z_maps.get(region.polarity);
         let mut core_z: Vec<f32> = core.pixels().map(|(x, y)| z_map.get(x, y)).collect();
-        let contrast_z = median_of(&mut core_z).unwrap_or(0.0);
+        let contrast_z = median_of(&mut core_z)
+            .unwrap_or(0.0)
+            .max(region.line_z.unwrap_or(0.0));
         let peak = inside
             .pixels()
             .map(|(x, y)| z_map.get(x, y))
@@ -106,8 +112,10 @@ impl FeatureMeter<'_> {
         let sigma = candidates
             .sigma
             .get(center.center_x as usize, center.center_y as usize);
-        let texture_ratio =
-            high_pass_rms(&candidates.d_w, window, &background, texture_radius) / sigma;
+        // The same small-box high-pass as the noise model: 1 on grain.
+        let texture_ratio = high_pass_rms(&candidates.d_w, window, &background, texture_radius)
+            * candidates.grain_factor
+            / sigma;
 
         Features {
             contrast: (contrast_z / FULL_CONTRAST_Z).clamp(0.0, 1.0),
@@ -124,6 +132,11 @@ impl FeatureMeter<'_> {
             context: self.context(region, contrast),
             shape: self.shape(region),
             axis: self.axis(region),
+            length: region.length_px.map_or(0.0, |length| {
+                let short = self.params.short_line_length_px * self.scale;
+                let long = self.params.full_line_length_px * self.scale;
+                ((length - short) / (long - short)).clamp(0.0, 1.0)
+            }),
         }
     }
 
@@ -562,7 +575,7 @@ mod tests {
             0.7 + disc + 0.01 * random.gaussian()
         });
         let params = DetectParams::default();
-        let candidates = Candidates::find(&image, &base, 6000, 4000, &params);
+        let candidates = Candidates::find(&image, &base, FilmAxis::Horizontal, 6000, 4000, &params);
         let regions = extract_regions(&candidates, &params, 1.0);
         let dust: Vec<&Region> = regions
             .iter()
@@ -619,6 +632,7 @@ mod tests {
             runs,
             length_px: Some(300.0),
             fit_residual_px: 0.0,
+            line_z: None,
         }
     }
 

@@ -127,7 +127,7 @@ pub fn write_debug_images(
         )?;
     }
 
-    let features: [(&str, FeatureValue); 8] = [
+    let features: [(&str, FeatureValue); 9] = [
         ("contrast", |f| f.contrast),
         ("neutrality", |f| f.neutrality.unwrap_or(0.0)),
         ("isolation", |f| f.isolation),
@@ -136,6 +136,7 @@ pub fn write_debug_images(
         ("context", |f| f.context),
         ("shape", |f| f.shape),
         ("axis", |f| f.axis),
+        ("length", |f| f.length),
     ];
     for (name, value) in features {
         let regions = detection

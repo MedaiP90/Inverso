@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use inverso_core::{FilmBase, LinearImage};
 
+use super::FilmAxis;
 use super::background::Background;
 use super::density::{Density, PerPolarity, Polarity};
 use super::lines::{LineCandidate, line_candidates};
@@ -21,8 +22,12 @@ pub(crate) struct Candidates {
     pub density: Density,
     pub d_w: Plane,
     pub background: Background,
-    /// Noise `σ_w` at the background level of each pixel.
+    /// Noise `σ_w` at the background level of each pixel, calibrated on
+    /// the residual of the flat blocks.
     pub sigma: Plane,
+    /// The calibration factor of `sigma`: the small-box high-pass of the
+    /// noise model sees `sigma / grain_factor` on grain.
+    pub grain_factor: f32,
     pub z_maps: PerPolarity<Plane>,
     pub spots: PerPolarity<Vec<Component>>,
     pub lines: PerPolarity<Vec<LineCandidate>>,
@@ -35,17 +40,27 @@ impl Candidates {
     pub(crate) fn find(
         image: &LinearImage,
         base: &FilmBase,
+        film_axis: FilmAxis,
         scan_width: usize,
         scan_height: usize,
         params: &DetectParams,
     ) -> Self {
-        Self::find_timed(image, base, scan_width, scan_height, params, |_, _| {})
+        Self::find_timed(
+            image,
+            base,
+            film_axis,
+            scan_width,
+            scan_height,
+            params,
+            |_, _| {},
+        )
     }
 
     /// [`Self::find`] that gives the time of each step to `record`.
     fn find_timed(
         image: &LinearImage,
         base: &FilmBase,
+        film_axis: FilmAxis,
         scan_width: usize,
         scan_height: usize,
         params: &DetectParams,
@@ -67,6 +82,8 @@ impl Candidates {
         let radius = scaled_px(params.background_radius_quarter_px, scale);
         let background = Background::estimate(&d_w, radius);
         let sigma = background.sigma_map(&noise);
+        let grain_factor = background.grain_factor(&d_w, &sigma, noise.flat_blocks());
+        let sigma = sigma.map(|value| value * grain_factor);
         let z_maps = PerPolarity::from_fn(|polarity| background.z_map(&d_w, &sigma, polarity));
         timed("background and z-maps", start);
 
@@ -91,7 +108,7 @@ impl Candidates {
         timed("spot candidates", start);
 
         let start = Instant::now();
-        let lines = line_candidates(&d_w, &sigma, &z_maps, &noise, params, scale);
+        let lines = line_candidates(&d_w, &sigma, &z_maps, &noise, film_axis, params, scale);
         timed("line candidates", start);
 
         Self {
@@ -99,6 +116,7 @@ impl Candidates {
             d_w,
             background,
             sigma,
+            grain_factor,
             z_maps,
             spots,
             lines,
@@ -117,7 +135,14 @@ mod tests {
         let mut random = Random::new(41);
         let image = negative(160, 120, &base, |_, _, _| 0.7 + 0.01 * random.gaussian());
         // A tile of a 24 MP scan: no candidates on grain alone.
-        let found = Candidates::find(&image, &base, 6000, 4000, &DetectParams::default());
+        let found = Candidates::find(
+            &image,
+            &base,
+            FilmAxis::Horizontal,
+            6000,
+            4000,
+            &DetectParams::default(),
+        );
         assert!(found.spots.up.is_empty() && found.spots.down.is_empty());
         assert!(found.lines.up.is_empty() && found.lines.down.is_empty());
     }
@@ -142,6 +167,7 @@ mod tests {
         let found = Candidates::find_timed(
             &image,
             &base,
+            FilmAxis::Horizontal,
             6000,
             4000,
             &DetectParams::default(),

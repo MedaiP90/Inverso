@@ -25,6 +25,7 @@ struct Weights {
     sharpness: f32,
     shape: f32,
     axis: f32,
+    length: f32,
     /// Subtracted.
     texture: f32,
     /// Subtracted.
@@ -44,6 +45,7 @@ const DUST: Weights = Weights {
     sharpness: 1.0,
     shape: 1.0,
     axis: 0.0,
+    length: 0.0,
     texture: 2.0,
     context: 1.5,
     bias: 4.0,
@@ -57,6 +59,7 @@ const HAIR: Weights = Weights {
     sharpness: 0.5,
     shape: 2.0,
     axis: 0.0,
+    length: 2.0,
     texture: 1.5,
     context: 1.0,
     bias: 3.5,
@@ -69,10 +72,15 @@ const SCRATCH: Weights = Weights {
     isolation: 1.0,
     sharpness: 1.0,
     shape: 2.0,
-    axis: 1.5,
+    // Transport scratches run along the film; straight lines across it
+    // are mostly image detail (grass, wires). The bias grows by the same
+    // amount as this weight (from 1.5 and 3.0), so an aligned line keeps its
+    // score and an off-axis line loses.
+    axis: 4.5,
+    length: 2.0,
     texture: 1.0,
     context: 0.5,
-    bias: 3.0,
+    bias: 6.0,
     gate: 0.4,
 };
 
@@ -140,6 +148,7 @@ impl ScoreRule {
             + w.sharpness * features.sharpness
             + w.shape * features.shape
             + w.axis * features.axis
+            + w.length * features.length
             - w.texture * texture
             - w.context * features.context
             - w.bias;
@@ -161,6 +170,7 @@ mod tests {
             context: 0.0,
             shape: 0.8,
             axis: 0.0,
+            length: 0.0,
         }
     }
 

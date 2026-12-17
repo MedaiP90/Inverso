@@ -116,8 +116,10 @@ fn low_density_cells(
         .collect()
 }
 
-/// Removes each group of parallel hairs that are near each other. A real
-/// hair of a person is often in such a group; a hair on the film is alone.
+/// Removes each group of parallel hairs of a similar length that are near
+/// each other. A real hair of a person is often in such a group; a hair on
+/// the film is alone. Short texture lines next to a long hair on the film
+/// do not make a group with it.
 ///
 /// The rule uses all hair candidates before the score, so it does not
 /// change with the sensitivity.
@@ -148,7 +150,13 @@ pub(crate) fn reject_parallel_hairs(regions: &mut Vec<Region>, params: &DetectPa
     let is_neighbor = |a: usize, b: usize| {
         let (first, second) = (&regions[hairs[a]], &regions[hairs[b]]);
         let angle = (angles[a] - angles[b]).rem_euclid(180.0);
+        let lengths = (
+            first.length_px.unwrap_or(0.0),
+            second.length_px.unwrap_or(0.0),
+        );
+        let ratio = lengths.0.max(lengths.1) / lengths.0.min(lengths.1).max(1.0);
         angle.min(180.0 - angle) <= params.parallel_angle_deg
+            && ratio <= params.parallel_length_ratio
             && first.bounding_box.is_near(&second.bounding_box, distance)
             && runs_overlap(&grown[a], &second.runs)
     };
@@ -188,21 +196,26 @@ mod tests {
 
     /// Horizontal hair of 300 × 10 px at row `top`.
     fn hair(top: u32) -> Region {
+        hair_of_length(top, 300)
+    }
+
+    fn hair_of_length(top: u32, length: u32) -> Region {
         let runs: Vec<Run> = (top..top + 10)
             .map(|y| Run {
                 y,
                 x_start: 100,
-                x_end: 400,
+                x_end: 100 + length,
             })
             .collect();
         Region {
             class: DefectClass::Hair,
             polarity: Polarity::DensityUp,
-            area: 3000,
+            area: 10 * length as usize,
             bounding_box: BoundingBox::of_runs(&runs).unwrap(),
             runs,
-            length_px: Some(300.0),
+            length_px: Some(length as f32),
             fit_residual_px: 3.0,
+            line_z: None,
         }
     }
 
@@ -217,5 +230,17 @@ mod tests {
         let mut two = vec![hair(100), hair(125), hair(400)];
         reject_parallel_hairs(&mut two, &params, 1.0);
         assert_eq!(two.len(), 3);
+    }
+
+    #[test]
+    fn a_long_hair_next_to_short_lines_is_kept() {
+        let params = DetectParams::default();
+        let mut regions = vec![
+            hair_of_length(100, 1200),
+            hair_of_length(125, 80),
+            hair_of_length(150, 80),
+        ];
+        reject_parallel_hairs(&mut regions, &params, 1.0);
+        assert_eq!(regions.len(), 3);
     }
 }

@@ -45,11 +45,15 @@ pub enum MarkKind {
     Added,
 }
 
-/// One disc of the mask in image pixels.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// One spot of the mask in image pixels: a disc, or the pixels of a
+/// detected region with the disc around it.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Mark {
     pub center: Point,
     pub radius: f32,
+    /// The pixels of the spot; empty for a disc. A hair or a scratch is
+    /// long and thin, so a disc would cover much more than the repair.
+    pub pixels: Vec<Rectangle>,
     pub kind: MarkKind,
     /// A short name next to the mark, for example the defect class.
     pub label: Option<&'static str>,
@@ -219,6 +223,23 @@ impl canvas::Program<DustEvent> for DustOverlay {
                 }
             })
         };
+        // The pixels of a mark, or its smallest disc if they are too small
+        // to see at this zoom.
+        let marks = |marks: &mut dyn Iterator<Item = &Mark>| {
+            Path::new(|builder| {
+                for mark in marks {
+                    if mark.pixels.is_empty() || mark.radius * scale < MIN_MARK_RADIUS {
+                        let radius = (mark.radius * scale).max(MIN_MARK_RADIUS);
+                        builder.circle(to_screen(mark.center), radius);
+                        continue;
+                    }
+                    for pixels in &mark.pixels {
+                        let size = Size::new(pixels.width * scale, pixels.height * scale);
+                        builder.rectangle(to_screen(pixels.position()), size);
+                    }
+                }
+            })
+        };
         let mut geometry = Vec::new();
         if !self.shown.is_empty() {
             geometry.push(self.cache.draw(renderer, bounds.size(), |frame| {
@@ -226,23 +247,23 @@ impl canvas::Program<DustEvent> for DustOverlay {
                     if !self.shows(kind) {
                         continue;
                     }
-                    let path = discs(
-                        &mut self
-                            .marks
-                            .iter()
-                            .filter(|mark| mark.kind == kind)
-                            .map(|mark| (mark.center, mark.radius)),
-                    );
+                    let path = marks(&mut self.marks.iter().filter(|mark| mark.kind == kind));
                     paint(frame, &path, kind);
                 }
                 for mark in self.marks.iter().filter(|mark| self.shows(mark.kind)) {
                     let Some(label) = mark.label else { continue };
-                    let radius = (mark.radius * scale).max(MIN_MARK_RADIUS);
-                    let center = to_screen(mark.center);
+                    // At the top right of the mark, out of the way of the defect.
+                    let corner = match mark.pixels.iter().copied().reduce(|a, b| a.union(&b)) {
+                        Some(bounds) => to_screen(Point::new(bounds.x + bounds.width, bounds.y)),
+                        None => {
+                            let radius = (mark.radius * scale).max(MIN_MARK_RADIUS);
+                            let center = to_screen(mark.center);
+                            Point::new(center.x + radius, center.y - radius)
+                        }
+                    };
                     frame.fill_text(canvas::Text {
                         content: label.to_owned(),
-                        // At the top right of the disc, out of the way of the defect.
-                        position: Point::new(center.x + radius, center.y - radius - LABEL_SIZE),
+                        position: Point::new(corner.x, corner.y - LABEL_SIZE),
                         color: Color::WHITE,
                         size: LABEL_SIZE.into(),
                         font: MONO,

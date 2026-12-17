@@ -186,6 +186,8 @@ Grain noise changes with the channel and with the density level. One global valu
 
 The result is `σ_c(D)` for each channel, and `σ_w(D)` for `D_w`.
 
+> **Changed (D-163).** The 5 × 5 high-pass sees only a part of clumped grain. `σ_w` is multiplied by the grain factor: the robust spread of `(D_w − background median) / σ_w` on the flat blocks, at least 1.
+
 ### 6.3 Background
 
 A single median filter with a large radius makes false residuals at real corners and thin lines. The detector uses two estimators and keeps only the residual that both agree on.
@@ -232,6 +234,8 @@ Half resolution, for speed.
 
 > **Changed (D-154).** The Frangi structure term is not used: the ridge strength `σ² |λ2|` times the blob factor is divided by its own noise, measured on the flat noise blocks for each scale. `z_line = min(ridge z, z)` with the z-map of 6.4.
 
+> **Changed (D-163).** An oriented line filter adds the mean of the z-map along segments near the film axis (62 px, ±15°, two band widths, both halves of the segment must see the line). `z_line = max(min(ridge z, z), oriented z)`. A thin scratch on grain is weak in each pixel, but its mean along the segment is strong.
+
 Thin scratches of 1 px may be weak at half resolution. This is a known limit. The parameter `line_full_res` (default off) runs this step at full resolution.
 
 ### 6.7 Region extraction
@@ -245,6 +249,8 @@ Thin scratches of 1 px may be weak at half resolution. This is a known limit. Th
    - **Hair**: from the line mask, length ≥ 60 px, curvature allowed.
    - **Scratch**: from the line mask, length ≥ 100 px, straight (line fit residual < 1.5 px).
    - **Scratch kind**: `DensityDown` gives `Emulsion`. `DensityUp` gives `Base`.
+
+> **Changed (D-162).** A thin line on grain is often too weak for the ridge filter of 6.6, but the spot mask holds all its length. A spot component that no line component holds and that has an elongation of 3 or more is not rejected: it is measured as a line at full resolution and gets the hair and scratch rules above. Without this, only the round parts of the line stay, as dust, and the repair leaves the rest of the line.
 
 ### 6.8 Credibility map
 
@@ -272,6 +278,8 @@ All features are measured inside a box around the region. The box is 3 × the re
 | Axis alignment | `f_a` | Scratch only. 1.0 if the line is within ±3° of the film axis, falls to 0 at ±15°. |
 
 > **Changed (D-156, D-158).** The film axis is an input of `detect_defects`. D-158 gives the exact definitions of `f_i`, `f_s`, `f_t`, `f_c` and `f_shape`.
+
+> **Changed (D-163).** `f_z` of a line is the larger of the core median and the 75th percentile of `z_line` along the line. `f_t` uses the grain factor of 6.2. New feature `f_len` (hair and scratch): `clamp((L − 300 px) / (1000 px − 300 px), 0, 1)`.
 
 ### 7.2 Score formula
 
@@ -305,6 +313,8 @@ Each class uses a gated logistic score:
 
 These weights are a start. Tune them with the synthetic test set (section 11).
 
+> **Changed (D-163).** Scratch: `f_a` 4.5 and `b` + 3.0, so only off-axis lines lose. Hair and scratch: `f_len` 2.0.
+
 ### 7.4 Hard cases
 
 | Case | Film types | Rule |
@@ -319,6 +329,8 @@ These weights are a start. Tune them with the synthetic test set (section 11).
 If more than 40% of the candidates in a frame fail because of `f_t`, set `HighTextureFrame`.
 
 > **Changed (D-157, D-158).** The star field area is a grid of 512 px cells. The parallel hair rule runs before the score, on hairs within 10° of each other.
+
+> **Changed (D-163).** A parallel neighbor counts only if the longer line is at most 3 times the shorter: a long scratch next to short branch lines stays.
 
 ---
 
@@ -460,6 +472,7 @@ This target is a guideline, not a hard limit. A time near 2 s is acceptable. The
 | Background (quarter resolution) | 0.1 s |
 | Spot top-hats (full resolution) | 0.6 s |
 | Hessian line filter (half resolution) | 0.5 s |
+| Oriented line filter (D-163) | 0.75 s (measured) |
 | Regions, features, score | 0.3 s |
 | Dark-field alignment and map | 0.3 s |
 

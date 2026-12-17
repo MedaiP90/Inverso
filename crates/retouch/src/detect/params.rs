@@ -23,6 +23,10 @@ pub(crate) struct DetectParams {
     pub line_z_low: f32,
     /// Runs the line filter at full resolution, for 1 px scratches.
     pub line_full_res: bool,
+    /// Largest angle of the oriented line filter from the film axis.
+    pub oriented_max_angle_deg: f32,
+    /// Segment length of the oriented line filter.
+    pub oriented_length_px: f32,
     /// Smallest region area.
     pub min_area_px: f32,
     /// Largest area of a spot component (about 34 px diameter).
@@ -37,6 +41,10 @@ pub(crate) struct DetectParams {
     pub feature_box_min_px: f32,
     /// Radius of the box mean of the texture high-pass.
     pub texture_radius_px: f32,
+    /// Line length above which the length feature starts.
+    pub short_line_length_px: f32,
+    /// Line length that gives the full length feature.
+    pub full_line_length_px: f32,
     /// Distance from the region in which the context feature looks for
     /// background gradients.
     pub context_reach_px: f32,
@@ -62,6 +70,8 @@ pub(crate) struct DetectParams {
     pub parallel_distance_px: f32,
     /// Largest angle between two hairs that are parallel.
     pub parallel_angle_deg: f32,
+    /// Largest length ratio of two hairs in one parallel group.
+    pub parallel_length_ratio: f32,
     /// Part of the scored regions that must fail because of texture to
     /// flag a frame with high texture.
     pub high_texture_fraction: f32,
@@ -80,6 +90,8 @@ impl Default for DetectParams {
             line_z_high: 5.0,
             line_z_low: 3.0,
             line_full_res: false,
+            oriented_max_angle_deg: 15.0,
+            oriented_length_px: 62.0,
             min_area_px: 4.0,
             max_spot_area_px: 900.0,
             max_dust_elongation: 3.0,
@@ -88,6 +100,8 @@ impl Default for DetectParams {
             scratch_max_fit_residual_px: 1.5,
             feature_box_min_px: 32.0,
             texture_radius_px: 3.0,
+            short_line_length_px: 300.0,
+            full_line_length_px: 1000.0,
             context_reach_px: 10.0,
             neutrality_c_max: 0.35,
             axis_full_deg: 3.0,
@@ -99,6 +113,7 @@ impl Default for DetectParams {
             parallel_group_size: 3,
             parallel_distance_px: 20.0,
             parallel_angle_deg: 10.0,
+            parallel_length_ratio: 3.0,
             high_texture_fraction: 0.4,
         }
     }

@@ -1670,9 +1670,10 @@ impl State {
             return;
         };
         let manual = &frame.overrides.manual_dust;
-        let mark = |disc: inverso_engine::Disc, kind, label| Mark {
+        let mark = |disc: inverso_engine::Disc, pixels, kind, label| Mark {
             center: Point::new(disc.x, disc.y),
             radius: disc.radius,
+            pixels,
             kind,
             label,
         };
@@ -1680,12 +1681,24 @@ impl State {
         let detected = spots
             .detected(&manual.removed)
             .into_iter()
-            .filter(|&(_, _, repaired)| repaired)
-            .map(|(disc, class, _)| mark(disc, MarkKind::Detected, class_label(class)));
+            .filter(|spot| spot.repaired)
+            .map(|spot| {
+                let pixels = spot
+                    .pixels
+                    .iter()
+                    .map(|p| Rectangle::new(Point::new(p.x, p.y), Size::new(p.width, p.height)))
+                    .collect();
+                mark(
+                    spot.disc,
+                    pixels,
+                    MarkKind::Detected,
+                    class_label(spot.class),
+                )
+            });
         let added = manual
             .added
             .iter()
-            .map(|spot| mark(spots.disc(spot), MarkKind::Added, None));
+            .map(|spot| mark(spots.disc(spot), Vec::new(), MarkKind::Added, None));
         let marks = detected.chain(added).collect();
         self.dust_overlay.set_marks(marks);
     }

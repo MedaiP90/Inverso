@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use inverso_core::NormRect;
 use inverso_project::{DustSpot, Frame, Roll};
-use inverso_retouch::{DefectClass, DefectFlag, Disc, DustMask, inpaint};
+use inverso_retouch::{DefectClass, DefectFlag, Disc, DustMask, Run, inpaint};
 
 use crate::params::effective_params;
 use crate::pipeline::Rendered;
@@ -65,10 +65,9 @@ pub struct DustSpots {
 }
 
 impl DustSpots {
-    /// A disc around each automatically detected region, with its class,
-    /// and `true` if the region is repaired or `false` if one of the
-    /// `removed` spots of the user drops it.
-    pub fn detected(&self, removed: &[DustSpot]) -> Vec<(Disc, DefectClass, bool)> {
+    /// The automatically detected regions, each with its pixels and a disc
+    /// around it, and whether a `removed` spot of the user drops it.
+    pub fn detected(&self, removed: &[DustSpot]) -> Vec<DetectedSpot> {
         let removed: Vec<Disc> = removed.iter().map(|s| self.mapping.disc(s)).collect();
         self.mask
             .spots
@@ -82,8 +81,16 @@ impl DustSpots {
                     y: bounds.top as f32 + height / 2.0,
                     radius: width.hypot(height) / 2.0,
                 };
-                let repaired = !DustMask::is_removed(spot, &removed);
-                (self.mapping.to_full(disc), spot.class, repaired)
+                DetectedSpot {
+                    disc: self.mapping.to_full(disc),
+                    pixels: spot
+                        .runs
+                        .iter()
+                        .map(|run| self.mapping.run_rect(run))
+                        .collect(),
+                    class: spot.class,
+                    repaired: !DustMask::is_removed(spot, &removed),
+                }
             })
             .collect()
     }
@@ -102,6 +109,29 @@ impl DustSpots {
     pub fn spot_at(&self, x: f32, y: f32, radius: f32) -> DustSpot {
         self.mapping.spot(x, y, radius)
     }
+}
+
+/// One automatically detected region of a rendered frame, in pixels of
+/// the frame at full resolution on screen, as [`DustSpots`] gives them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetectedSpot {
+    /// The disc around the region.
+    pub disc: Disc,
+    /// The pixels of the region, as rectangles. A hair or a scratch is
+    /// long and thin, so only these show its shape.
+    pub pixels: Vec<PixelRect>,
+    pub class: DefectClass,
+    /// `false` if a removed spot of the user drops the region.
+    pub repaired: bool,
+}
+
+/// Rectangle in pixel coordinates of the image.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct PixelRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -234,6 +264,22 @@ impl SpotMapping {
             x,
             y,
             radius: disc.radius / self.scale,
+        }
+    }
+
+    /// The pixels of a mask run of the rendered frame, in full-resolution
+    /// pixels of the frame on screen.
+    fn run_rect(&self, run: &Run) -> PixelRect {
+        let (x0, y0) = self.orient(run.x_start as f32 / self.scale, run.y as f32 / self.scale);
+        let (x1, y1) = self.orient(
+            run.x_end as f32 / self.scale,
+            (run.y + 1) as f32 / self.scale,
+        );
+        PixelRect {
+            x: x0.min(x1),
+            y: y0.min(y1),
+            width: (x1 - x0).abs(),
+            height: (y1 - y0).abs(),
         }
     }
 
@@ -408,6 +454,27 @@ mod tests {
     }
 
     #[test]
+    fn a_mask_run_turns_with_the_frame() {
+        // Two rendered pixels at the top left are 4 × 2 full pixels; a
+        // quarter turn makes them a 2 × 4 column at the top right.
+        let run = Run {
+            y: 0,
+            x_start: 0,
+            x_end: 2,
+        };
+        let rect = tall_crop_mapping(false, 1).run_rect(&run);
+        assert_eq!(
+            rect,
+            PixelRect {
+                x: 98.0,
+                y: 0.0,
+                width: 2.0,
+                height: 4.0
+            }
+        );
+    }
+
+    #[test]
     fn a_spot_from_the_brush_maps_back_to_the_same_disc() {
         // A tall crop of a 200 × 100 scan: 60 × 80 crop pixels, rendered
         // at half size.
@@ -469,7 +536,7 @@ mod tests {
 
     #[test]
     fn the_render_spots_mark_the_removed_ones() {
-        use inverso_retouch::{BoundingBox, DustCandidate, Run};
+        use inverso_retouch::{BoundingBox, DustCandidate};
 
         let rendered = rendered(speckled());
         let mapping = SpotMapping::new((SIZE, SIZE), None, false, 0, &rendered);
@@ -497,12 +564,26 @@ mod tests {
 
         let detected = spots.detected(&[]);
         assert_eq!(detected.len(), 1);
-        let (disc, class, repaired) = detected[0];
+        let DetectedSpot {
+            disc,
+            ref pixels,
+            class,
+            repaired,
+        } = detected[0];
         assert!(repaired);
         assert_eq!(class, DefectClass::Dust);
         assert_eq!((disc.x, disc.y), (40.5, 60.5));
+        assert_eq!(
+            pixels,
+            &[PixelRect {
+                x: 39.0,
+                y: 60.0,
+                width: 3.0,
+                height: 1.0
+            }]
+        );
 
         let removed = spots.spot_at(disc.x, disc.y, 1.0);
-        assert!(!spots.detected(&[removed])[0].2);
+        assert!(!spots.detected(&[removed])[0].repaired);
     }
 }

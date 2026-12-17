@@ -5,7 +5,7 @@ use rayon::slice::ParallelSliceMut;
 
 use super::density::{PerPolarity, Polarity};
 use super::morph::{Octagon, closing, opening};
-use super::noise::NoiseModel;
+use super::noise::{Block, NoiseModel, robust_sigma};
 use super::plane::Plane;
 
 /// The background is estimated at quarter resolution.
@@ -52,6 +52,27 @@ impl Background {
         self.median
             .map(|level| noise.sigma_w(level))
             .upsample(FACTOR, self.width, self.height)
+    }
+
+    /// How much wider the residual on the flat `blocks` spreads than
+    /// `sigma` says; at least 1. Film grain is clumped over more pixels
+    /// than the high-pass of the noise model sees, so that `σ` is too low
+    /// and every `z` too high.
+    pub(crate) fn grain_factor(&self, d_w: &Plane, sigma: &Plane, blocks: &[Block]) -> f32 {
+        let (quarter_width, quarter_height) = (self.median.width(), self.median.height());
+        let mut values: Vec<f32> = blocks
+            .iter()
+            .flat_map(|block| block.pixels(2))
+            .map(|(x, y)| {
+                let level = self.median.get(
+                    (x / FACTOR).min(quarter_width - 1),
+                    (y / FACTOR).min(quarter_height - 1),
+                );
+                (d_w.get(x, y) - level) / sigma.get(x, y)
+            })
+            .filter(|value| value.is_finite())
+            .collect();
+        robust_sigma(&mut values).map_or(1.0, |factor| factor.max(1.0))
     }
 
     /// Residual of `polarity` in units of the local noise `sigma`:
