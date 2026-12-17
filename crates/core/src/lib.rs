@@ -24,20 +24,21 @@ pub use color::Matrix3;
 pub use corrections::{Corrections, EXPOSURE_RANGE, WHITE_BALANCE_RANGE};
 pub use defects::{ClassSettings, DefectSettings, Sensitivity};
 pub use density::{
-    DensityError, DensityHistogram, DensityRange, EndPointPercentiles, density, normalize,
+    DensityError, DensityHistogram, DensityRange, EndPointPercentiles, MIN_TRANSMISSION, density,
+    normalize,
 };
 pub use film_base::{
     DEFAULT_BASE_PERCENTILE, FAR_BASE_DENSITY, FilmBase, FilmBaseError, frame_sample_in_rect,
     frame_sample_percentile,
 };
 pub use film_type::FilmType;
-pub use flat_field::{FlatField, FlatFieldError};
+pub use flat_field::{FlatField, FlatFieldError, MIN_FLAT_DIVISOR};
 pub use image::{CHANNELS, CameraImage, ImageError, LinearImage};
 pub use negative::NegativeParams;
 pub use output::{OutputColorSpace, OutputTransform};
-pub use resample::{NormRect, crop_rotate, downscale, orient, orient_pixels};
+pub use resample::{CropGeometry, NormRect, crop_rotate, downscale, orient, orient_pixels};
 pub use slide::{
     MIN_SLIDE_VALUE, SLIDE_BLACK_PERCENTILE, gray_world, levels, log_values, rebase_slide_points,
-    slide_end_points,
+    slide_end_points, slide_levels,
 };
 pub use tone_curve::{CurvePoint, FilmicCurve, ToneCurve, ToneLut};

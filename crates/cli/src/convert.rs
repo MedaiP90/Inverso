@@ -82,6 +82,9 @@ pub fn run(
     if report.cancelled {
         eprintln!("cancelled: the other frames were not converted");
     }
+    if let Some(notice) = &report.gpu_notice {
+        eprintln!("{}", notice.text());
+    }
     print_frames_to_check(&roll);
     Ok(if report.failures.is_empty() && !report.cancelled {
         Outcome::Complete

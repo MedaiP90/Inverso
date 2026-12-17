@@ -81,17 +81,21 @@ impl Analyzed {
 }
 
 impl State {
-    /// Starts the analysis of `roll` in the background.
-    pub fn start(roll: Roll) -> (Self, Task<Message>) {
+    /// Starts the analysis of `roll` with `engine` in the background.
+    pub fn start(roll: Roll, engine: Engine) -> (Self, Task<Message>) {
         let cancel = Arc::new(AtomicBool::new(false));
-        Self::run(analyze(roll, Arc::clone(&cancel)), cancel, false)
+        Self::run(analyze(roll, engine, Arc::clone(&cancel)), cancel, false)
     }
 
-    /// Renders the thumbnails of the analyzed `roll` of an opened project in
-    /// the background. The analysis does not run again.
-    pub fn open(roll: Roll) -> (Self, Task<Message>) {
+    /// Renders the thumbnails of the analyzed `roll` of an opened project
+    /// with `engine` in the background. The analysis does not run again.
+    pub fn open(roll: Roll, engine: Engine) -> (Self, Task<Message>) {
         let cancel = Arc::new(AtomicBool::new(false));
-        Self::run(render_thumbnails(roll, Arc::clone(&cancel)), cancel, true)
+        Self::run(
+            render_thumbnails(roll, engine, Arc::clone(&cancel)),
+            cancel,
+            true,
+        )
     }
 
     fn run(
@@ -169,10 +173,14 @@ impl State {
 /// Runs the analysis on its own thread, because the CPU work must not block
 /// the async executor of the window. The stream gives the progress and ends
 /// with [`Event::Done`].
-pub fn analyze(mut roll: Roll, cancel: Arc<AtomicBool>) -> impl Stream<Item = Event> {
+pub fn analyze(
+    mut roll: Roll,
+    engine: Engine,
+    cancel: Arc<AtomicBool>,
+) -> impl Stream<Item = Event> {
     let (sender, receiver) = mpsc::unbounded();
     thread::spawn(move || {
-        let result = Engine::default().analyze(
+        let result = engine.analyze(
             &mut roll,
             Some(THUMBNAIL_LONG_SIDE),
             // The send fails only when the screen is closed: then nobody
@@ -191,10 +199,13 @@ pub fn analyze(mut roll: Roll, cancel: Arc<AtomicBool>) -> impl Stream<Item = Ev
 /// Renders a thumbnail of each frame of the analyzed `roll` on its own
 /// thread. A frame that cannot render, for example because its scan file is
 /// missing, becomes a frame error; the other frames continue.
-pub fn render_thumbnails(roll: Roll, cancel: Arc<AtomicBool>) -> impl Stream<Item = Event> {
+pub fn render_thumbnails(
+    roll: Roll,
+    engine: Engine,
+    cancel: Arc<AtomicBool>,
+) -> impl Stream<Item = Event> {
     let (sender, receiver) = mpsc::unbounded();
     thread::spawn(move || {
-        let engine = Engine::default();
         let total = roll.frames.len();
         let mut thumbnails = Vec::new();
         let mut failures = Vec::new();
@@ -229,16 +240,16 @@ pub fn render_thumbnails(roll: Roll, cancel: Arc<AtomicBool>) -> impl Stream<Ite
 pub type Rerendered = (usize, u64, Result<image::Handle, String>);
 
 /// Renders the thumbnails of `frames` (frame index and edit generation)
-/// again on its own thread, one frame after the other. A set `cancel` stops
-/// it before the next frame.
+/// again with `engine` on its own thread, one frame after the other. A set
+/// `cancel` stops it before the next frame.
 pub fn rerender_thumbnails(
     roll: Roll,
     frames: Vec<(usize, u64)>,
+    engine: Engine,
     cancel: Arc<AtomicBool>,
 ) -> impl Stream<Item = Rerendered> {
     let (sender, receiver) = mpsc::unbounded();
     thread::spawn(move || {
-        let engine = Engine::default();
         for (index, generation) in frames {
             if cancel.load(Ordering::Relaxed) {
                 return;
@@ -325,7 +336,7 @@ mod tests {
         let roll = synthetic_roll(&dir);
 
         let events: Vec<Event> =
-            block_on(analyze(roll, Arc::new(AtomicBool::new(false))).collect());
+            block_on(analyze(roll, Engine::default(), Arc::new(AtomicBool::new(false))).collect());
 
         let (last, progress) = events.split_last().unwrap();
         assert!(
@@ -348,7 +359,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let roll = synthetic_roll(&dir);
 
-        let events: Vec<Event> = block_on(analyze(roll, Arc::new(AtomicBool::new(true))).collect());
+        let events: Vec<Event> =
+            block_on(analyze(roll, Engine::default(), Arc::new(AtomicBool::new(true))).collect());
 
         assert!(matches!(events.as_slice(), [Event::Done(Err(_))]));
         std::fs::remove_dir_all(dir).unwrap();
@@ -358,16 +370,28 @@ mod tests {
     fn missing_scan_file_on_open_is_a_frame_error() {
         let dir = std::env::temp_dir().join(format!("inverso-app-open-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let events: Vec<Event> =
-            block_on(analyze(synthetic_roll(&dir), Arc::new(AtomicBool::new(false))).collect());
+        let events: Vec<Event> = block_on(
+            analyze(
+                synthetic_roll(&dir),
+                Engine::default(),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .collect(),
+        );
         let Some(Event::Done(Ok(analyzed))) = events.last() else {
             panic!("the analysis must give a roll: {events:?}");
         };
         let mut roll = analyzed.roll.clone();
         roll.frames[1].source = dir.join("missing.tif");
 
-        let events: Vec<Event> =
-            block_on(render_thumbnails(roll.clone(), Arc::new(AtomicBool::new(false))).collect());
+        let events: Vec<Event> = block_on(
+            render_thumbnails(
+                roll.clone(),
+                Engine::default(),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .collect(),
+        );
 
         let Some(Event::Done(Ok(opened))) = events.last() else {
             panic!("the open must give the roll: {events:?}");

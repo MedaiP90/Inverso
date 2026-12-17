@@ -5,18 +5,20 @@ use std::path::Path;
 use std::sync::Arc;
 
 use inverso_core::{
-    BwSource, DEFAULT_BASE_PERCENTILE, DefectSettings, DensityError, DensityHistogram,
-    EndPointPercentiles, EndPoints, FilmBase, FlatField, LinearImage, MIN_SLIDE_VALUE, Matrix3,
-    NegativeParams, NormRect, OutputColorSpace, OutputTransform, SLIDE_BLACK_PERCENTILE, ToneLut,
-    crop_rotate, density, downscale, frame_sample_in_rect, frame_sample_percentile, gray_world,
-    levels, log_values, normalize, orient, slide_end_points,
+    BwSource, CropGeometry, DEFAULT_BASE_PERCENTILE, DefectSettings, DensityError,
+    DensityHistogram, EndPointPercentiles, EndPoints, FilmBase, FlatField, LinearImage,
+    MIN_SLIDE_VALUE, Matrix3, NegativeParams, NormRect, OutputColorSpace, OutputTransform,
+    SLIDE_BLACK_PERCENTILE, ToneLut, crop_rotate, density, downscale, frame_sample_in_rect,
+    frame_sample_percentile, gray_world, levels, log_values, normalize, orient, slide_end_points,
 };
+use inverso_gpu::{Conversion, FrameJob, Inversion};
 use inverso_io::TiffOptions;
 use inverso_project::{BwOutput, FilmType, Frame, Roll};
 use inverso_retouch::{DefectMap, DustMask, FilmAxis, detect_defects, write_debug_images};
 
+use crate::backend::{Backend, GpuNotice};
 use crate::defects::{DefectCache, DefectKey, film_axis};
-use crate::dust::{DustSpots, remove_dust};
+use crate::dust::{DustSpots, needs_dust_fill, remove_dust};
 use crate::engine::{Progress, Step};
 use crate::error::{EngineError, FrameError};
 use crate::params::{effective_params, frame_curve, frame_end_points};
@@ -39,6 +41,8 @@ pub struct Rendered {
     pub full_height: usize,
     /// The dust spots of a converted frame; `None` for a negative.
     pub dust: Option<DustSpots>,
+    /// Why the GPU failed, if the CPU made a step of this image instead.
+    pub gpu_notice: Option<GpuNotice>,
 }
 
 impl Rendered {
@@ -54,6 +58,7 @@ impl Rendered {
             full_width,
             full_height,
             dust: None,
+            gpu_notice: None,
         }
     }
 
@@ -72,6 +77,7 @@ impl Rendered {
             full_width,
             full_height,
             dust: self.dust,
+            gpu_notice: self.gpu_notice,
         }
     }
 }
@@ -169,6 +175,14 @@ pub(crate) fn frame_stats(
     })
 }
 
+/// The pixel geometry of the crop of `frame` in a scan of `scan_size`
+/// pixels, or `None` if the frame has no crop.
+fn crop_geometry(roll: &Roll, frame: &Frame, scan_size: (usize, usize)) -> Option<CropGeometry> {
+    let (width, height) = scan_size;
+    let crop = effective_params(roll, frame).crop;
+    crop.map(|(rect, angle_deg)| CropGeometry::new(width, height, rect, angle_deg))
+}
+
 /// Cuts the crop of `frame` (see [`effective_params`]) from `image`, a full scan
 /// at any scale. The crop keeps its shape: only the user turns a frame.
 pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> LinearImage {
@@ -241,6 +255,28 @@ impl Process {
         }
     }
 
+    /// The transform from the tone curve output to the output color space.
+    /// A B&W image has equal channels and needs no camera matrix.
+    pub fn output_transform(self, camera_to_xyz: Matrix3) -> OutputTransform {
+        match self {
+            Self::Gray(_) => OutputTransform::gray(OUTPUT_SPACE),
+            Self::Color | Self::Slide => OutputTransform::new(camera_to_xyz, OUTPUT_SPACE),
+        }
+    }
+
+    /// The first step of the GPU conversion: the density with `film_base`
+    /// for a negative, the levels after `slide_gain` for a slide.
+    fn inversion(self, film_base: FilmBase, camera_to_xyz: Matrix3, slide_gain: f32) -> Inversion {
+        match self {
+            Self::Color => Inversion::Color { film_base },
+            Self::Gray(source) => Inversion::Gray {
+                film_base,
+                weights: source.weights(camera_to_xyz),
+            },
+            Self::Slide => Inversion::Slide { gain: slide_gain },
+        }
+    }
+
     /// The automatic end points of a `histogram` of [`Process::end_point_values`]:
     /// both percentiles for a negative; for a slide the black point `base`
     /// and the high percentile as the white point.
@@ -259,26 +295,40 @@ impl Process {
     }
 }
 
+/// Returns `true` if the conversion values of `frame` depend on its pixels:
+/// a slide with gray world.
+pub(crate) fn needs_frame_image(roll: &Roll, frame: &Frame) -> bool {
+    Process::of(roll) == Process::Slide && effective_params(roll, frame).gray_world
+}
+
 /// Conversion values of `frame`: the manual film base (black point) of the
 /// frame, else the automatic one of `params`, and the end points of
 /// [`frame_end_points`] moved by the corrections of the frame. A slide
 /// frame with gray world gets the white points that make the midtones of
 /// `image` neutral, before the corrections, so the fine white balance
-/// still works on top of it.
+/// still works on top of it. `image` is the frame at its rendered size; it
+/// can be `None` only if [`needs_frame_image`] is `false`.
 pub(crate) fn frame_negative(
     roll: &Roll,
     frame: &Frame,
     params: &NegativeParams,
-    image: &LinearImage,
+    image: Option<&LinearImage>,
 ) -> NegativeParams {
+    debug_assert!(
+        image.is_some() || !needs_frame_image(roll, frame),
+        "the gray world of frame {} needs its image",
+        frame.number
+    );
     let effective = effective_params(roll, frame);
     let end_points = frame_end_points(roll, frame, params);
-    let end_points = match Process::of(roll) {
-        Process::Slide if effective.gray_world => effective
+    let end_points = match (Process::of(roll), image) {
+        (Process::Slide, Some(image)) if effective.gray_world => effective
             .corrections
             .shift_slide_points(&gray_world(image, &end_points)),
-        Process::Slide => effective.corrections.shift_slide_points(&end_points),
-        Process::Color | Process::Gray(_) => effective.corrections.shift_end_points(&end_points),
+        (Process::Slide, _) => effective.corrections.shift_slide_points(&end_points),
+        (Process::Color | Process::Gray(_), _) => {
+            effective.corrections.shift_end_points(&end_points)
+        }
     };
     NegativeParams {
         film_base: effective.film_base.unwrap_or(params.film_base),
@@ -316,11 +366,23 @@ pub(crate) fn convert(
             normalize(&density, &params.end_points)
         }
     };
-    let transform = match process {
-        Process::Gray(_) => OutputTransform::gray(OUTPUT_SPACE),
-        Process::Color | Process::Slide => OutputTransform::new(camera_to_xyz, OUTPUT_SPACE),
-    };
-    transform.render(&normalized, curve)
+    process
+        .output_transform(camera_to_xyz)
+        .render(&normalized, curve)
+}
+
+/// The decoded scan of a frame, before the flat field.
+struct Scan {
+    image: LinearImage,
+    /// Exposure gain of the scan; see [`exposure_gain`].
+    gain: f32,
+    camera_to_xyz: Matrix3,
+}
+
+impl Scan {
+    fn size(&self) -> (usize, usize) {
+        (self.image.width(), self.image.height())
+    }
 }
 
 /// The full-resolution crop of a scan after the flat field.
@@ -331,6 +393,8 @@ struct CroppedScan {
     /// Exposure gain of the scan; see [`exposure_gain`].
     gain: f32,
     camera_to_xyz: Matrix3,
+    /// Why the GPU failed, if the CPU made the crop.
+    gpu_notice: Option<GpuNotice>,
 }
 
 /// Everything that the conversion of a frame needs from an analyzed roll.
@@ -339,6 +403,7 @@ pub(crate) struct Pipeline<'a> {
     params: NegativeParams,
     flat: Option<Arc<FlatField>>,
     defects: &'a DefectCache,
+    backend: &'a Backend,
 }
 
 /// The input of the defect detection of one frame (see
@@ -353,13 +418,15 @@ pub struct DefectScan {
 }
 
 impl<'a> Pipeline<'a> {
-    /// Prepares the conversion with the flat field of the roll and the
-    /// cache of the detected defects. An analysis of another film type
-    /// (color for a B&W roll, or the reverse) counts as no analysis.
+    /// Prepares the conversion with the flat field of the roll, the cache
+    /// of the detected defects, and the `backend` of the pixel steps. An
+    /// analysis of another film type (color for a B&W roll, or the reverse)
+    /// counts as no analysis.
     pub fn new(
         roll: &'a Roll,
         flat: Option<Arc<FlatField>>,
         defects: &'a DefectCache,
+        backend: &'a Backend,
     ) -> Result<Self, EngineError> {
         let params = roll
             .negative
@@ -370,6 +437,7 @@ impl<'a> Pipeline<'a> {
             params,
             flat,
             defects,
+            backend,
         })
     }
 
@@ -384,6 +452,10 @@ impl<'a> Pipeline<'a> {
     /// the densities of the rendered frame are also added to it.
     /// `progress` gets [`Step::Defects`] when the render must wait for the
     /// defect detection (0 of 1) and when the detection ends (1 of 1).
+    ///
+    /// On the GPU backend, a frame with no CPU step between the crop and
+    /// the conversion goes through the GPU in one chain. Else the GPU makes
+    /// the crop, the CPU steps run on it, and the GPU converts the result.
     pub fn develop(
         &self,
         frame: &Frame,
@@ -391,12 +463,18 @@ impl<'a> Pipeline<'a> {
         histogram: Option<&mut DensityHistogram>,
         progress: &dyn Fn(Progress),
     ) -> Result<Rendered, FrameError> {
+        let scan = self.decoded_scan(frame)?;
+        if self.backend.gpu().is_some() && self.needs_no_cpu_step(frame, size, histogram.is_some())
+        {
+            return self.develop_in_one_chain(frame, scan);
+        }
         let CroppedScan {
             image,
             scan_size,
             gain,
             camera_to_xyz,
-        } = self.cropped_scan(frame)?;
+            gpu_notice,
+        } = self.crop_scan(frame, scan)?;
         let detected = self.detected_defects(frame, &image, scan_size, gain, progress);
         let rendered = Rendered::new(image, size);
         // Dust is repaired on the linear data at the rendered size: on the
@@ -407,42 +485,197 @@ impl<'a> Pipeline<'a> {
         if process == Process::Slide && gain != 1.0 {
             rendered.image = rendered.image.scaled(gain);
         }
-        let frame_params = frame_negative(self.roll, frame, &self.params, &rendered.image);
-        let params = match process {
+        let params = self.frame_params(frame, gain, Some(&rendered.image));
+        let curve = frame_curve(self.roll, frame).lut();
+        let (image, convert_notice) =
+            self.convert_on_backend(&params, &curve, &rendered.image, camera_to_xyz, histogram);
+        rendered.image = image;
+        rendered.gpu_notice = gpu_notice.or(convert_notice);
+        Ok(rendered.oriented(self.roll, frame))
+    }
+
+    /// Returns `true` if nothing between the crop and the conversion of
+    /// `frame` needs the CPU: a full-size render without a histogram, dust
+    /// to fill, or the gray world of a slide.
+    fn needs_no_cpu_step(&self, frame: &Frame, size: RenderSize, histogram: bool) -> bool {
+        size == RenderSize::Full
+            && !histogram
+            && !needs_dust_fill(frame)
+            && !needs_frame_image(self.roll, frame)
+    }
+
+    /// Converts `scan` of `frame` at full size in one GPU chain, from the
+    /// flat field to the output color; see [`Self::needs_no_cpu_step`]. If
+    /// the GPU fails, the CPU does the same steps.
+    fn develop_in_one_chain(&self, frame: &Frame, scan: Scan) -> Result<Rendered, FrameError> {
+        let scan_size = scan.size();
+        let flat_field = self.flat_map(scan_size)?;
+        let crop = crop_geometry(self.roll, frame, scan_size);
+        let process = Process::of(self.roll);
+        let Scan {
+            image,
+            gain,
+            camera_to_xyz,
+        } = scan;
+        let slide_gain = if process == Process::Slide { gain } else { 1.0 };
+        let params = self.frame_params(frame, gain, None);
+        let curve = frame_curve(self.roll, frame).lut();
+        let conversion = Conversion {
+            inversion: process.inversion(params.film_base, camera_to_xyz, slide_gain),
+            end_points: params.end_points,
+            transform: process.output_transform(camera_to_xyz),
+            curve: &curve,
+        };
+        let (image, gpu_notice) = self.backend.run(
+            image,
+            |gpu, image| {
+                let job = FrameJob {
+                    image,
+                    flat_field,
+                    crop,
+                    conversion: Some(conversion),
+                };
+                gpu.run(&job).map(Ok)
+            },
+            |image| -> Result<LinearImage, FrameError> {
+                let mut image = self.flat_and_crop_on_cpu(frame, image)?;
+                if slide_gain != 1.0 {
+                    image = image.scaled(slide_gain);
+                }
+                Ok(convert(
+                    &params,
+                    &curve,
+                    &image,
+                    camera_to_xyz,
+                    process,
+                    None,
+                ))
+            },
+        );
+        let rendered = Rendered::new(image?, RenderSize::Full);
+        // There is no dust to fill, so this gives only the spots for a viewer.
+        let mut rendered = remove_dust(self.roll, frame, scan_size, None, rendered);
+        rendered.gpu_notice = gpu_notice;
+        Ok(rendered.oriented(self.roll, frame))
+    }
+
+    /// The conversion values of `frame` for a scan with the exposure
+    /// `gain`; see [`frame_negative`]. The film base of a negative gets
+    /// 1 / `gain` the light, which is the same as the image with `gain`
+    /// times the light, without a copy of the image.
+    fn frame_params(
+        &self,
+        frame: &Frame,
+        gain: f32,
+        image: Option<&LinearImage>,
+    ) -> NegativeParams {
+        let frame_params = frame_negative(self.roll, frame, &self.params, image);
+        match Process::of(self.roll) {
             Process::Slide => frame_params,
-            // A film base with 1 / gain the light is the same as the image
-            // with gain times the light, without a copy of the image.
             Process::Color | Process::Gray(_) => NegativeParams {
                 film_base: frame_params.film_base.scaled(1.0 / gain),
                 ..frame_params
             },
-        };
-        rendered.image = convert(
-            &params,
-            &frame_curve(self.roll, frame).lut(),
-            &rendered.image,
-            camera_to_xyz,
-            process,
-            histogram,
-        );
-        Ok(rendered.oriented(self.roll, frame))
+        }
     }
 
-    /// Decodes the scan of `frame`, applies the flat field, and cuts the
-    /// crop at full resolution.
-    fn cropped_scan(&self, frame: &Frame) -> Result<CroppedScan, FrameError> {
+    /// Converts `image`, the cropped frame at its rendered size, on the
+    /// backend; see [`convert`].
+    fn convert_on_backend(
+        &self,
+        params: &NegativeParams,
+        curve: &ToneLut,
+        image: &LinearImage,
+        camera_to_xyz: Matrix3,
+        histogram: Option<&mut DensityHistogram>,
+    ) -> (LinearImage, Option<GpuNotice>) {
+        let process = Process::of(self.roll);
+        // The GPU gives no densities back, so the CPU adds them first; a CPU
+        // fallback then must not add them again.
+        let histogram = match (histogram, self.backend.gpu()) {
+            (Some(histogram), Some(_)) => {
+                histogram.add(&process.end_point_values(image, &params.film_base, camera_to_xyz));
+                None
+            }
+            (histogram, _) => histogram,
+        };
+        self.backend.run(
+            image,
+            |gpu, image| {
+                let conversion = Conversion {
+                    inversion: process.inversion(params.film_base, camera_to_xyz, 1.0),
+                    end_points: params.end_points,
+                    transform: process.output_transform(camera_to_xyz),
+                    curve,
+                };
+                gpu.run(&FrameJob {
+                    image,
+                    flat_field: None,
+                    crop: None,
+                    conversion: Some(conversion),
+                })
+            },
+            |image| convert(params, curve, image, camera_to_xyz, process, histogram),
+        )
+    }
+
+    /// Decodes the scan of `frame`.
+    fn decoded_scan(&self, frame: &Frame) -> Result<Scan, FrameError> {
         let decoded = inverso_io::decode(&frame.source)?;
-        let gain = exposure_gain(self.params.reference_exposure, decoded.source_info.exposure);
-        let mut image = decoded.camera_image.image;
-        if let Some(flat) = &self.flat {
-            image = flat.apply(&image)?;
-        }
-        Ok(CroppedScan {
-            scan_size: (image.width(), image.height()),
-            image: crop_frame(self.roll, frame, image),
-            gain,
+        Ok(Scan {
+            gain: exposure_gain(self.params.reference_exposure, decoded.source_info.exposure),
+            image: decoded.camera_image.image,
             camera_to_xyz: decoded.camera_image.camera_to_xyz,
         })
+    }
+
+    /// The flat-field map of the roll for a scan of `scan_size` pixels, or
+    /// `None` if the roll has no flat field.
+    fn flat_map(&self, scan_size: (usize, usize)) -> Result<Option<&LinearImage>, FrameError> {
+        let (width, height) = scan_size;
+        let map = self.flat.as_deref().map(|flat| flat.map_for(width, height));
+        Ok(map.transpose()?)
+    }
+
+    /// Applies the flat field to `scan` of `frame` and cuts the crop at
+    /// full resolution, on the backend.
+    fn crop_scan(&self, frame: &Frame, scan: Scan) -> Result<CroppedScan, FrameError> {
+        let scan_size = scan.size();
+        let flat_field = self.flat_map(scan_size)?;
+        let crop = crop_geometry(self.roll, frame, scan_size);
+        let (image, gpu_notice) = self.backend.run(
+            scan.image,
+            |gpu, image| {
+                let job = FrameJob {
+                    image,
+                    flat_field,
+                    crop,
+                    conversion: None,
+                };
+                gpu.run(&job).map(Ok)
+            },
+            |image| self.flat_and_crop_on_cpu(frame, image),
+        );
+        Ok(CroppedScan {
+            image: image?,
+            scan_size,
+            gain: scan.gain,
+            camera_to_xyz: scan.camera_to_xyz,
+            gpu_notice,
+        })
+    }
+
+    /// The CPU version of the flat field and the crop of `image`, a scan of `frame`.
+    fn flat_and_crop_on_cpu(
+        &self,
+        frame: &Frame,
+        image: LinearImage,
+    ) -> Result<LinearImage, FrameError> {
+        let image = match &self.flat {
+            Some(flat) => flat.apply(&image)?,
+            None => image,
+        };
+        Ok(crop_frame(self.roll, frame, image))
     }
 
     /// The film base and the film axis that the detector needs for `image`,
@@ -467,7 +700,7 @@ impl<'a> Pipeline<'a> {
     /// The input of the defect detection of `frame`: its full-resolution
     /// crop after the flat field, with the film base and the film axis.
     pub fn defect_scan(&self, frame: &Frame) -> Result<DefectScan, FrameError> {
-        let scan = self.cropped_scan(frame)?;
+        let scan = self.crop_scan(frame, self.decoded_scan(frame)?)?;
         let (film_base, film_axis) =
             self.defect_input(frame, &scan.image, scan.scan_size, scan.gain);
         Ok(DefectScan {
@@ -579,11 +812,6 @@ mod tests {
 
     use super::*;
 
-    /// A one-pixel image for the conversion values that need no image.
-    fn pixel() -> LinearImage {
-        LinearImage::try_new(1, 1, vec![0.5; 3]).unwrap()
-    }
-
     #[test]
     fn frame_end_points_prefer_manual_then_the_frame_then_the_roll() {
         let params = NegativeParams {
@@ -602,8 +830,8 @@ mod tests {
         roll.frames[1].overrides.film_base = Some(base);
         roll.frames[1].overrides.end_points = Some(manual);
 
-        let rebased = frame_negative(&roll, &roll.frames[0], &params, &pixel());
-        let kept = frame_negative(&roll, &roll.frames[1], &params, &pixel());
+        let rebased = frame_negative(&roll, &roll.frames[0], &params, None);
+        let kept = frame_negative(&roll, &roll.frames[1], &params, None);
 
         assert_eq!(
             rebased.end_points,
@@ -612,26 +840,26 @@ mod tests {
         // The end points found with a manual base win over manual roll ones.
         roll.end_points = Some(manual);
         assert_eq!(
-            frame_negative(&roll, &roll.frames[0], &params, &pixel()).end_points,
+            frame_negative(&roll, &roll.frames[0], &params, None).end_points,
             rebased.end_points
         );
         roll.end_points = None;
         assert_eq!(kept.end_points, manual);
         roll.frames[0].overrides.film_base = None;
         assert_eq!(
-            frame_negative(&roll, &roll.frames[0], &params, &pixel()).end_points,
+            frame_negative(&roll, &roll.frames[0], &params, None).end_points,
             params.end_points
         );
         // The frame's own automatic end points replace the roll ones and
         // follow its film base too.
         roll.frames[0].auto_end_points = Some(EndPoints::Rgb([DensityRange::new(0.05, 1.2); 3]));
         assert_eq!(
-            frame_negative(&roll, &roll.frames[0], &params, &pixel()).end_points,
+            frame_negative(&roll, &roll.frames[0], &params, None).end_points,
             EndPoints::Rgb([DensityRange::new(0.05, 1.2); 3])
         );
         roll.frames[0].overrides.film_base = Some(base);
         assert_eq!(
-            frame_negative(&roll, &roll.frames[0], &params, &pixel()).end_points,
+            frame_negative(&roll, &roll.frames[0], &params, None).end_points,
             EndPoints::Rgb([DensityRange::new(0.0, 1.2); 3])
         );
     }
@@ -650,7 +878,7 @@ mod tests {
         );
         roll.frames[0].overrides.exposure = Some(1.0);
 
-        let shifted = frame_negative(&roll, &roll.frames[0], &params, &pixel()).end_points;
+        let shifted = frame_negative(&roll, &roll.frames[0], &params, None).end_points;
 
         let expected = Corrections {
             exposure: 1.0,

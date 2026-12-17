@@ -72,6 +72,16 @@ impl OutputTransform {
         }
     }
 
+    /// Camera RGB to linear output RGB, in one matrix.
+    pub fn camera_to_output(&self) -> Matrix3 {
+        self.camera_to_output
+    }
+
+    /// The color space of the output.
+    pub fn space(&self) -> OutputColorSpace {
+        self.space
+    }
+
     /// Converts one tone-mapped pixel (display-encoded camera RGB, 0.0–1.0)
     /// to the encoded output pixel.
     pub fn apply(&self, toned: [f32; 3]) -> [f32; 3] {

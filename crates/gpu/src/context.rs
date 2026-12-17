@@ -7,10 +7,13 @@
 use std::fmt;
 use std::sync::Arc;
 
+use inverso_core::LinearImage;
 use wgpu::{
     Adapter, Device, DownlevelCapabilities, DownlevelFlags, Limits, Queue, TextureFormat,
     TextureFormatFeatures, TextureUsages,
 };
+
+use crate::pixels::{FrameJob, PixelPipeline};
 
 /// The largest frame that the GPU must hold in one buffer: 60 MP.
 pub const MAX_FRAME_PIXELS: u64 = 60_000_000;
@@ -33,6 +36,8 @@ pub enum GpuError {
     Device(#[from] wgpu::RequestDeviceError),
     #[error("the GPU self-test failed: {0}")]
     SelfTest(String),
+    #[error("a GPU job failed: {0}")]
+    Job(String),
 }
 
 /// Name and backend of the GPU, for the settings panel and the logs.
@@ -68,6 +73,7 @@ pub struct GpuContext {
     device: Device,
     queue: Queue,
     info: GpuInfo,
+    pixels: Arc<PixelPipeline>,
 }
 
 impl GpuContext {
@@ -108,10 +114,12 @@ impl GpuContext {
         device.on_uncaptured_error(Arc::new(|error| {
             tracing::error!("uncaptured GPU error: {error}");
         }));
+        let pixels = Arc::new(PixelPipeline::new(&device)?);
         let context = Self {
             device,
             queue,
             info,
+            pixels,
         };
         context.self_test().await?;
         tracing::info!(gpu = %context.info, "GPU ready");
@@ -128,6 +136,16 @@ impl GpuContext {
 
     pub fn queue(&self) -> &Queue {
         &self.queue
+    }
+
+    /// Runs the pixel steps of one frame on this device; see
+    /// [`PixelPipeline::run`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a GPU operation fails.
+    pub fn run(&self, job: &FrameJob) -> Result<LinearImage, GpuError> {
+        self.pixels.run(&self.device, &self.queue, job)
     }
 }
 

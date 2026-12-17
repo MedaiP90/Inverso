@@ -75,14 +75,16 @@ impl Backend {
         }
     }
 
-    /// Runs `gpu` on the GPU backend. If it fails, or on the CPU backend,
-    /// runs `cpu`. A GPU failure also gives an error message for the user.
-    pub fn run<T>(
+    /// Runs `gpu` on `input` on the GPU backend. If it fails, or on the CPU
+    /// backend, runs `cpu`, which takes `input`, so it needs no copy. A GPU
+    /// failure also gives an error message for the user.
+    pub fn run<I, T>(
         &self,
-        gpu: impl FnOnce(&GpuContext) -> Result<T, GpuError>,
-        cpu: impl FnOnce() -> T,
+        input: I,
+        gpu: impl FnOnce(&GpuContext, &I) -> Result<T, GpuError>,
+        cpu: impl FnOnce(I) -> T,
     ) -> (T, Option<GpuNotice>) {
-        fallback(self.gpu(), gpu, cpu)
+        fallback(self.gpu(), input, gpu, cpu)
     }
 }
 
@@ -113,20 +115,21 @@ fn choose<C>(
 
 /// The per-operation fallback, generic over the context so that tests can
 /// use a fake.
-fn fallback<C, T>(
+fn fallback<C, I, T>(
     context: Option<&C>,
-    gpu: impl FnOnce(&C) -> Result<T, GpuError>,
-    cpu: impl FnOnce() -> T,
+    input: I,
+    gpu: impl FnOnce(&C, &I) -> Result<T, GpuError>,
+    cpu: impl FnOnce(I) -> T,
 ) -> (T, Option<GpuNotice>) {
     let Some(context) = context else {
-        return (cpu(), None);
+        return (cpu(input), None);
     };
-    match gpu(context) {
+    match gpu(context, &input) {
         Ok(value) => (value, None),
         Err(error) => {
             tracing::warn!("GPU operation failed, using the CPU: {error}");
             let text = format!("The GPU failed, the CPU processed this step: {error}.");
-            (cpu(), Some(GpuNotice::Error(text)))
+            (cpu(input), Some(GpuNotice::Error(text)))
         }
     }
 }
@@ -173,11 +176,13 @@ mod tests {
 
     #[test]
     fn a_failed_gpu_operation_gives_the_cpu_result_and_an_error() {
-        let (value, notice) = fallback(Some(&()), |()| Err(GpuError::SelfTest("x".into())), || 7);
+        let failed = |(): &(), _: &i32| Err(GpuError::SelfTest("x".into()));
+        let (value, notice) = fallback(Some(&()), 7, failed, |input| input);
         assert_eq!(value, 7);
         assert!(matches!(notice, Some(GpuNotice::Error(_))));
 
-        assert_eq!(fallback(Some(&()), |()| Ok(1), || 7), (1, None));
-        assert_eq!(fallback(None::<&()>, |()| Ok(1), || 7), (7, None));
+        let doubled = |(): &(), input: &i32| Ok(input * 2);
+        assert_eq!(fallback(Some(&()), 7, doubled, |input| input), (14, None));
+        assert_eq!(fallback(None::<&()>, 7, doubled, |input| input), (7, None));
     }
 }

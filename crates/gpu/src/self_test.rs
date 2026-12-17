@@ -3,6 +3,8 @@
 use wgpu::util::DeviceExt;
 
 use crate::context::{GpuContext, GpuError};
+use crate::readback::read_back;
+use crate::shaders::SELF_TEST;
 
 /// Values in the test buffer: one workgroup of the test shader.
 const VALUES: u32 = 64;
@@ -29,7 +31,7 @@ impl GpuContext {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("self-test"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/self_test.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(SELF_TEST.into()),
         });
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("self-test"),
@@ -60,7 +62,7 @@ impl GpuContext {
             return Err(GpuError::SelfTest(error.to_string()));
         }
 
-        let output = read_back(device, &readback)?;
+        let output = read_back(device, &readback).map_err(GpuError::SelfTest)?;
         let correct = output
             .iter()
             .zip(&input)
@@ -71,30 +73,4 @@ impl GpuContext {
             Err(GpuError::SelfTest("wrong results".to_owned()))
         }
     }
-}
-
-/// Waits for the GPU and reads `buffer` as `f32` values.
-fn read_back(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<f32>, GpuError> {
-    let slice = buffer.slice(..);
-    let (sender, receiver) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| {
-        // The receiver waits below, so a send error cannot occur.
-        let _ = sender.send(result);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|error| GpuError::SelfTest(error.to_string()))?;
-    receiver
-        .recv()
-        .map_err(|error| GpuError::SelfTest(error.to_string()))?
-        .map_err(|error| GpuError::SelfTest(error.to_string()))?;
-    let values = slice
-        .get_mapped_range()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|bytes| f32::from_le_bytes(*bytes))
-        .collect();
-    buffer.unmap();
-    Ok(values)
 }

@@ -1892,6 +1892,9 @@ dependencies = [
 name = "inverso-gpu"
 version = "0.4.0-alpha.1"
 dependencies = [
+ "bytemuck",
+ "inverso-core",
+ "naga",
  "pollster",
  "thiserror 2.0.21",
  "tracing",

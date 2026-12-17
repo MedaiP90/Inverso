@@ -23,9 +23,16 @@ pub enum BwSource {
 impl BwSource {
     /// Gray value of one linear camera RGB pixel.
     pub fn value(self, rgb: [f32; CHANNELS], camera_to_xyz: Matrix3) -> f32 {
+        let [r, g, b] = self.weights(camera_to_xyz);
+        r * rgb[0] + g * rgb[1] + b * rgb[2]
+    }
+
+    /// Weights of the camera channels in the gray value: the Y row of
+    /// `camera_to_xyz` for the luminance, or only green.
+    pub fn weights(self, camera_to_xyz: Matrix3) -> [f32; CHANNELS] {
         match self {
-            Self::Luminance => camera_to_xyz.apply(rgb)[1],
-            Self::Green => rgb[1],
+            Self::Luminance => camera_to_xyz.0[1],
+            Self::Green => [0.0, 1.0, 0.0],
         }
     }
 

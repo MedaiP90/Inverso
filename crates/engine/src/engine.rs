@@ -14,7 +14,7 @@ use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 use inverso_retouch::DefectMap;
 use rayon::prelude::*;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, GpuNotice};
 use crate::defects::DefectCache;
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::params::frame_curve;
@@ -99,6 +99,8 @@ pub struct ExportReport {
     pub written: Vec<PathBuf>,
     /// Frames that failed. The other frames are exported.
     pub failures: Vec<FrameFailure>,
+    /// Why the GPU failed, if the CPU made a step of an exported frame.
+    pub gpu_notice: Option<GpuNotice>,
     /// `true` if the cancel flag stopped the export before all frames.
     pub cancelled: bool,
 }
@@ -177,7 +179,12 @@ impl Engine {
 
     /// The conversion of `roll` with its flat field and the defect cache.
     fn pipeline<'a>(&'a self, roll: &'a Roll) -> Result<Pipeline<'a>, EngineError> {
-        Pipeline::new(roll, self.flat_field(roll)?, &self.defect_cache)
+        Pipeline::new(
+            roll,
+            self.flat_field(roll)?,
+            &self.defect_cache,
+            &self.backend,
+        )
     }
 
     /// The flat field of `roll`, if it has one: from the cache if the
@@ -483,11 +490,14 @@ impl Engine {
             export_frame(&pipeline, &roll.frames[index], out_dir)
         });
         let cancelled = results.len() < frames.len();
-        let (written, failures) = split_failures(results);
+        let (exported, failures) = split_failures(results);
+        let (written, notices): (Vec<PathBuf>, Vec<Option<GpuNotice>>) =
+            exported.into_iter().unzip();
         Ok(ExportReport {
             written,
             failures,
             cancelled,
+            gpu_notice: notices.into_iter().flatten().next(),
         })
     }
 
@@ -624,7 +634,7 @@ fn render_thumbnails(
         .map(|(index, image, camera_to_xyz)| {
             let small = downscale(&image, long_side);
             let frame = &roll.frames[index];
-            let params = frame_negative(roll, frame, params, &small);
+            let params = frame_negative(roll, frame, params, Some(&small));
             let curve = frame_curve(roll, frame).lut();
             let thumbnail = convert(
                 &params,
@@ -756,12 +766,17 @@ fn log_base_difference(area: &FilmBase, rebate: &FilmBase) {
     }
 }
 
-/// Writes one frame and returns the path of the file.
-fn export_frame(pipeline: &Pipeline, frame: &Frame, out_dir: &Path) -> Result<PathBuf, FrameError> {
+/// Writes one frame. Returns the path of the file, and why the GPU failed
+/// if the CPU made a step of the frame.
+fn export_frame(
+    pipeline: &Pipeline,
+    frame: &Frame,
+    out_dir: &Path,
+) -> Result<(PathBuf, Option<GpuNotice>), FrameError> {
     // The export reports its progress per frame, not per detection.
-    let image = pipeline
-        .develop(frame, RenderSize::Full, None, &|_| {})?
-        .image;
+    let Rendered {
+        image, gpu_notice, ..
+    } = pipeline.develop(frame, RenderSize::Full, None, &|_| {})?;
     let stem = frame.source.file_stem().unwrap_or(frame.source.as_os_str());
     let path = out_dir.join(stem).with_extension("tif");
     inverso_io::export_tiff16(
@@ -771,7 +786,7 @@ fn export_frame(pipeline: &Pipeline, frame: &Frame, out_dir: &Path) -> Result<Pa
         &pipeline.sources(frame),
         pipeline.tiff_options(),
     )?;
-    Ok(path)
+    Ok((path, gpu_notice))
 }
 
 /// Separates the results of the frames from the failures, and logs them.

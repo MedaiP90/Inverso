@@ -10,7 +10,7 @@ use crate::image::{CHANNELS, LinearImage};
 
 /// Smallest transmission (value / base). It avoids `log10(0)` and limits
 /// the density of black pixels to 6.
-const MIN_TRANSMISSION: f32 = 1e-6;
+pub const MIN_TRANSMISSION: f32 = 1e-6;
 
 /// Lower limit of the histogram. Densities below the film base are noise
 /// or a wrong base sample. A slide histogram holds `log10` of linear values,
@@ -54,7 +54,13 @@ impl DensityRange {
     /// Maps `density` linearly so that the start is 0.0 and the end is 1.0.
     /// Values outside the range are not clamped.
     pub fn normalize(&self, density: f32) -> f32 {
-        (density - self.start) / (self.end - self.start).max(MIN_SPAN)
+        (density - self.start) / self.span()
+    }
+
+    /// The divisor of [`Self::normalize`]: the span from the start to the
+    /// end, at least a small positive value.
+    pub fn span(&self) -> f32 {
+        (self.end - self.start).max(MIN_SPAN)
     }
 }
 

@@ -81,8 +81,14 @@ pub fn rebase_slide_points(points: EndPoints, black: Option<FilmBase>) -> EndPoi
 /// output, a slide gives its linear values back between the two points.
 /// The result is not clamped.
 pub fn levels(image: &LinearImage, points: &EndPoints) -> LinearImage {
-    let linear = linear_points(points);
-    image.map_channels(|c, value| srgb_encode(level(value, linear[c])))
+    let levels = slide_levels(points);
+    image.map_channels(|c, value| srgb_encode(level(value, levels[c])))
+}
+
+/// The linear black value and the divisor of the levels of each channel:
+/// a value maps to `(value - black) / divisor`.
+pub fn slide_levels(points: &EndPoints) -> [(f32, f32); CHANNELS] {
+    linear_points(points).map(|(black, white)| (black, (white - black).max(MIN_SLIDE_VALUE)))
 }
 
 /// The `points` with a white point per channel that makes the mean of the
@@ -90,10 +96,11 @@ pub fn levels(image: &LinearImage, points: &EndPoints) -> LinearImage {
 /// the same. Without midtones, `points` as they are.
 pub fn gray_world(image: &LinearImage, points: &EndPoints) -> EndPoints {
     let linear = linear_points(points);
+    let levels = slide_levels(points);
     let mut sums = [0.0_f64; CHANNELS];
     let mut count = 0_u64;
     for pixel in image.rows().flat_map(|row| row.as_chunks::<CHANNELS>().0) {
-        let levelled: [f32; CHANNELS] = std::array::from_fn(|c| level(pixel[c], linear[c]));
+        let levelled: [f32; CHANNELS] = std::array::from_fn(|c| level(pixel[c], levels[c]));
         let mean = levelled.iter().sum::<f32>() / CHANNELS as f32;
         if (MIDTONES.0..=MIDTONES.1).contains(&mean) {
             for (sum, value) in sums.iter_mut().zip(levelled) {
@@ -122,8 +129,8 @@ fn linear_points(points: &EndPoints) -> [(f32, f32); CHANNELS] {
         .map(|range| (10f32.powf(range.start), 10f32.powf(range.end)))
 }
 
-fn level(value: f32, (black, white): (f32, f32)) -> f32 {
-    (value - black) / (white - black).max(MIN_SLIDE_VALUE)
+fn level(value: f32, (black, divisor): (f32, f32)) -> f32 {
+    (value - black) / divisor
 }
 
 fn log_range(black: f32, white: f32) -> DensityRange {

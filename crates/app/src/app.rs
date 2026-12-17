@@ -12,7 +12,7 @@ use iced::futures::channel::oneshot;
 use iced::keyboard::Key;
 use iced::widget::{button, column, container, image, row, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
-use inverso_engine::{Backend, GpuMode, GpuNotice};
+use inverso_engine::{Backend, Engine, GpuMode, GpuNotice};
 use inverso_project::{FrameOverrides, Roll};
 
 use crate::edit::{Command, History, Turn};
@@ -499,7 +499,7 @@ impl State {
     /// Keeps `project` and runs its analysis. The roll settings form is kept
     /// for a cancel.
     fn start_analysis(&mut self, project: Project) -> Task<Message> {
-        let (screen, task) = analysis::State::start(project.roll.clone());
+        let (screen, task) = analysis::State::start(project.roll.clone(), self.engine());
         self.project = Some(project);
         self.history.clear();
         self.unsaved = false;
@@ -548,7 +548,7 @@ impl State {
         if project.roll.negative.is_none() {
             return self.start_analysis(project);
         }
-        let (screen, task) = analysis::State::open(project.roll.clone());
+        let (screen, task) = analysis::State::open(project.roll.clone(), self.engine());
         self.project = Some(project);
         self.history.clear();
         self.unsaved = false;
@@ -624,6 +624,7 @@ impl State {
         let stream = analysis::rerender_thumbnails(
             project.roll.clone(),
             frames,
+            self.engine(),
             Arc::clone(&self.rerender_cancel),
         );
         Task::run(stream, Message::ThumbnailRendered)
@@ -852,8 +853,12 @@ impl State {
             tracing::warn!(frame, "no open roll: the frame view does not open");
             return Task::none();
         };
-        let (mut screen, task) =
-            frame_view::State::open(project.roll.clone(), frame, self.thumbnails.clone());
+        let (mut screen, task) = frame_view::State::open(
+            project.roll.clone(),
+            frame,
+            self.thumbnails.clone(),
+            self.engine(),
+        );
         if let Screen::RollGrid(grid) = &self.screen {
             screen.set_selection(grid.selection().iter().copied().collect());
         }
@@ -915,7 +920,18 @@ impl State {
         if let Some(GpuNotice::Error(text)) = &notice {
             self.error = Some(text.clone());
         }
+        if let Screen::FrameView(screen) = &mut self.screen {
+            screen.set_backend(backend.clone());
+        }
         self.gpu = Some((backend, notice));
+    }
+
+    /// A new engine on the selected backend: the CPU until the selection
+    /// ends. The screens keep their engine, so it stays the same while
+    /// they run.
+    fn engine(&self) -> Engine {
+        let backend = self.gpu.as_ref().map(|(backend, _)| backend.clone());
+        Engine::default().with_backend(backend.unwrap_or_default())
     }
 
     /// The GPU line of the settings dialog.
