@@ -210,17 +210,7 @@ impl FeatureMeter<'_> {
 /// spread `(p90 − p10) / median` of the half width along the skeleton
 /// reaches [`MAX_WIDTH_SPREAD`]. The percentiles ignore the thin tips.
 fn width_constancy(region: &Region) -> f32 {
-    let component = Component {
-        runs: region.runs.clone(),
-        area: region.area,
-        bounding_box: region.bounding_box,
-        peak: 0.0,
-    };
-    let distance = ChamferDistance::of(&region.runs, &region.bounding_box);
-    let mut half_widths: Vec<f32> = skeleton(&component)
-        .into_iter()
-        .map(|(x, y)| distance.at(x, y))
-        .collect();
+    let mut half_widths = half_widths(region);
     let (Some(low), Some(high), Some(middle)) = (
         percentile_of(&mut half_widths, 0.1),
         percentile_of(&mut half_widths, 0.9),
@@ -230,6 +220,22 @@ fn width_constancy(region: &Region) -> f32 {
     };
     let spread = (high - low) / middle.max(f32::EPSILON);
     (1.0 - spread / MAX_WIDTH_SPREAD).clamp(0.0, 1.0)
+}
+
+/// Half width of a line region at each pixel of its skeleton: the distance
+/// to the nearest pixel outside the region.
+pub(crate) fn half_widths(region: &Region) -> Vec<f32> {
+    let component = Component {
+        runs: region.runs.clone(),
+        area: region.area,
+        bounding_box: region.bounding_box,
+        peak: 0.0,
+    };
+    let distance = ChamferDistance::of(&region.runs, &region.bounding_box);
+    skeleton(&component)
+        .into_iter()
+        .map(|(x, y)| distance.at(x, y))
+        .collect()
 }
 
 /// Chamfer (3-4) distance of each region pixel to the nearest pixel

@@ -16,6 +16,7 @@ mod plane;
 mod regions;
 mod score;
 mod spots;
+mod trace;
 
 #[cfg(test)]
 mod test_support;
@@ -155,8 +156,19 @@ impl Detection {
                     star_field.contains(&region),
                 );
                 let features = meter.measure(&region);
+                let score = rule.score(&features);
+                // Only an accepted line gets its faint ends: the tracer
+                // makes no new defects.
+                let accepted_line =
+                    region.length_px.is_some() && score.is_some_and(|score| score >= threshold);
+                let region = if accepted_line {
+                    let z_map = candidates.z_maps.get(region.polarity);
+                    trace::traced(&region, z_map, &candidates.d_w, params, scale)
+                } else {
+                    region
+                };
                 Scored {
-                    score: rule.score(&features),
+                    score,
                     fails_by_texture: rule.fails_by_texture(&features, threshold),
                     region,
                     features,

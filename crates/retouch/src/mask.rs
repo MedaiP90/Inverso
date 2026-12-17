@@ -33,13 +33,14 @@ pub struct DustMask {
     pub width: usize,
     pub height: usize,
     /// Run-length mask of the pixels to repair, in row order, with no
-    /// overlap. It is the spots grown by a small margin, because dust has
-    /// soft edges.
+    /// overlap. It is the spots grown by the soft border of their class
+    /// ([`DefectClass::edge_px`]), because defects have soft edges.
     pub runs: Vec<Run>,
     /// The kept spots with only their own pixels, for the UI.
     pub spots: Vec<DustCandidate>,
-    /// Growth of the spots in `runs`, in pixels.
-    margin: u32,
+    /// Mask pixels for one detector pixel: it scales the growth of the
+    /// spots in `runs`.
+    scale: f32,
     /// Frame-level notes of the detector, for the UI.
     pub flags: Vec<DefectFlag>,
 }
@@ -88,38 +89,114 @@ impl Disc {
     }
 }
 
-impl DustMask {
-    /// Makes the mask of `spots` in a `width` × `height` image, grown by a
-    /// disc of `margin` pixels.
-    pub fn new(width: usize, height: usize, spots: Vec<DustCandidate>, margin: u32) -> Self {
-        let grown = spots
-            .iter()
-            .flat_map(|spot| &spot.runs)
-            .flat_map(|run| grow(run, margin, width as u32, height as u32));
-        Self {
-            width,
-            height,
-            runs: merged(grown.collect()),
-            spots,
-            margin,
-            flags: Vec::new(),
+/// An area that the user drew to limit the automatic detection: a convex
+/// four-sided shape (a rectangle, maybe turned) in pixel coordinates of the
+/// image.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct MaskArea {
+    /// The corners in order around the shape.
+    pub corners: [(f32, f32); 4],
+    /// `true` for an area where the detection works, `false` for an area
+    /// where it does not.
+    pub include: bool,
+}
+
+impl MaskArea {
+    /// Returns `true` if the point (`x`, `y`) is in the area: on the same
+    /// side of all four edges.
+    fn contains(&self, x: f32, y: f32) -> bool {
+        let sides = (0..4).map(|i| {
+            let (ax, ay) = self.corners[i];
+            let (bx, by) = self.corners[(i + 1) % 4];
+            (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+        });
+        let (mut left, mut right) = (false, false);
+        for side in sides {
+            left |= side > 0.0;
+            right |= side < 0.0;
         }
+        !(left && right)
     }
 
-    /// Pixels to repair after the manual corrections of the user: without
-    /// the spots that a `removed` disc touches, and with the pixels of the
+    fn contains_any(areas: &[&Self], x: f32, y: f32) -> bool {
+        areas.iter().any(|area| area.contains(x, y))
+    }
+}
+
+impl DustMask {
+    /// Makes the mask of `spots` in a `width` × `height` image at the
+    /// resolution of the detector.
+    pub fn new(width: usize, height: usize, spots: Vec<DustCandidate>) -> Self {
+        Self::with_scale(width, height, spots, 1.0)
+    }
+
+    fn with_scale(width: usize, height: usize, spots: Vec<DustCandidate>, scale: f32) -> Self {
+        let mut mask = Self {
+            width,
+            height,
+            runs: Vec::new(),
+            spots,
+            scale,
+            flags: Vec::new(),
+        };
+        mask.runs = merged(mask.grown(mask.spots.iter()).collect());
+        mask
+    }
+
+    /// The pixels of `spots`, each grown by a disc of its soft border.
+    fn grown<'a>(
+        &self,
+        spots: impl Iterator<Item = &'a DustCandidate>,
+    ) -> impl Iterator<Item = Run> {
+        let (width, height, scale) = (self.width as u32, self.height as u32, self.scale);
+        spots.flat_map(move |spot| {
+            let margin = (spot.class.edge_px() as f32 * scale).ceil() as u32;
+            spot.runs
+                .iter()
+                .flat_map(move |run| grow(run, margin, width, height))
+        })
+    }
+
+    /// Pixels to repair after the manual corrections of the user: only
+    /// the spots that [`Self::is_kept`] keeps, and the pixels of the
     /// `added` discs. The runs are in row order, with no overlap.
-    pub fn corrected(&self, removed: &[Disc], added: &[Disc]) -> Vec<Run> {
+    pub fn corrected(&self, removed: &[Disc], added: &[Disc], areas: &[MaskArea]) -> Vec<Run> {
         let (width, height) = (self.width as u32, self.height as u32);
         let kept = self
             .spots
             .iter()
-            .filter(|spot| !Self::is_removed(spot, removed));
-        let grown = kept
-            .flat_map(|spot| &spot.runs)
-            .flat_map(|run| grow(run, self.margin, width, height));
+            .filter(|spot| Self::is_kept(spot, removed, areas));
+        let grown = self.grown(kept);
         let painted = added.iter().flat_map(|disc| disc.runs(width, height));
         merged(grown.chain(painted).collect())
+    }
+
+    /// Returns `true` if the app repairs the detected `spot`: no `removed`
+    /// disc touches it, and the `areas` keep it.
+    pub fn is_kept(spot: &DustCandidate, removed: &[Disc], areas: &[MaskArea]) -> bool {
+        !Self::is_removed(spot, removed) && Self::is_in_areas(spot, areas)
+    }
+
+    /// Returns `true` if the `areas` keep `spot`. A region is never cut:
+    /// a spot that touches an include area counts in full (with no include
+    /// area, the whole image counts), and an exclude area drops a spot only
+    /// if it holds most of its pixels. So a hair that crosses an exclude
+    /// area stays repaired.
+    fn is_in_areas(spot: &DustCandidate, areas: &[MaskArea]) -> bool {
+        let (includes, excludes): (Vec<&MaskArea>, Vec<&MaskArea>) =
+            areas.iter().partition(|area| area.include);
+        if !includes.is_empty()
+            && !pixel_centers(spot).any(|(x, y)| MaskArea::contains_any(&includes, x, y))
+        {
+            return false;
+        }
+        if excludes.is_empty() {
+            return true;
+        }
+        let excluded = pixel_centers(spot)
+            .filter(|&(x, y)| MaskArea::contains_any(&excludes, x, y))
+            .count();
+        2 * excluded <= spot.area
     }
 
     /// Returns `true` if a `removed` disc touches `spot`: then the spot is
@@ -182,12 +259,18 @@ impl DustMask {
                 }
             })
             .collect();
-        let margin = (self.margin as f32 * scale_x.max(scale_y)).ceil() as u32;
         Self {
             flags: self.flags.clone(),
-            ..Self::new(width, height, spots, margin)
+            ..Self::with_scale(width, height, spots, self.scale * scale_x.max(scale_y))
         }
     }
+}
+
+/// The centers of the pixels of `spot`.
+fn pixel_centers(spot: &DustCandidate) -> impl Iterator<Item = (f32, f32)> + '_ {
+    spot.runs
+        .iter()
+        .flat_map(|run| (run.x_start..run.x_end).map(move |x| (x as f32 + 0.5, run.y as f32 + 0.5)))
 }
 
 /// The runs that cover `run` grown by a disc of radius `margin`, clipped
@@ -257,7 +340,6 @@ mod tests {
                 x_start: 10,
                 x_end: 11,
             }])],
-            2,
         );
         // Rows 8..=12 with half widths 0, 1, 2, 1, 0.
         assert_eq!(mask.area(), 1 + 3 + 5 + 3 + 1);
@@ -272,7 +354,7 @@ mod tests {
             x_start: x,
             x_end: x + 2,
         };
-        let mask = DustMask::new(40, 20, vec![spot(vec![one(5)]), spot(vec![one(30)])], 1);
+        let mask = DustMask::new(40, 20, vec![spot(vec![one(5)]), spot(vec![one(30)])]);
         // The disc touches only one pixel of the first spot.
         let removed = Disc {
             x: 5.5,
@@ -285,14 +367,14 @@ mod tests {
             radius: 2.0,
         };
 
-        let runs = mask.corrected(&[removed], &[added]);
+        let runs = mask.corrected(&[removed], &[added], &[]);
 
         assert!(runs.iter().all(|run| run.x_end <= 4 || run.x_start >= 18));
         assert!(runs.iter().any(|run| run.x_start >= 29));
         let painted: usize = runs.iter().filter(|r| r.x_end <= 23).map(Run::len).sum();
         // Pixel centers within 2 px of (20, 5): 12 pixels.
         assert_eq!(painted, 12);
-        assert_eq!(mask.corrected(&[], &[]), mask.runs);
+        assert_eq!(mask.corrected(&[], &[], &[]), mask.runs);
     }
 
     #[test]
@@ -312,7 +394,7 @@ mod tests {
             right: 84,
             bottom: 42,
         };
-        let mask = DustMask::new(200, 100, vec![speck], 2);
+        let mask = DustMask::new(200, 100, vec![speck]);
 
         let small = mask.scaled(20, 10);
 
@@ -330,7 +412,7 @@ mod tests {
             (bounds.left, bounds.top, bounds.right, bounds.bottom),
             (8, 4, 9, 5)
         );
-        // The margin of 2 px becomes 1 px: a disc of radius 1 around the pixel.
+        // The dust border of 2 px becomes 1 px: a disc of radius 1 around the pixel.
         assert_eq!(small.area(), 5);
         assert_eq!(mask.scaled(200, 100), mask);
     }
@@ -349,7 +431,7 @@ mod tests {
                 x_end: 5,
             }]),
         ];
-        let mask = DustMask::new(5, 3, spots, 1);
+        let mask = DustMask::new(5, 3, spots);
         assert_eq!(
             mask.runs,
             vec![
@@ -361,14 +443,90 @@ mod tests {
                 Run {
                     y: 1,
                     x_start: 0,
+                    x_end: 5
+                },
+                Run {
+                    y: 2,
+                    x_start: 0,
                     x_end: 2
                 },
                 Run {
-                    y: 1,
+                    y: 2,
                     x_start: 3,
                     x_end: 5
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_line_grows_more_than_dust() {
+        let pixel = || {
+            vec![Run {
+                y: 20,
+                x_start: 20,
+                x_end: 21,
+            }]
+        };
+        let hair = DustCandidate {
+            class: DefectClass::Hair,
+            ..spot(pixel())
+        };
+        let mask = DustMask::new(40, 40, vec![spot(pixel()), hair]);
+        let rows = |runs: &[Run]| runs.iter().map(|run| run.y).collect::<Vec<_>>();
+        // The hair border of 4 px covers the dust border of 2 px.
+        assert_eq!(rows(&mask.runs), (16..=24).collect::<Vec<_>>());
+        let scaled = mask.scaled(20, 20);
+        assert_eq!(rows(&scaled.runs), (8..=12).collect::<Vec<_>>());
+    }
+
+    /// An area from (`left`, `top`) to (`right`, `bottom`).
+    fn area(left: f32, top: f32, right: f32, bottom: f32, include: bool) -> MaskArea {
+        MaskArea {
+            corners: [(left, top), (right, top), (right, bottom), (left, bottom)],
+            include,
+        }
+    }
+
+    #[test]
+    fn areas_keep_whole_regions() {
+        // A line of 20 px on row 5, from x = 0 to 20.
+        let line = spot(vec![Run {
+            y: 5,
+            x_start: 0,
+            x_end: 20,
+        }]);
+        let kept = |areas: &[MaskArea]| DustMask::is_kept(&line, &[], areas);
+
+        assert!(kept(&[]));
+        // Touching an include area keeps all of it.
+        assert!(kept(&[area(18.0, 0.0, 30.0, 10.0, true)]));
+        assert!(!kept(&[area(25.0, 0.0, 30.0, 10.0, true)]));
+        // An exclude area drops it only if it holds most of the pixels.
+        assert!(kept(&[area(0.0, 0.0, 8.0, 10.0, false)]));
+        assert!(!kept(&[area(0.0, 0.0, 12.0, 10.0, false)]));
+        // Exclude wins over include.
+        let both = [
+            area(0.0, 0.0, 30.0, 10.0, true),
+            area(0.0, 0.0, 12.0, 10.0, false),
+        ];
+        assert!(!kept(&both));
+    }
+
+    #[test]
+    fn a_turned_area_holds_the_points_inside_its_edges() {
+        // A square turned by 45° around (10, 10), in clockwise order.
+        let diamond = MaskArea {
+            corners: [(10.0, 0.0), (20.0, 10.0), (10.0, 20.0), (0.0, 10.0)],
+            include: true,
+        };
+        assert!(diamond.contains(10.0, 10.0));
+        assert!(diamond.contains(14.0, 10.0));
+        assert!(!diamond.contains(2.0, 2.0));
+        // The same square in the other order.
+        let mut reversed = diamond;
+        reversed.corners.reverse();
+        assert!(reversed.contains(14.0, 10.0));
+        assert!(!reversed.contains(18.0, 18.0));
     }
 }

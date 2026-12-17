@@ -31,6 +31,10 @@ pub struct Settings {
     /// default size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_size: Option<WindowSize>,
+    /// The folder where the file dialogs of a new roll and of "Open
+    /// project" start; `None` lets the system choose.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_folder: Option<PathBuf>,
 }
 
 /// Size of the window in logical pixels.
@@ -54,6 +58,7 @@ impl Default for Settings {
             recent_projects: Vec::new(),
             frames_to_check_first: false,
             window_size: None,
+            default_folder: None,
         }
     }
 }
@@ -187,6 +192,7 @@ mod tests {
                 width: 1600,
                 height: 900,
             }),
+            default_folder: Some(PathBuf::from("/scans")),
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

@@ -4,16 +4,16 @@
 use std::sync::Arc;
 
 use inverso_core::NormRect;
-use inverso_project::{DustSpot, Frame, Roll};
-use inverso_retouch::{DefectClass, DefectFlag, Disc, DustMask, Run, inpaint};
+use inverso_project::{AreaKind, DetectionArea, DustSpot, Frame, ManualDust, Roll};
+use inverso_retouch::{DefectClass, DefectFlag, Disc, DustMask, MaskArea, Run, inpaint};
 
 use crate::params::effective_params;
 use crate::pipeline::Rendered;
 
 /// Repairs the dust of `rendered`, the cropped frame at its rendered size,
 /// before the conversion: the `detected` regions (the mask of the full
-/// crop, or `None` if the detection is off) without those that a removed
-/// spot of the user touches, and the spots that the user added.
+/// crop, or `None` if the detection is off) that the manual corrections
+/// keep (see [`DustMask::is_kept`]), and the spots that the user added.
 /// `scan_size` is the pixel size of the full scan. The result keeps the
 /// spots for a viewer.
 pub(crate) fn remove_dust(
@@ -34,12 +34,13 @@ pub(crate) fn remove_dust(
     let (width, height) = (rendered.image.width(), rendered.image.height());
     // Without detection, an empty mask: its size clips the added spots.
     let mask = Arc::new(detected.map_or_else(
-        || DustMask::new(width, height, Vec::new(), 0),
+        || DustMask::new(width, height, Vec::new()),
         |mask| mask.scaled(width, height),
     ));
     let manual = &frame.overrides.manual_dust;
     let discs = |spots: &[DustSpot]| spots.iter().map(|s| mapping.disc(s)).collect::<Vec<_>>();
-    let runs = mask.corrected(&discs(&manual.removed), &discs(&manual.added));
+    let areas: Vec<MaskArea> = manual.areas.iter().map(|a| mapping.mask_area(a)).collect();
+    let runs = mask.corrected(&discs(&manual.removed), &discs(&manual.added), &areas);
     tracing::debug!(
         frame = frame.number,
         detected = mask.spots.len(),
@@ -66,9 +67,18 @@ pub struct DustSpots {
 
 impl DustSpots {
     /// The automatically detected regions, each with its pixels and a disc
-    /// around it, and whether a `removed` spot of the user drops it.
-    pub fn detected(&self, removed: &[DustSpot]) -> Vec<DetectedSpot> {
-        let removed: Vec<Disc> = removed.iter().map(|s| self.mapping.disc(s)).collect();
+    /// around it, and whether the `manual` corrections keep it.
+    pub fn detected(&self, manual: &ManualDust) -> Vec<DetectedSpot> {
+        let removed: Vec<Disc> = manual
+            .removed
+            .iter()
+            .map(|s| self.mapping.disc(s))
+            .collect();
+        let areas: Vec<MaskArea> = manual
+            .areas
+            .iter()
+            .map(|area| self.mapping.mask_area(area))
+            .collect();
         self.mask
             .spots
             .iter()
@@ -89,7 +99,7 @@ impl DustSpots {
                         .map(|run| self.mapping.run_rect(run))
                         .collect(),
                     class: spot.class,
-                    repaired: !DustMask::is_removed(spot, &removed),
+                    repaired: DustMask::is_kept(spot, &removed, &areas),
                 }
             })
             .collect()
@@ -108,6 +118,33 @@ impl DustSpots {
     /// The spot of the user for a disc at (`x`, `y`) with `radius`.
     pub fn spot_at(&self, x: f32, y: f32, radius: f32) -> DustSpot {
         self.mapping.spot(x, y, radius)
+    }
+
+    /// The area of `kind` for the rectangle from `from` to `to`, two
+    /// opposite corners in pixels of the frame on screen.
+    pub fn area_at(&self, kind: AreaKind, from: (f32, f32), to: (f32, f32)) -> DetectionArea {
+        let corners = [
+            (from.0, from.1),
+            (to.0, from.1),
+            (to.0, to.1),
+            (from.0, to.1),
+        ];
+        DetectionArea {
+            kind,
+            corners: corners.map(|(x, y)| {
+                let (x, y) = self.mapping.to_source(x, y);
+                [x, y]
+            }),
+        }
+    }
+
+    /// The corners of `area` in pixels of the frame on screen.
+    pub fn area_corners(&self, area: &DetectionArea) -> [(f32, f32); 4] {
+        area.corners.map(|[x, y]| {
+            let (x, y) = self.mapping.to_rendered(x, y);
+            self.mapping
+                .orient(x / self.mapping.scale, y / self.mapping.scale)
+        })
     }
 }
 
@@ -212,7 +249,27 @@ impl SpotMapping {
     /// The pixel disc of `spot` in the rendered frame, before the mirror
     /// and the turn.
     fn disc(&self, spot: &DustSpot) -> Disc {
-        let (x, y) = (spot.x * self.scan_width, spot.y * self.scan_height);
+        let (x, y) = self.to_rendered(spot.x, spot.y);
+        Disc {
+            x,
+            y,
+            radius: spot.radius * self.scan_width.max(self.scan_height) * self.scale,
+        }
+    }
+
+    /// The area in pixels of the rendered frame, before the mirror and the
+    /// turn.
+    fn mask_area(&self, area: &DetectionArea) -> MaskArea {
+        MaskArea {
+            corners: area.corners.map(|[x, y]| self.to_rendered(x, y)),
+            include: area.kind == AreaKind::Include,
+        }
+    }
+
+    /// The point at (`x`, `y`) in normalized scan coordinates, in pixels of
+    /// the rendered frame before the mirror and the turn.
+    fn to_rendered(&self, x: f32, y: f32) -> (f32, f32) {
+        let (x, y) = (x * self.scan_width, y * self.scan_height);
         let (x, y) = match self.crop {
             Some((rect, angle_deg)) => {
                 let (center_x, center_y) =
@@ -227,17 +284,24 @@ impl SpotMapping {
             }
             None => (x, y),
         };
-        Disc {
-            x: x * self.scale,
-            y: y * self.scale,
-            radius: spot.radius * self.scan_width.max(self.scan_height) * self.scale,
-        }
+        (x * self.scale, y * self.scale)
     }
 
     /// The opposite of [`Self::to_full`] and [`Self::disc`] for a disc in
     /// full-resolution pixels of the frame on screen: back through the turn,
     /// the mirror, and the rotation of the crop.
     fn spot(&self, x: f32, y: f32, radius: f32) -> DustSpot {
+        let (x, y) = self.to_source(x, y);
+        DustSpot {
+            x,
+            y,
+            radius: radius / self.scan_width.max(self.scan_height),
+        }
+    }
+
+    /// The point at (`x`, `y`) in full-resolution pixels of the frame on
+    /// screen, in normalized scan coordinates.
+    fn to_source(&self, x: f32, y: f32) -> (f32, f32) {
         let (x, y) = self.unorient(x, y);
         let (x, y) = match self.crop {
             Some((rect, angle_deg)) => {
@@ -249,11 +313,7 @@ impl SpotMapping {
             }
             None => (x, y),
         };
-        DustSpot {
-            x: x / self.scan_width,
-            y: y / self.scan_height,
-            radius: radius / self.scan_width.max(self.scan_height),
-        }
+        (x / self.scan_width, y / self.scan_height)
     }
 
     /// A disc of the rendered frame in full-resolution pixels of the frame
@@ -387,7 +447,13 @@ mod tests {
         let result = render(&roll);
 
         assert_eq!(result.image, speckled());
-        assert!(result.dust.unwrap().detected(&[]).is_empty());
+        assert!(
+            result
+                .dust
+                .unwrap()
+                .detected(&ManualDust::default())
+                .is_empty()
+        );
     }
 
     #[test]
@@ -559,10 +625,10 @@ mod tests {
         };
         let spots = DustSpots {
             mapping,
-            mask: Arc::new(DustMask::new(SIZE, SIZE, vec![spot], 1)),
+            mask: Arc::new(DustMask::new(SIZE, SIZE, vec![spot])),
         };
 
-        let detected = spots.detected(&[]);
+        let detected = spots.detected(&ManualDust::default());
         assert_eq!(detected.len(), 1);
         let DetectedSpot {
             disc,
@@ -584,6 +650,67 @@ mod tests {
         );
 
         let removed = spots.spot_at(disc.x, disc.y, 1.0);
-        assert!(!spots.detected(&[removed])[0].repaired);
+        let manual = ManualDust {
+            removed: vec![removed],
+            ..ManualDust::default()
+        };
+        assert!(!spots.detected(&manual)[0].repaired);
+
+        // An exclude area over the region drops it; an include area
+        // elsewhere drops it too.
+        for (kind, from, to) in [
+            (AreaKind::Exclude, (30.0, 50.0), (50.0, 70.0)),
+            (AreaKind::Include, (0.0, 0.0), (20.0, 20.0)),
+        ] {
+            let manual = ManualDust {
+                areas: vec![spots.area_at(kind, from, to)],
+                ..ManualDust::default()
+            };
+            assert!(!spots.detected(&manual)[0].repaired, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn an_area_maps_back_to_the_same_corners_on_screen() {
+        // A tall crop of a 200 × 100 scan with a rotation, rendered at half
+        // size, as in the spot test.
+        let crop = NormRect {
+            x: 0.2,
+            y: 0.1,
+            width: 0.3,
+            height: 0.8,
+        };
+        let image = LinearImage::try_new(30, 40, vec![0.0; 30 * 40 * CHANNELS]).unwrap();
+        let rendered = Rendered {
+            image,
+            full_width: 60,
+            full_height: 80,
+            dust: None,
+        };
+        for mirror in [false, true] {
+            for quarter_turns in 0..4 {
+                let spots = DustSpots {
+                    mapping: SpotMapping::new(
+                        (200, 100),
+                        Some((crop, 2.5)),
+                        mirror,
+                        quarter_turns,
+                        &rendered,
+                    ),
+                    mask: Arc::default(),
+                };
+
+                let area = spots.area_at(AreaKind::Include, (10.0, 12.0), (30.0, 25.0));
+                let corners = spots.area_corners(&area);
+
+                let wanted = [(10.0, 12.0), (30.0, 12.0), (30.0, 25.0), (10.0, 25.0)];
+                for (corner, want) in corners.iter().zip(wanted) {
+                    assert!(
+                        (corner.0 - want.0).abs() < 1e-3 && (corner.1 - want.1).abs() < 1e-3,
+                        "{mirror} {quarter_turns} {corners:?}"
+                    );
+                }
+            }
+        }
     }
 }

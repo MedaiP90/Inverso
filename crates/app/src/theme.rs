@@ -73,6 +73,11 @@ pub const EASEL_BLADE: Color = color!(0xc9c5be);
 pub const DUST_REPAIRED: Color = Color::from_rgba(1.0, 0.23, 0.19, 0.5);
 /// The spots and strokes that the user marked for repair.
 pub const DUST_ADDED: Color = Color::from_rgba(1.0, 0.8, 0.0, 0.55);
+/// The outline of a detection area on the dust mask overlay.
+pub const DETECTION_AREA: Color = LIGHT_TABLE;
+/// The fill of an exclude area: darker, because the detection does not
+/// work there.
+pub const EXCLUDED_AREA: Color = Color::from_rgba(0.04, 0.03, 0.03, 0.35);
 /// The dark layer between a dialog and the screen behind it.
 pub const SCRIM: Color = Color::from_rgba(0.04, 0.03, 0.03, 0.72);
 

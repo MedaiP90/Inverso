@@ -70,6 +70,23 @@ impl Region {
         };
     }
 
+    /// This line region with the pixels `extra` that continue it, and its
+    /// length longer by `extra_length`.
+    pub(crate) fn extended(&self, extra: Vec<Run>, extra_length: f32) -> Self {
+        let mut runs = self.runs.clone();
+        runs.extend(extra);
+        Self {
+            line_z: self.line_z,
+            ..Self::new(
+                self.class,
+                self.polarity,
+                runs,
+                self.length_px.map(|length| length + extra_length),
+                self.fit_residual_px,
+            )
+        }
+    }
+
     /// Width of the region: the line width for a line, the smaller box side
     /// for dust.
     pub(crate) fn width_px(&self) -> f32 {

@@ -2,14 +2,14 @@
 //! the app state directly, so it has no state of its own: each change saves
 //! the settings at once.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use iced::widget::{button, column, row, space, text, toggler};
-use iced::{Element, Fill};
+use iced::{Element, Fill, Task};
 
-use super::Action;
+use super::{Action, file_dialog};
 use crate::settings::Settings;
-use crate::theme::{self, Icon, MONO, MUTED, section_label};
+use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, section_label};
 
 /// Width of the dialog.
 const WIDTH: f32 = 560.0;
@@ -19,6 +19,12 @@ pub enum Message {
     Close,
     AutoSaveToggled(bool),
     CheckFirstToggled(bool),
+    /// Opens the dialog that chooses the default folder.
+    ChooseFolder,
+    /// The folder that the user chose, `None` on cancel.
+    FolderChosen(Option<PathBuf>),
+    /// The file dialogs start where the system chooses.
+    FolderCleared,
 }
 
 /// Applies `message` to a copy of `settings`. A change asks the app to save
@@ -29,6 +35,15 @@ pub fn update(message: Message, settings: &Settings) -> Action<Message> {
         Message::Close => return Action::Back,
         Message::AutoSaveToggled(auto_save) => changed.auto_save = auto_save,
         Message::CheckFirstToggled(first) => changed.frames_to_check_first = first,
+        Message::ChooseFolder => {
+            let dialog = file_dialog("Default folder", settings.default_folder.as_deref());
+            return Action::Run(Task::perform(dialog.pick_folder(), |folder| {
+                Message::FolderChosen(folder.map(|folder| folder.path().to_path_buf()))
+            }));
+        }
+        Message::FolderChosen(None) => return Action::None,
+        Message::FolderChosen(Some(folder)) => changed.default_folder = Some(folder),
+        Message::FolderCleared => changed.default_folder = None,
     }
     Action::SaveSettings(changed)
 }
@@ -48,6 +63,7 @@ pub fn view<'a>(settings: &'a Settings, path: Option<&'a Path>) -> Element<'a, M
             settings.auto_save,
             Message::AutoSaveToggled,
         ),
+        default_folder(settings.default_folder.as_deref()),
         space().height(14),
         section_label("Roll grid"),
         option(
@@ -72,6 +88,41 @@ pub fn view<'a>(settings: &'a Settings, path: Option<&'a Path>) -> Element<'a, M
     .align_y(iced::Center);
 
     theme::dialog(Icon::Settings, "Settings", WIDTH, options, footer)
+}
+
+/// The default folder of the file dialogs, with the buttons that choose it
+/// and that go back to the system choice.
+fn default_folder(folder: Option<&Path>) -> Element<'_, Message> {
+    let shown = folder.map_or_else(
+        || "The system chooses where the file dialogs start.".to_owned(),
+        |folder| folder.display().to_string(),
+    );
+    let clear = folder.map(|_| {
+        button(icon(Icon::X))
+            .style(button::text)
+            .on_press(Message::FolderCleared)
+    });
+    column![
+        row![
+            column![
+                text("Default folder").size(14),
+                text(shown).font(MONO).size(12).color(MUTED),
+            ]
+            .spacing(2)
+            .width(Fill),
+        ]
+        .push(clear)
+        .push(icon_button(
+            Icon::FolderOpen,
+            "Choose",
+            Some(Message::ChooseFolder)
+        ))
+        .spacing(8)
+        .align_y(iced::Center)
+        .padding([12, 0]),
+        theme::rule(),
+    ]
+    .into()
 }
 
 /// One on/off setting with a short description and a separator under it.
@@ -112,5 +163,25 @@ mod tests {
         };
         assert!(changed.frames_to_check_first);
         assert!(!settings.frames_to_check_first);
+    }
+
+    #[test]
+    fn a_chosen_folder_is_saved_and_clear_removes_it() {
+        let settings = Settings::default();
+        let folder = PathBuf::from("/scans");
+        let Action::SaveSettings(chosen) =
+            update(Message::FolderChosen(Some(folder.clone())), &settings)
+        else {
+            panic!("a chosen folder must save the settings");
+        };
+        assert_eq!(chosen.default_folder, Some(folder));
+        assert!(matches!(
+            update(Message::FolderChosen(None), &settings),
+            Action::None
+        ));
+        let Action::SaveSettings(cleared) = update(Message::FolderCleared, &chosen) else {
+            panic!("clear must save the settings");
+        };
+        assert_eq!(cleared.default_folder, None);
     }
 }

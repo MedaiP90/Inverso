@@ -258,6 +258,14 @@ Thin scratches of 1 px may be weak at half resolution. This is a known limit. Th
 2. At the region edge, blend the score down over 2 px. The repair step then has a soft border.
 3. If two regions overlap, keep the higher value.
 
+> **Changed (D-166).** After the score, each accepted hair or scratch is traced from both ends along the mean of the z-map, while it beats parallel background paths and has the same density on both sides (a ridge, not an image edge). Faint ends and parts over texture join the region.
+
+> **Changed (D-170).** The exemplar fill prefers a source that continues the copy of a filled neighbor, so the fill has fewer, longer seams and no longer looks like square grain. See D-170 in the README.
+
+> **Changed (D-167).** The user can draw include and exclude rectangles per frame. They filter the accepted regions after the detection; a region is kept or dropped whole, never cut. See D-167 in the README.
+
+> **Changed (D-164).** The border is 2 px for dust and 4 px for hairs and scratches. A line blends into the image over a wider band than its detected pixels. The dust mask grows each region by the border of its class.
+
 ---
 
 ## 7. Features and score

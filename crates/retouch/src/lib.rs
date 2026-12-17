@@ -11,4 +11,4 @@ pub use detect::{
     ScratchKind, detect_defects, write_debug_images,
 };
 pub use inpaint::inpaint;
-pub use mask::{Disc, DustCandidate, DustMask};
+pub use mask::{Disc, DustCandidate, DustMask, MaskArea};

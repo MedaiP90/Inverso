@@ -39,6 +39,20 @@ const REFERENCE_SEARCH: f32 = 60.0;
 /// Smallest search distance of the copied square.
 const MIN_SEARCH: usize = 12;
 
+/// Width of the band at the edge of a hole where the fill blends into the
+/// original pixels. The mask grows each defect by its soft border, so the
+/// band holds only the faint edge of the defect.
+const BLEND_PX: usize = 2;
+
+/// Radius of the box mean that splits a pixel into its level and its grain
+/// in the blend band.
+const LEVEL_RADIUS: usize = 4;
+/// How much cheaper a source square counts when it continues the copy of a
+/// filled neighbor: its cost is divided by `1 + COHERENCE_BONUS`. Without
+/// it, nearly every copy starts in a new place, so the fill is a mosaic of
+/// small squares with straight seams that show as square grain.
+const COHERENCE_BONUS: f32 = 3.0;
+
 /// Fills the pixels of `mask` from the pixels around them.
 ///
 /// `mask` holds runs in row order with no overlap, as
@@ -64,7 +78,9 @@ pub fn inpaint(image: LinearImage, mask: &[Run]) -> LinearImage {
         .holes()
         .par_iter()
         .map(|hole| {
-            exemplar_fill(&scan, &map, hole, patch).unwrap_or_else(|| telea_fill(&scan, &map, hole))
+            let fill = exemplar_fill(&scan, &map, hole, patch)
+                .unwrap_or_else(|| telea_fill(&scan, &map, hole));
+            FilledWindow::new(&scan, &map, hole, fill).blended_into_edge()
         })
         .collect();
     for (index, value) in fills.into_iter().flatten() {
@@ -72,6 +88,202 @@ pub fn inpaint(image: LinearImage, mask: &[Run]) -> LinearImage {
     }
     // The data keeps its length, so the size stays valid.
     LinearImage::try_new(width, height, data).expect("inpainting keeps the image size")
+}
+
+/// Directions of the rays that find the image around a filled pixel.
+const RAYS: [(isize, isize); 8] = [
+    (1, 0),
+    (-1, 0),
+    (0, 1),
+    (0, -1),
+    (1, 1),
+    (1, -1),
+    (-1, 1),
+    (-1, -1),
+];
+
+/// The fill of one hole in a window around it, with the original pixels,
+/// for the steps that fit the fill into the image.
+struct FilledWindow {
+    window: Window,
+    original: Vec<[f32; CHANNELS]>,
+    /// The original pixels with the fill in the hole.
+    filled: Vec<[f32; CHANNELS]>,
+    /// Image index and window index of each filled pixel.
+    pixels: Vec<(usize, usize)>,
+}
+
+impl FilledWindow {
+    fn new(
+        scan: &Scan,
+        map: &MaskMap,
+        hole: &Component,
+        fill: Vec<(usize, [f32; CHANNELS])>,
+    ) -> Self {
+        let window = Window::around(map, hole.bounding_box, LEVEL_RADIUS);
+        let original: Vec<[f32; CHANNELS]> = (0..window.height)
+            .flat_map(|y| (0..window.width).map(move |x| (x, y)))
+            .map(|(x, y)| scan.pixel(window.left + x, window.top + y))
+            .collect();
+        let mut filled = original.clone();
+        let pixels = fill
+            .iter()
+            .map(|&(index, value)| {
+                let at = window.index(index % scan.width, index / scan.width);
+                filled[at] = value;
+                (index, at)
+            })
+            .collect();
+        Self {
+            window,
+            original,
+            filled,
+            pixels,
+        }
+    }
+
+    /// Level of the original image at `at`: the box mean of its unmasked
+    /// pixels, so the core of the defect does not count.
+    fn image_level(&self, at: usize) -> [f32; CHANNELS] {
+        box_mean(&self.window, &self.original, at, |near| {
+            !self.window.masked[near]
+        })
+    }
+
+    /// Blends the fill into the original pixels over the [`BLEND_PX`]
+    /// pixels next to the unmasked image. At distance `d` from the image
+    /// the fill gets the weight `w = d / (BLEND_PX + 1)`.
+    ///
+    /// A plain blend of two grain patterns has less variance than each of
+    /// them, and shows as a smooth ring. So the levels (box means) blend
+    /// with `1 − w` and `w`, and the grain (the rest) with `√(1 − w)` and
+    /// `√w`: the two grain patterns are independent, so their variance
+    /// stays the same. The original grain then continues into the fill,
+    /// with no hard seam.
+    fn blended_into_edge(self) -> Vec<(usize, [f32; CHANNELS])> {
+        self.pixels
+            .iter()
+            .map(|&(index, at)| {
+                let value = self.filled[at];
+                let Some(weight) = blend_weight(&self.window, at) else {
+                    return (index, value);
+                };
+                let level_o = self.image_level(at);
+                let level_f = box_mean(&self.window, &self.filled, at, |_| true);
+                let (keep, take) = (1.0 - weight, weight);
+                let blended = std::array::from_fn(|c| {
+                    let level = keep * level_o[c] + take * level_f[c];
+                    let grain = keep.sqrt() * (self.original[at][c] - level_o[c])
+                        + take.sqrt() * (value[c] - level_f[c]);
+                    (level + grain).max(0.0)
+                });
+                (index, blended)
+            })
+            .collect()
+    }
+}
+
+/// Level at the unmasked pixel `at`: the value at `at` of the plane that
+/// fits the unmasked pixels of its box. A box mean of these pixels is the
+/// level of a point away from the mask, which is wrong on a gradient.
+fn local_level(window: &Window, values: &[[f32; CHANNELS]], at: usize) -> [f32; CHANNELS] {
+    let reach = LEVEL_RADIUS as isize;
+    let points: Vec<(f64, f64, [f32; CHANNELS])> = (-reach..=reach)
+        .flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)))
+        .filter_map(|(dx, dy)| {
+            let near = window.neighbor(at, dx, dy)?;
+            (!window.masked[near]).then(|| (dx as f64, dy as f64, values[near]))
+        })
+        .collect();
+    plane_at_origin(&points)
+        .unwrap_or_else(|| box_mean(window, values, at, |near| !window.masked[near]))
+}
+
+/// The first unmasked pixel from `at` along (`dx`, `dy`), with its
+/// distance; `None` if the ray leaves the window first.
+fn ray_exit(window: &Window, at: usize, dx: isize, dy: isize) -> Option<(usize, f32)> {
+    (1..).find_map(|step| match window.neighbor(at, dx * step, dy * step) {
+        None => Some(None),
+        Some(near) if !window.masked[near] => {
+            Some(Some((near, step as f32 * (dx as f32).hypot(dy as f32))))
+        }
+        Some(_) => None,
+    })?
+}
+
+/// Value at (0, 0) of the plane that best fits `points` (x, y, value) in
+/// each channel (least squares); `None` if the points give no plane.
+fn plane_at_origin(points: &[(f64, f64, [f32; CHANNELS])]) -> Option<[f32; CHANNELS]> {
+    let n = points.len() as f64;
+    if n < 3.0 {
+        return None;
+    }
+    let (mx, my) = (
+        points.iter().map(|p| p.0).sum::<f64>() / n,
+        points.iter().map(|p| p.1).sum::<f64>() / n,
+    );
+    let (mut cxx, mut cyy, mut cxy) = (0.0, 0.0, 0.0);
+    for &(x, y, _) in points {
+        let (dx, dy) = (x - mx, y - my);
+        (cxx, cyy, cxy) = (cxx + dx * dx, cyy + dy * dy, cxy + dx * dy);
+    }
+    let determinant = cxx * cyy - cxy * cxy;
+    if determinant.abs() < 1e-9 {
+        return None;
+    }
+    Some(std::array::from_fn(|c| {
+        let mean = points.iter().map(|p| f64::from(p.2[c])).sum::<f64>() / n;
+        let (mut cxv, mut cyv) = (0.0, 0.0);
+        for &(x, y, value) in points {
+            let v = f64::from(value[c]) - mean;
+            (cxv, cyv) = (cxv + (x - mx) * v, cyv + (y - my) * v);
+        }
+        let slope_x = (cxv * cyy - cyv * cxy) / determinant;
+        let slope_y = (cyv * cxx - cxv * cxy) / determinant;
+        (mean - slope_x * mx - slope_y * my) as f32
+    }))
+}
+
+/// Weight of the fill at the masked pixel `at`: its distance to the nearest
+/// unmasked pixel of the window over `BLEND_PX + 1`, or `None` if no such
+/// pixel is within [`BLEND_PX`].
+fn blend_weight(window: &Window, at: usize) -> Option<f32> {
+    let reach = BLEND_PX as isize;
+    let nearest = (-reach..=reach)
+        .flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)))
+        .filter(|&(dx, dy)| {
+            window
+                .neighbor(at, dx, dy)
+                .is_some_and(|near| !window.masked[near])
+        })
+        .map(|(dx, dy)| (dx as f32).hypot(dy as f32))
+        .fold(f32::INFINITY, f32::min);
+    (nearest <= BLEND_PX as f32).then(|| nearest / (BLEND_PX + 1) as f32)
+}
+
+/// Mean of the `values` that `usable` accepts in the box of radius
+/// [`LEVEL_RADIUS`] around `at`, clipped to the window. The box must hold
+/// one usable pixel.
+fn box_mean(
+    window: &Window,
+    values: &[[f32; CHANNELS]],
+    at: usize,
+    usable: impl Fn(usize) -> bool,
+) -> [f32; CHANNELS] {
+    let reach = LEVEL_RADIUS as isize;
+    let mut sum = [0.0; CHANNELS];
+    let mut count = 0.0;
+    for dy in -reach..=reach {
+        for dx in -reach..=reach {
+            if let Some(near) = window.neighbor(at, dx, dy).filter(|&near| usable(near)) {
+                for c in 0..CHANNELS {
+                    sum[c] += values[near][c];
+                }
+                count += 1.0;
+            }
+        }
+    }
+    sum.map(|total| total / count)
 }
 
 /// Read-only view of the interleaved image data.
@@ -418,6 +630,11 @@ struct Patch {
 ///
 /// The priority is the confidence term of Criminisi alone: on film grain
 /// the data term (the strength of the edges that reach the hole) is noise.
+///
+/// Two grainy squares differ by their grain, so a plain match prefers
+/// squares with weaker grain, and the fill gets smoother than the image.
+/// A square with less variance than the typical square near the target
+/// pays the difference back (see [`ExemplarFill::best_source`]).
 fn exemplar_fill(
     scan: &Scan,
     map: &MaskMap,
@@ -427,17 +644,20 @@ fn exemplar_fill(
     let window = Window::around(map, hole.bounding_box, patch.search + patch.half);
     let table = MaskedTable::new(&window);
     let mut fill = ExemplarFill::new(scan, &window, hole);
+    let grain = GrainTable::new(&fill.values, window.width);
     let mut todo: Vec<usize> = hole_pixels(hole).map(|(x, y)| window.index(x, y)).collect();
     while !todo.is_empty() {
         let (target, confidence) = fill.next_target(&todo, patch.half)?;
-        let source = fill.best_source(target, patch, &table)?;
+        let source = fill.best_source(target, patch, &table, &grain)?;
         fill.copy(target, source, confidence, patch.half);
         todo.retain(|&index| fill.to_fill[index]);
     }
-    let values = fill.values;
+    let pixels: Vec<usize> = hole_pixels(hole).map(|(x, y)| window.index(x, y)).collect();
+    let values = fill.leveled(&pixels);
     Some(
         hole_pixels(hole)
-            .map(|(x, y)| (y * scan.width + x, values[window.index(x, y)]))
+            .zip(values)
+            .map(|((x, y), value)| (y * scan.width + x, value))
             .collect(),
     )
 }
@@ -456,6 +676,8 @@ struct ExemplarFill<'a> {
     confidence: Vec<f32>,
     /// Change of the level of each channel per pixel along x and y.
     slopes: [[f32; 2]; CHANNELS],
+    /// The original pixel that each filled pixel is a copy of.
+    sources: Vec<Option<usize>>,
 }
 
 impl<'a> ExemplarFill<'a> {
@@ -474,6 +696,7 @@ impl<'a> ExemplarFill<'a> {
             .map(|&known| f32::from(u8::from(known)))
             .collect();
         let slopes = level_slopes(&values, &known, window.width);
+        let sources = vec![None; known.len()];
         Self {
             window,
             values,
@@ -481,6 +704,7 @@ impl<'a> ExemplarFill<'a> {
             to_fill,
             confidence,
             slopes,
+            sources,
         }
     }
 
@@ -536,57 +760,122 @@ impl<'a> ExemplarFill<'a> {
     /// The center of the square within the search distance of `target`
     /// that best matches the known pixels of the square of `target`, with
     /// the level shift of the plane. The candidate squares have no masked
-    /// pixel.
-    fn best_source(&self, target: usize, patch: Patch, table: &MaskedTable) -> Option<usize> {
+    /// pixel. A candidate that continues the copy of a filled neighbor gets
+    /// the [`COHERENCE_BONUS`].
+    ///
+    /// The cost is the squared difference on the known pixels, plus, for
+    /// each channel, the variance that the candidate lacks against the
+    /// median variance of all candidates, once for each known pixel. The
+    /// expected difference of two grain squares is the sum of their
+    /// variances, so this cancels the gain of a smooth candidate.
+    fn best_source(
+        &self,
+        target: usize,
+        patch: Patch,
+        table: &MaskedTable,
+        grain: &GrainTable,
+    ) -> Option<usize> {
         let known: Vec<(usize, isize, isize)> = self
             .square(target, patch.half)
             .filter(|&(index, ..)| self.known[index])
             .collect();
+        let candidates = self.candidates(target, patch, table, grain);
+        let typical = median_variance(&candidates);
+        let width = self.window.width as isize;
+        let coherent = self.coherent_centers(target, patch.half);
+        let mut best: Option<(f32, usize)> = None;
+        for (center, variance) in candidates {
+            let lack: f32 = (0..CHANNELS)
+                .map(|c| (typical[c] - variance[c]).max(0.0))
+                .sum();
+            let mut cost = lack * known.len() as f32;
+            let shift = self.level_shift(center, target);
+            let scale = if coherent.binary_search(&center).is_ok() {
+                1.0 + COHERENCE_BONUS
+            } else {
+                1.0
+            };
+            // `best` holds the scaled cost, so the raw cost must stay below
+            // the best one times the scale of this candidate.
+            let limit = best.map_or(f32::INFINITY, |(lowest, _)| lowest * scale);
+            for &(index, dx, dy) in &known {
+                if cost >= limit {
+                    break;
+                }
+                // The candidate square is inside the window.
+                let source = (center as isize + dy * width + dx) as usize;
+                for channel in 0..CHANNELS {
+                    let delta =
+                        self.values[index][channel] - self.values[source][channel] - shift[channel];
+                    cost += delta * delta;
+                }
+            }
+            if cost < limit {
+                best = Some((cost / scale, center));
+            }
+        }
+        best.map(|(_, center)| center)
+    }
+
+    /// The candidate centers that continue the copies around `target`,
+    /// sorted: for each filled pixel of its square, the center whose square
+    /// holds the source of that pixel at the same offset.
+    fn coherent_centers(&self, target: usize, half: usize) -> Vec<usize> {
+        let width = self.window.width as isize;
+        let mut centers: Vec<usize> = self
+            .square(target, half)
+            .filter_map(|(index, dx, dy)| {
+                let source = self.sources[index]? as isize;
+                let center = source - dy * width - dx;
+                // The offset must not wrap around the left or right edge.
+                let column = source % width - dx;
+                (center >= 0 && (0..width).contains(&column) && center % width == column)
+                    .then_some(center as usize)
+            })
+            .collect();
+        centers.sort_unstable();
+        centers.dedup();
+        centers
+    }
+
+    /// The centers of the squares within the search distance of `target`
+    /// that are inside the window and have no masked pixel, each with the
+    /// variance of its channels.
+    fn candidates(
+        &self,
+        target: usize,
+        patch: Patch,
+        table: &MaskedTable,
+        grain: &GrainTable,
+    ) -> Vec<(usize, [f32; CHANNELS])> {
         let (width, height) = (self.window.width as isize, self.window.height as isize);
         let (target_x, target_y) = (
             (target % self.window.width) as isize,
             (target / self.window.width) as isize,
         );
         let (half, search) = (patch.half as isize, patch.search as isize);
-        let mut best: Option<(f32, usize)> = None;
+        let mut found = Vec::new();
         for y in target_y - search..=target_y + search {
             for x in target_x - search..=target_x + search {
                 let inside = x >= half && y >= half && x + half < width && y + half < height;
                 if !inside || (x, y) == (target_x, target_y) {
                     continue;
                 }
+                let (left, top) = ((x - half) as usize, (y - half) as usize);
+                let side = 2 * patch.half + 1;
                 let rect = BoundingBox {
-                    left: (self.window.left as isize + x - half) as u32,
-                    top: (self.window.top as isize + y - half) as u32,
-                    right: (self.window.left as isize + x + half + 1) as u32,
-                    bottom: (self.window.top as isize + y + half + 1) as u32,
+                    left: (self.window.left + left) as u32,
+                    top: (self.window.top + top) as u32,
+                    right: (self.window.left + left + side) as u32,
+                    bottom: (self.window.top + top + side) as u32,
                 };
-                if table.any_masked(self.window, rect) {
-                    continue;
-                }
-                let center = (y * width + x) as usize;
-                let shift = self.level_shift(center, target);
-                let limit = best.map_or(f32::INFINITY, |(lowest, _)| lowest);
-                let mut cost = 0.0;
-                for &(index, dx, dy) in &known {
-                    // The candidate square is inside the window.
-                    let source = (center as isize + dy * width + dx) as usize;
-                    for channel in 0..CHANNELS {
-                        let delta = self.values[index][channel]
-                            - self.values[source][channel]
-                            - shift[channel];
-                        cost += delta * delta;
-                    }
-                    if cost >= limit {
-                        break;
-                    }
-                }
-                if cost < limit {
-                    best = Some((cost, center));
+                if !table.any_masked(self.window, rect) {
+                    let variance = grain.variance(left, top, side);
+                    found.push(((y * width + x) as usize, variance));
                 }
             }
         }
-        best.map(|(_, center)| center)
+        found
     }
 
     /// Copies the square at `source` to the pixels to fill of the square
@@ -594,6 +883,7 @@ impl<'a> ExemplarFill<'a> {
     fn copy(&mut self, target: usize, source: usize, confidence: f32, half: usize) {
         let width = self.window.width as isize;
         let offset = self.level_shift(source, target);
+
         let pixels: Vec<(usize, isize, isize)> = self
             .square(target, half)
             .filter(|&(index, ..)| self.to_fill[index])
@@ -605,7 +895,51 @@ impl<'a> ExemplarFill<'a> {
             self.known[index] = true;
             self.to_fill[index] = false;
             self.confidence[index] = confidence;
+            self.sources[index] = Some(from);
         }
+    }
+
+    /// Final values of the pixels `at`, each its source pixel with the
+    /// level of the image around the hole.
+    ///
+    /// The copies move with one plane for the whole window, but the image
+    /// is not a plane. The copy fronts from the two sides of a thin hole
+    /// thus keep the level of their own side, and meet in a step in the
+    /// middle. So each pixel takes the grain of its source (the source
+    /// minus its local level) and adds the target level: the mean of the
+    /// image levels where the [`RAYS`] from the pixel leave the mask, with
+    /// the weight `1 / d` for a ray of length `d`. Across a thin hole this
+    /// is the straight line between the levels of its two sides.
+    fn leveled(&self, pixels: &[usize]) -> Vec<[f32; CHANNELS]> {
+        let mut exits: Vec<Option<[f32; CHANNELS]>> = vec![None; self.values.len()];
+        pixels
+            .iter()
+            .map(|&at| {
+                let Some(source) = self.sources[at] else {
+                    return self.values[at];
+                };
+                let mut sum = [0.0; CHANNELS];
+                let mut weights = 0.0;
+                for (dx, dy) in RAYS {
+                    let Some((exit, length)) = ray_exit(self.window, at, dx, dy) else {
+                        continue;
+                    };
+                    let level = *exits[exit]
+                        .get_or_insert_with(|| local_level(self.window, &self.values, exit));
+                    for c in 0..CHANNELS {
+                        sum[c] += level[c] / length;
+                    }
+                    weights += 1.0 / length;
+                }
+                if weights == 0.0 {
+                    return self.values[at];
+                }
+                let source_level = local_level(self.window, &self.values, source);
+                std::array::from_fn(|c| {
+                    (self.values[source][c] - source_level[c] + sum[c] / weights).max(0.0)
+                })
+            })
+            .collect()
     }
 }
 
@@ -649,6 +983,76 @@ fn level_slopes(values: &[[f32; CHANNELS]], known: &[bool], width: usize) -> [[f
             ((cyv * cxx - cxv * cxy) / determinant) as f32,
         ]
     })
+}
+
+/// Median of the variance of each channel of `candidates`; zero if there
+/// is none.
+fn median_variance(candidates: &[(usize, [f32; CHANNELS])]) -> [f32; CHANNELS] {
+    std::array::from_fn(|channel| {
+        let mut values: Vec<f32> = candidates.iter().map(|(_, v)| v[channel]).collect();
+        if values.is_empty() {
+            return 0.0;
+        }
+        let middle = values.len() / 2;
+        *values.select_nth_unstable_by(middle, f32::total_cmp).1
+    })
+}
+
+/// Summed-area tables of the values and the squared values of each
+/// channel of a window, for the variance of a square.
+struct GrainTable {
+    sums: Vec<[f64; CHANNELS]>,
+    squares: Vec<[f64; CHANNELS]>,
+    stride: usize,
+}
+
+impl GrainTable {
+    fn new(values: &[[f32; CHANNELS]], width: usize) -> Self {
+        let stride = width + 1;
+        let height = values.len() / width.max(1);
+        let mut sums = vec![[0.0; CHANNELS]; stride * (height + 1)];
+        let mut squares = sums.clone();
+        for y in 0..height {
+            let mut row_sum = [0.0; CHANNELS];
+            let mut row_square = [0.0; CHANNELS];
+            for x in 0..width {
+                let at = (y + 1) * stride + x + 1;
+                let above = y * stride + x + 1;
+                for c in 0..CHANNELS {
+                    let v = f64::from(values[y * width + x][c]);
+                    row_sum[c] += v;
+                    row_square[c] += v * v;
+                    sums[at][c] = sums[above][c] + row_sum[c];
+                    squares[at][c] = squares[above][c] + row_square[c];
+                }
+            }
+        }
+        Self {
+            sums,
+            squares,
+            stride,
+        }
+    }
+
+    /// Variance of each channel of the `side` × `side` square with its top
+    /// left corner at (`left`, `top`) of the window.
+    fn variance(&self, left: usize, top: usize, side: usize) -> [f32; CHANNELS] {
+        let corners = [
+            top * self.stride + left,
+            top * self.stride + left + side,
+            (top + side) * self.stride + left,
+            (top + side) * self.stride + left + side,
+        ];
+        let total = |table: &[[f64; CHANNELS]], c: usize| {
+            table[corners[3]][c] - table[corners[1]][c] - table[corners[2]][c]
+                + table[corners[0]][c]
+        };
+        let count = (side * side) as f64;
+        std::array::from_fn(|c| {
+            let mean = total(&self.sums, c) / count;
+            (total(&self.squares, c) / count - mean * mean).max(0.0) as f32
+        })
+    }
 }
 
 /// The pixel coordinates of a hole.
@@ -799,7 +1203,10 @@ mod tests {
     /// A flat gray with film grain: an independent noise of ±`amount` in
     /// each channel, from a fixed seed.
     fn grain(amount: f32) -> LinearImage {
-        let mut seed = 12345u32;
+        seeded_grain(amount, 12345)
+    }
+
+    fn seeded_grain(amount: f32, mut seed: u32) -> LinearImage {
         let data = (0..SIZE * SIZE * CHANNELS)
             .map(|_| {
                 seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -899,7 +1306,11 @@ mod tests {
     /// Grain with clumps of a few pixels: `grain` blurred with a 3 × 3 box,
     /// as film grain and the demosaic make it.
     fn clumped_grain() -> LinearImage {
-        let flat = grain(0.15);
+        seeded_clumped_grain(12345)
+    }
+
+    fn seeded_clumped_grain(seed: u32) -> LinearImage {
+        let flat = seeded_grain(0.15, seed);
         let data = (0..SIZE * SIZE)
             .flat_map(|i| {
                 let (x, y) = ((i % SIZE) as isize, (i / SIZE) as isize);
@@ -979,6 +1390,45 @@ mod tests {
         );
     }
 
+    /// The exemplar fill of the only hole of `mask` in `image`, with the
+    /// square of a 24 MP scan (9 × 9), not the smallest square that
+    /// [`inpaint`] takes for a small test image.
+    fn fill_with_full_size_squares(image: &LinearImage, mask: &[Run]) -> LinearImage {
+        let mut data = image.clone().into_data();
+        let scan = Scan {
+            data: &data,
+            width: SIZE,
+        };
+        let map = MaskMap::new(SIZE, SIZE, mask);
+        let patch = Patch {
+            half: REFERENCE_PATCH_HALF as usize,
+            search: REFERENCE_SEARCH as usize,
+        };
+        let fills = exemplar_fill(&scan, &map, &map.holes()[0], patch).unwrap();
+        for (index, value) in fills {
+            data[index * CHANNELS..(index + 1) * CHANNELS].copy_from_slice(&value);
+        }
+        LinearImage::try_new(SIZE, SIZE, data).unwrap()
+    }
+
+    #[test]
+    fn copies_continue_their_neighbors_so_the_fill_has_few_seams() {
+        // Without the coherence bonus, nearly each copy started in a new
+        // place: the steps between filled pixels were 1.33 times those of
+        // the grain, from the seams of many small squares.
+        let mask = band(8);
+        let inner: f32 = (1..=8u32)
+            .map(|seed| {
+                let image = seeded_clumped_grain(seed * 7919);
+                let filled = fill_with_full_size_squares(&image, &mask);
+                measures(&image, &filled, &mask).2
+            })
+            .sum::<f32>()
+            / 8.0;
+        println!("inner steps {inner:.3}");
+        assert!(inner < 1.25, "inner steps {inner}");
+    }
+
     #[test]
     fn the_exemplar_fill_keeps_the_grain_strength_and_level() {
         // With the level matched per square from a few grainy pixels, the
@@ -1002,5 +1452,153 @@ mod tests {
         let mean = inside.iter().map(|p| p[0]).sum::<f32>() / inside.len() as f32;
         assert!((0.7..1.15).contains(&ratio), "grain ratio {ratio}");
         assert!((mean - 0.3).abs() < 0.3 * deviation(&all), "mean {mean}");
+    }
+
+    /// Runs of a band `width` rows high across the image, as a scratch.
+    fn band(width: u32) -> Vec<Run> {
+        let top = SIZE as u32 / 2 - width / 2;
+        (top..top + width)
+            .map(|y| Run {
+                y,
+                x_start: 4,
+                x_end: SIZE as u32 - 4,
+            })
+            .collect()
+    }
+
+    /// Grain and seams of the fill of `mask` in clumped grain: the deviation
+    /// inside the fill over the deviation of the image; the mean squared
+    /// step between a filled pixel and an original neighbor, and between
+    /// two filled pixels, each over the same step between two original
+    /// pixels. All are 1 for a fill that looks like the grain.
+    fn grain_and_seams(mask: &[Run], seed: u32) -> (f32, f32, f32) {
+        let image = seeded_clumped_grain(seed);
+        let filled = inpaint(image.clone(), mask);
+        measures(&image, &filled, mask)
+    }
+
+    /// The measures of [`grain_and_seams`] for `filled`, the fill of `mask`
+    /// in `image`.
+    fn measures(image: &LinearImage, filled: &LinearImage, mask: &[Run]) -> (f32, f32, f32) {
+        let in_mask = |x: usize, y: usize| {
+            mask.iter().any(|run| {
+                run.y as usize == y && (run.x_start as usize..run.x_end as usize).contains(&x)
+            })
+        };
+        let value = |x: usize, y: usize| filled.pixel(x, y).unwrap()[0];
+        let inside: Vec<[f32; CHANNELS]> = (0..SIZE * SIZE)
+            .map(|i| (i % SIZE, i / SIZE))
+            .filter(|&(x, y)| in_mask(x, y))
+            .map(|(x, y)| filled.pixel(x, y).unwrap())
+            .collect();
+        let all: Vec<[f32; CHANNELS]> = (0..SIZE * SIZE)
+            .map(|i| image.pixel(i % SIZE, i / SIZE).unwrap())
+            .collect();
+        let (mut seam, mut seams, mut plain, mut plains) = (0.0, 0.0, 0.0, 0.0);
+        let (mut inner, mut inners) = (0.0, 0.0);
+        for y in 0..SIZE - 1 {
+            for x in 0..SIZE - 1 {
+                for (nx, ny) in [(x + 1, y), (x, y + 1)] {
+                    let step = (value(x, y) - value(nx, ny)).powi(2);
+                    match (in_mask(x, y), in_mask(nx, ny)) {
+                        (false, false) => (plain, plains) = (plain + step, plains + 1.0),
+                        (true, true) => (inner, inners) = (inner + step, inners + 1.0),
+                        _ => (seam, seams) = (seam + step, seams + 1.0),
+                    }
+                }
+            }
+        }
+        (
+            deviation(&inside) / deviation(&all),
+            (seam / seams) / (plain / plains),
+            (inner / inners) / (plain / plains),
+        )
+    }
+
+    #[test]
+    fn the_edge_blend_does_not_bring_back_the_defect() {
+        // A dark defect of radius 10 in a mask of radius 12, as the mask
+        // grows a dust spot by its soft border.
+        let image = clumped_grain();
+        let center = SIZE as f32 / 2.0;
+        let distance =
+            |i: usize| ((i % SIZE) as f32 + 0.5 - center).hypot((i / SIZE) as f32 + 0.5 - center);
+        let mut data = image.into_data();
+        for (i, pixel) in data.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
+            if distance(i) < 10.0 {
+                pixel.fill(0.0);
+            }
+        }
+        let damaged = LinearImage::try_new(SIZE, SIZE, data).unwrap();
+
+        let filled = inpaint(damaged, &hole(12.0));
+
+        let band: Vec<[f32; CHANNELS]> = (0..SIZE * SIZE)
+            .filter(|&i| (9.5..12.0).contains(&distance(i)))
+            .map(|i| filled.pixel(i % SIZE, i / SIZE).unwrap())
+            .collect();
+        // The blend band: there the fill meets the original pixels.
+        let mean = band.iter().map(|p| p[0]).sum::<f32>() / band.len() as f32;
+        assert!((mean - 0.3).abs() < 0.015, "mean {mean}");
+    }
+
+    #[test]
+    #[ignore = "prints the grain and seam measures of the fill"]
+    fn measure_grain_and_seam() {
+        for (name, mask) in [
+            ("disc 12", hole(12.0)),
+            ("band 8", band(8)),
+            ("band 4", band(4)),
+        ] {
+            let seeds = 1..=8u32;
+            let count = seeds.clone().count() as f32;
+            let (grain, seam, inner) = seeds
+                .map(|seed| grain_and_seams(&mask, seed * 7919))
+                .fold((0.0, 0.0, 0.0), |(a, b, c), (x, y, z)| {
+                    (a + x, b + y, c + z)
+                });
+            let (grain, seam, inner) = (grain / count, seam / count, inner / count);
+            println!("{name}: grain {grain:.3}, edge seam {seam:.3}, inner steps {inner:.3}");
+        }
+    }
+
+    /// Clumped grain on a soft step of the level across the rows: ±0.04
+    /// around 0.3, centered on the middle row. A plane cannot follow it.
+    fn grain_on_a_step(seed: u32) -> LinearImage {
+        let step = |y: usize| 0.04 * ((y as f32 - SIZE as f32 / 2.0) / 4.0).tanh();
+        let data = seeded_clumped_grain(seed)
+            .into_data()
+            .chunks(CHANNELS * SIZE)
+            .enumerate()
+            .flat_map(|(y, row)| row.iter().map(move |v| v + step(y)).collect::<Vec<_>>())
+            .collect();
+        LinearImage::try_new(SIZE, SIZE, data).unwrap()
+    }
+
+    /// Largest change of the mean level from one row to the next over a
+    /// band of `width` rows on [`grain_on_a_step`], mean of 8 seeds. The
+    /// original rows change by up to 0.015 (the step and the grain).
+    fn largest_row_step(width: u32) -> f32 {
+        let top = SIZE / 2 - width as usize / 2;
+        let rows = top - 1..top + width as usize + 1;
+        let mut levels = vec![0.0f32; rows.len()];
+        for seed in 1..=8u32 {
+            let filled = inpaint(grain_on_a_step(seed * 7919), &band(width));
+            for (level, y) in levels.iter_mut().zip(rows.clone()) {
+                let sum: f32 = (8..SIZE - 8).map(|x| filled.pixel(x, y).unwrap()[0]).sum();
+                *level += sum / (SIZE - 16) as f32 / 8.0;
+            }
+        }
+        levels
+            .windows(2)
+            .map(|pair| (pair[1] - pair[0]).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn the_copy_fronts_meet_without_a_level_step() {
+        // With the plane level alone, the two fronts met in a step of 0.031.
+        let step = largest_row_step(12);
+        assert!(step < 0.016, "largest row step {step}");
     }
 }

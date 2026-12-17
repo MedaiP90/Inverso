@@ -5,10 +5,13 @@ use crate::mask::{DustCandidate, DustMask, grow};
 
 use super::density::Polarity;
 
-/// Width of the soft border of a region in the credibility map. The dust
-/// mask grows the regions by the same distance, so its pixels are exactly
-/// the pixels with a credibility above 0.
-pub(crate) const EDGE_PX: u32 = 2;
+/// Width of the soft border of a dust region in the credibility map.
+const DUST_EDGE_PX: u32 = 2;
+
+/// Width of the soft border of a hair or a scratch. A line blends into the
+/// image over a wider band than its detected pixels, and a repair that
+/// leaves this band shows a faint ghost of the line.
+const LINE_EDGE_PX: u32 = 4;
 
 /// Defect class of a region.
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
@@ -16,6 +19,18 @@ pub enum DefectClass {
     Dust,
     Hair,
     Scratch(ScratchKind),
+}
+
+impl DefectClass {
+    /// Width of the soft border of a region of this class, in detector
+    /// pixels. The dust mask grows the regions by the same distance, so its
+    /// pixels are exactly the pixels with a credibility above 0.
+    pub fn edge_px(self) -> u32 {
+        match self {
+            Self::Dust => DUST_EDGE_PX,
+            Self::Hair | Self::Scratch(_) => LINE_EDGE_PX,
+        }
+    }
 }
 
 /// Cause of a scratch.
@@ -100,11 +115,11 @@ impl CredibilityMap {
     }
 
     /// Paints the score of a region over its pixels, blended down to 0
-    /// over [`EDGE_PX`] pixels outside it (design 6.8).
-    fn paint_region(&mut self, runs: &[Run], score: f32) {
+    /// over `edge` pixels outside it (design 6.8).
+    fn paint_region(&mut self, runs: &[Run], score: f32, edge: u32) {
         let (width, height) = (self.width as u32, self.height as u32);
-        for margin in (1..=EDGE_PX).rev() {
-            let weight = 1.0 - margin as f32 / (EDGE_PX + 1) as f32;
+        for margin in (1..=edge).rev() {
+            let weight = 1.0 - margin as f32 / (edge + 1) as f32;
             let grown = runs.iter().flat_map(|run| grow(run, margin, width, height));
             self.paint(grown, to_byte(score * weight));
         }
@@ -135,7 +150,7 @@ impl DefectMap {
     ) -> Self {
         let mut credibility = CredibilityMap::new(width, height);
         for region in &regions {
-            credibility.paint_region(&region.runs, region.score);
+            credibility.paint_region(&region.runs, region.score, region.class.edge_px());
         }
         Self {
             credibility,
@@ -160,12 +175,7 @@ impl DefectMap {
                 score: region.score,
             })
             .collect();
-        let mut mask = DustMask::new(
-            self.credibility.width,
-            self.credibility.height,
-            spots,
-            EDGE_PX,
-        );
+        let mut mask = DustMask::new(self.credibility.width, self.credibility.height, spots);
         mask.flags.clone_from(&self.flags);
         mask
     }

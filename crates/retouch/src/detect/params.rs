@@ -75,6 +75,27 @@ pub(crate) struct DetectParams {
     /// Part of the scored regions that must fail because of texture to
     /// flag a frame with high texture.
     pub high_texture_fraction: f32,
+    /// Advance of one step of the line tracer.
+    pub trace_step_px: f32,
+    /// Length of the segment whose mean z the line tracer measures.
+    pub trace_segment_px: f32,
+    /// Largest side shift of the segment end in one step of the tracer.
+    pub trace_max_shift_px: f32,
+    /// Distances of the parallel segments that give the background of the
+    /// tracer: from the inner to the outer value, on both sides.
+    pub trace_background_px: [f32; 2],
+    /// Smallest gain of the traced segment over the background median, in
+    /// robust spreads of the background.
+    pub trace_min_gain: f32,
+    /// Steps in a row that may fail before the tracer stops. The steps
+    /// between two good steps join the line (a gap, or a crossing of trees).
+    pub trace_max_misses: usize,
+    /// Largest change of direction of a traced line from its end.
+    pub trace_max_turn_deg: f32,
+    /// Largest density difference between the two sides of a traced
+    /// segment, as a part of its contrast: a hair has the same density on
+    /// both sides, an image edge does not.
+    pub trace_max_asymmetry: f32,
 }
 
 impl Default for DetectParams {
@@ -115,6 +136,14 @@ impl Default for DetectParams {
             parallel_angle_deg: 10.0,
             parallel_length_ratio: 3.0,
             high_texture_fraction: 0.4,
+            trace_step_px: 32.0,
+            trace_segment_px: 64.0,
+            trace_max_shift_px: 3.0,
+            trace_background_px: [12.0, 40.0],
+            trace_min_gain: 4.0,
+            trace_max_misses: 2,
+            trace_max_turn_deg: 20.0,
+            trace_max_asymmetry: 0.5,
         }
     }
 }

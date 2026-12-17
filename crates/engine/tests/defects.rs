@@ -133,13 +133,24 @@ fn detection_repairs_the_speck_and_a_second_render_uses_the_cache() {
     };
     assert_eq!(steps, [detection(0), detection(1)]);
     assert!(contrast(&rendered, SPECK) < SPECK_CONTRAST / 4.0);
-    let spots = rendered.dust.as_ref().unwrap().detected(&[]);
+    let spots = rendered
+        .dust
+        .as_ref()
+        .unwrap()
+        .detected(&inverso_project::ManualDust::default());
     assert!(!spots.is_empty());
     // The cache has the mask, so a preview does not detect again and gets
     // the same regions on the proxy.
     let (preview, steps) = render_at(&engine, &roll, RenderSize::LongSide(600));
     assert!(steps.is_empty());
-    assert_eq!(preview.dust.unwrap().detected(&[]).len(), spots.len());
+    assert_eq!(
+        preview
+            .dust
+            .unwrap()
+            .detected(&inverso_project::ManualDust::default())
+            .len(),
+        spots.len()
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -176,6 +187,12 @@ fn without_detection_only_the_added_spots_are_repaired() {
     assert!(steps.is_empty());
     assert!(contrast(&rendered, SPECK) > SPECK_CONTRAST);
     assert!(contrast(&rendered, OTHER_SPECK) < SPECK_CONTRAST / 4.0);
-    assert!(rendered.dust.unwrap().detected(&[]).is_empty());
+    assert!(
+        rendered
+            .dust
+            .unwrap()
+            .detected(&inverso_project::ManualDust::default())
+            .is_empty()
+    );
     fs::remove_dir_all(dir).unwrap();
 }

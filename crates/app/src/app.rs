@@ -165,7 +165,7 @@ impl State {
     /// Makes the state on the welcome screen.
     pub fn new(settings: Settings, settings_path: Option<PathBuf>) -> Self {
         let window_size = settings.window_size.map_or(DEFAULT_WINDOW_SIZE, Size::from);
-        Self {
+        let mut state = Self {
             screen: Screen::Welcome(welcome::State::new(settings.recent_projects.clone())),
             settings_open: false,
             settings,
@@ -184,7 +184,9 @@ impl State {
             window_size,
             unsaved: false,
             save_generation: 0,
-        }
+        };
+        state.apply_default_folder();
+        state
     }
 
     /// The screen that the window shows now.
@@ -768,6 +770,7 @@ impl State {
             }
         };
         self.screen = next;
+        self.apply_default_folder();
         if destination == Destination::Welcome {
             self.before_frame_view = None;
         }
@@ -852,11 +855,26 @@ impl State {
         });
     }
 
+    /// Gives the screens with file dialogs the default folder of the
+    /// settings.
+    fn apply_default_folder(&mut self) {
+        let folder = &self.settings.default_folder;
+        match &mut self.screen {
+            Screen::Welcome(welcome) => welcome.set_default_folder(folder.clone()),
+            Screen::RollSettings(form, welcome) => {
+                form.set_default_folder(folder.clone());
+                welcome.set_default_folder(folder.clone());
+            }
+            Screen::Analysis(_) | Screen::RollGrid(_) | Screen::FrameView(_) => {}
+        }
+    }
+
     fn save_settings(&mut self, settings: Settings) {
         if settings == self.settings {
             return;
         }
         self.settings = settings;
+        self.apply_default_folder();
         let first = self.settings.frames_to_check_first;
         if let Screen::RollGrid(grid) = &mut self.screen {
             grid.set_check_first(first);

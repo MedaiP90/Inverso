@@ -143,6 +143,38 @@ impl<M: Send + 'static> Action<M> {
     }
 }
 
+/// A file dialog with `title` that starts in `folder`, if it exists.
+pub(crate) fn file_dialog(title: &str, folder: Option<&Path>) -> rfd::AsyncFileDialog {
+    let dialog = rfd::AsyncFileDialog::new().set_title(title);
+    match folder.filter(|folder| folder.is_dir()) {
+        Some(folder) => dialog.set_directory(folder),
+        None => dialog,
+    }
+}
+
+/// Opens the folder that holds `file` in the file manager of the system.
+/// The file manager runs on its own; an error goes to the log only.
+pub(crate) fn open_folder(file: &Path) {
+    let Some(folder) = file.parent() else {
+        return;
+    };
+    let program = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let mut command = std::process::Command::new(program);
+    command.arg(folder);
+    // A thread waits for the launcher, so it does not stay as a zombie process.
+    std::thread::spawn(move || {
+        if let Err(error) = command.status() {
+            tracing::warn!("cannot open the folder with {program}: {error}");
+        }
+    });
+}
+
 /// Error text with all its causes, for the error banner.
 pub(crate) fn error_text(error: impl std::error::Error + Send + Sync + 'static) -> String {
     format!("{:#}", anyhow::Error::new(error))

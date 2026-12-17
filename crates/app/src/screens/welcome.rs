@@ -10,7 +10,7 @@ use iced::widget::{
 use iced::{Background, Border, Center, Color, Element, Fill, Task, Theme, color};
 use inverso_project::{FilmType, PROJECT_FILE_NAME, Roll};
 
-use super::{Action, Destination, roll_name};
+use super::{Action, Destination, file_dialog, open_folder, roll_name};
 use crate::theme::{
     self, AMBER, Icon, MONO, MUTED, SANS_SEMIBOLD, icon, icon_button, section_label,
 };
@@ -84,6 +84,8 @@ impl RollDetails {
 pub struct State {
     /// Project files that the user opened or saved, the last one first.
     recent: Vec<RecentRoll>,
+    /// Where the "Open project" dialog starts; `None` lets the system choose.
+    default_folder: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -94,6 +96,8 @@ pub enum Message {
     ProjectChosen(Option<PathBuf>),
     /// Remove a project that does not load from the recent rolls.
     Forget(PathBuf),
+    /// Open the folder of a project in the file manager.
+    OpenFolder(PathBuf),
     OpenSettings,
 }
 
@@ -102,23 +106,24 @@ impl State {
     pub fn new(recent_projects: Vec<PathBuf>) -> Self {
         Self {
             recent: recent_projects.into_iter().map(RecentRoll::load).collect(),
+            default_folder: None,
         }
+    }
+
+    /// Sets the folder where the "Open project" dialog starts.
+    pub fn set_default_folder(&mut self, folder: Option<PathBuf>) {
+        self.default_folder = folder;
     }
 
     pub fn update(&mut self, message: Message) -> Action<Message> {
         match message {
             Message::NewRoll => Action::Navigate(Destination::RollSettings),
             Message::OpenProject => Action::Run(Task::perform(
-                async {
-                    let file = rfd::AsyncFileDialog::new()
-                        .set_title("Open a project")
-                        .add_filter("Inverso project", &["toml"])
-                        .set_file_name(PROJECT_FILE_NAME)
-                        .pick_file()
-                        .await?;
-                    Some(file.path().to_path_buf())
-                },
-                Message::ProjectChosen,
+                file_dialog("Open a project", self.default_folder.as_deref())
+                    .add_filter("Inverso project", &["toml"])
+                    .set_file_name(PROJECT_FILE_NAME)
+                    .pick_file(),
+                |file| Message::ProjectChosen(file.map(|file| file.path().to_path_buf())),
             )),
             Message::ProjectChosen(None) => Action::None,
             Message::ProjectChosen(Some(file)) => Action::OpenProject(file),
@@ -127,6 +132,10 @@ impl State {
                 Action::ForgetRecentProject(file)
             }
             Message::OpenSettings => Action::Navigate(Destination::Settings),
+            Message::OpenFolder(file) => {
+                open_folder(&file);
+                Action::None
+            }
         }
     }
 
@@ -222,8 +231,9 @@ fn section<'a>(
     .into()
 }
 
-/// A canister with the box-end card of a recent roll. A click opens it. A
-/// roll that does not load has a button that removes it from the list.
+/// A canister with the box-end card of a recent roll. A click opens it. In
+/// the corner, a roll that loads has a button that opens its folder; a roll
+/// that does not load has a button that removes it from the list.
 fn recent_card(recent: &RecentRoll) -> Element<'_, Message> {
     let label = recent
         .details
@@ -264,19 +274,30 @@ fn recent_card(recent: &RecentRoll) -> Element<'_, Message> {
         .width(Fill)
         .style(card)
         .on_press(Message::ProjectChosen(Some(recent.file.clone())));
-    if recent.details.is_some() {
-        return open.into();
-    }
-    let forget = tooltip(
-        button(icon(Icon::Trash2))
-            .style(button::danger)
-            .on_press(Message::Forget(recent.file.clone())),
-        container(text("Remove from the list").size(12))
+    let (glyph, tip, style, message): (_, _, fn(&Theme, button::Status) -> button::Style, _) =
+        if recent.details.is_some() {
+            (
+                Icon::FolderOpen,
+                "Open the folder",
+                button::secondary,
+                Message::OpenFolder(recent.file.clone()),
+            )
+        } else {
+            (
+                Icon::Trash2,
+                "Remove from the list",
+                button::danger,
+                Message::Forget(recent.file.clone()),
+            )
+        };
+    let corner = tooltip(
+        button(icon(glyph)).style(style).on_press(message),
+        container(text(tip).size(12))
             .padding([4, 8])
             .style(container::rounded_box),
         tooltip::Position::Left,
     );
-    stack![open, container(forget).padding(8).align_right(Fill)].into()
+    stack![open, container(corner).padding(8).align_right(Fill)].into()
 }
 
 /// The name of a roll on one line. A name that is too long ends in "…",

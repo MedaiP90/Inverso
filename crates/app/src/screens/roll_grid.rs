@@ -5,6 +5,7 @@
 //! settings.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 
 use iced::animation::{Animation, Easing};
 use iced::keyboard::{self, Key, Modifiers, key::Named};
@@ -18,11 +19,11 @@ use iced::{ContentFit, Element, Fill, Subscription, window};
 use inverso_engine::{DetectionFlag, FrameGeometry};
 use inverso_project::{FilmFormat, FilmType, Frame, FrameOverrides};
 
-use super::{Action, Destination, Project};
+use super::{Action, Destination, Project, open_folder};
 use crate::edit::Turn;
 use crate::theme::{
     self, AMBER, EDGE_PRINT, Icon, LIGHT_TABLE_TEXT, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE,
-    icon, icon_button, icon_only_button, readout, section_label,
+    icon, icon_button, icon_only_button, menu_item, readout, section_label,
 };
 use crate::widgets::sprocket_band;
 
@@ -73,6 +74,8 @@ pub struct Tile {
     /// The manual edits of the frame, one line each; empty if the frame
     /// has only automatic settings.
     edits: Vec<String>,
+    /// File name of the scan of the frame.
+    file_name: String,
 }
 
 impl Tile {
@@ -91,6 +94,12 @@ impl Tile {
             check: check_reason(frame),
             error,
             edits: edit_list(&frame.overrides, film),
+            file_name: frame
+                .source
+                .file_name()
+                .unwrap_or(frame.source.as_os_str())
+                .to_string_lossy()
+                .into_owned(),
         }
     }
 
@@ -122,6 +131,10 @@ pub struct State {
     check_first: bool,
     /// Name of the roll, for the top bar.
     name: String,
+    /// The project file, for "Open folder".
+    file: PathBuf,
+    /// The drop-down menu of the top bar is open.
+    menu_open: bool,
     film: FilmType,
     format: FilmFormat,
     /// The light table switches on when the grid opens: the panel and the
@@ -157,6 +170,10 @@ pub enum Message {
     ResetToAutomatic,
     /// Changes the orientation of the selected frames.
     Orient(Turn),
+    /// Opens or closes the drop-down menu of the top bar.
+    MenuToggled(bool),
+    /// Opens the folder of the roll in the file manager.
+    OpenFolder,
     OpenAppSettings,
 }
 
@@ -183,6 +200,8 @@ impl State {
             tile_width: tile_width(window_width),
             check_first,
             name: project.name(),
+            file: project.file.clone(),
+            menu_open: false,
             film: project.roll.film,
             format: project.roll.format,
             light: switch_on(now),
@@ -266,7 +285,15 @@ impl State {
             Message::Scrolled(top, height) => self.viewport = Some((top, height)),
             Message::Keyboard(event) => return self.key(event),
             Message::Tick(now) => self.now = now,
-            Message::OpenAppSettings => return Action::Navigate(Destination::Settings),
+            Message::MenuToggled(open) => self.menu_open = open,
+            Message::OpenFolder => {
+                self.menu_open = false;
+                open_folder(&self.file);
+            }
+            Message::OpenAppSettings => {
+                self.menu_open = false;
+                return Action::Navigate(Destination::Settings);
+            }
             Message::CopySettings => {
                 if let Some(&frame) = self.selection.first() {
                     return Action::CopySettings(frame);
@@ -295,7 +322,19 @@ impl State {
             self.panel(),
         ]
         .height(Fill);
-        column![self.header(), body, self.status_bar()].into()
+        let screen = column![self.header(), body, self.status_bar()];
+        if !self.menu_open {
+            return screen.into();
+        }
+        let menu = theme::menu([
+            menu_item(Icon::FolderOpen, "Open folder", Some(Message::OpenFolder)),
+            menu_item(
+                Icon::Settings,
+                "App settings",
+                Some(Message::OpenAppSettings),
+            ),
+        ]);
+        theme::with_menu(screen, menu, Message::MenuToggled(false))
     }
 
     fn header(&self) -> Element<'_, Message> {
@@ -305,7 +344,7 @@ impl State {
             text(&self.name).font(SANS_SEMIBOLD),
             space().width(Fill),
             icon_button(Icon::Save, "Save", Some(Message::Save)),
-            icon_only_button(Icon::Settings, "App settings", Message::OpenAppSettings),
+            theme::menu_button(Message::MenuToggled(!self.menu_open)),
         ]
         .spacing(10)
         .align_y(iced::Center);
@@ -393,7 +432,9 @@ impl State {
     /// selected frames. It lies over the strips below, which do not move.
     fn note_view<'a>(&self, tile: &'a Tile, column: usize, top: f32) -> Element<'a, Message> {
         let ink = |label: Text<'a>| label.color(LIGHT_TABLE_TEXT);
-        let mut details = column![].spacing(6).width(Fill);
+        let mut details = column![ink(text(&tile.file_name).font(MONO).size(12))]
+            .spacing(6)
+            .width(Fill);
         if tile.edits.is_empty() {
             details = details.push(ink(text("Automatic settings").size(12)));
         } else {
@@ -604,6 +645,9 @@ impl State {
             } => {
                 let columns = FRAMES_PER_STRIP as isize;
                 let step = match named {
+                    Named::Escape if self.menu_open => {
+                        return self.update(Message::MenuToggled(false));
+                    }
                     Named::Escape => return self.update(Message::ClearSelection),
                     Named::Enter => {
                         return match self.focus {
@@ -837,6 +881,9 @@ fn edit_list(overrides: &FrameOverrides, film: FilmType) -> Vec<String> {
     if !manual.removed.is_empty() {
         edits.push(format!("Dust spots kept by hand: {}", manual.removed.len()));
     }
+    if !manual.areas.is_empty() {
+        edits.push(format!("Detection areas: {}", manual.areas.len()));
+    }
     edits
 }
 
@@ -929,6 +976,7 @@ mod tests {
             check: check.then(|| "check".to_owned()),
             error: None,
             edits: Vec::new(),
+            file_name: format!("scan-{index}.raf"),
         }
     }
 
@@ -1210,6 +1258,16 @@ mod tests {
         // Ctrl-click takes the frame out of the selection: no note.
         click(&mut state, 1, Modifiers::COMMAND);
         assert!(state.noted().is_none());
+    }
+
+    #[test]
+    fn escape_closes_the_menu_before_the_note() {
+        let mut state = grid_of(3);
+        click(&mut state, 0, Modifiers::empty());
+        let _ = state.update(Message::MenuToggled(true));
+        let _ = press(&mut state, Named::Escape, Modifiers::empty());
+        assert!(!state.menu_open);
+        assert_eq!(selected(&state), vec![0]);
     }
 
     #[test]

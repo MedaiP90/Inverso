@@ -108,6 +108,26 @@ pub struct DustSpot {
     pub radius: f32,
 }
 
+/// What a detection area does with the detected defects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AreaKind {
+    /// Only defects in the include areas are repaired.
+    Include,
+    /// Defects in an exclude area stay as they are.
+    Exclude,
+}
+
+/// A rectangle that the user drew on the frame to limit the automatic
+/// defect detection. The corners are in normalized source coordinates,
+/// before the rotation, in drawing order. With a rotated crop the rectangle
+/// is not aligned with the scan, so all four corners are stored.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DetectionArea {
+    pub kind: AreaKind,
+    pub corners: [[f32; 2]; 4],
+}
+
 /// Manual dust corrections of one frame. They stay stored when the defect
 /// detection of the frame is off, so they act again when it is on.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -120,12 +140,16 @@ pub struct ManualDust {
     /// They have no effect while no detection runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<DustSpot>,
+    /// Areas that limit the automatic detection. They have no effect on
+    /// the added spots, and none while no detection runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<DetectionArea>,
 }
 
 impl ManualDust {
-    /// Returns `true` if the user marked no spot.
+    /// Returns `true` if the user marked no spot and drew no area.
     pub fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.removed.is_empty()
+        self.added.is_empty() && self.removed.is_empty() && self.areas.is_empty()
     }
 }
 

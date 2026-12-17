@@ -11,7 +11,7 @@ use crate::roll::Roll;
 pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 
 /// Version of the project file format that this code writes and reads.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// Error of the project file save and load.
 #[derive(Debug, thiserror::Error)]
@@ -221,7 +221,8 @@ mod tests {
     use super::*;
     use crate::FilmType;
     use crate::roll::{
-        CropOffset, DustSpot, FilmFormat, Frame, FrameOverrides, ManualDust, Orientation,
+        AreaKind, CropOffset, DetectionArea, DustSpot, FilmFormat, Frame, FrameOverrides,
+        ManualDust, Orientation,
     };
 
     fn test_dir(name: &str) -> PathBuf {
@@ -317,6 +318,10 @@ mod tests {
                     y: 0.2,
                     radius: 0.001,
                 }],
+                areas: vec![DetectionArea {
+                    kind: AreaKind::Exclude,
+                    corners: [[0.1, 0.1], [0.5, 0.1], [0.5, 0.3], [0.1, 0.3]],
+                }],
             },
             defects: Some(DefectSettings {
                 hair: ClassSettings {
@@ -347,7 +352,7 @@ mod tests {
         save(&roll, &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
-        assert!(text.starts_with("schema_version = 7\n"), "{text}");
+        assert!(text.starts_with("schema_version = 8\n"), "{text}");
         assert!(text.contains("orientation = \"cw90\""), "{text}");
         assert!(text.contains("mirror = true"), "{text}");
         assert!(
@@ -394,7 +399,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 7\n")
+                .starts_with("schema_version = 8\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -417,7 +422,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 7\n")
+                .starts_with("schema_version = 8\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -444,7 +449,7 @@ mod tests {
         assert_eq!(added[0].x, 0.4);
         save(&roll, &path).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.starts_with("schema_version = 7\n"), "{saved}");
+        assert!(saved.starts_with("schema_version = 8\n"), "{saved}");
         assert!(!saved.contains("old_roll_strength"), "{saved}");
         assert!(!saved.contains("old_frame_strength"), "{saved}");
         assert!(
@@ -495,14 +500,14 @@ mod tests {
     fn load_refuses_a_newer_schema_version() {
         let dir = test_dir("future");
         let path = dir.join(PROJECT_FILE_NAME);
-        fs::write(&path, "schema_version = 8\nnew_field = true\n").unwrap();
+        fs::write(&path, "schema_version = 9\nnew_field = true\n").unwrap();
 
         let result = load(&path);
 
         assert!(
             matches!(
                 result,
-                Err(ProjectError::UnsupportedVersion { found: 8, .. })
+                Err(ProjectError::UnsupportedVersion { found: 9, .. })
             ),
             "{result:?}"
         );

@@ -20,7 +20,7 @@ pub mod xy_pad;
 pub use crop_overlay::{Crop, CropEvent, CropOverlay, rotate_inside};
 pub use curve_editor::CurveEditor;
 pub use double_click::on_double_click;
-pub use dust_overlay::{DustEvent, DustOverlay, Mark, MarkKind, Tool};
+pub use dust_overlay::{AreaOutline, DiscTool, DustEvent, DustOverlay, Mark, MarkKind, Tool};
 pub use film::{album, canister, film_progress, sprocket_band};
 pub use histogram::Histogram;
 pub use image_view::{ImageView, Viewport};

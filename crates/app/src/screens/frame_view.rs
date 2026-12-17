@@ -26,7 +26,7 @@ use inverso_engine::{
     DefectClass, DefectFlag, DustSpots, Engine, Progress, RenderSize, Step, effective_params,
     format_aspect_ratio, frame_curve, frame_end_points,
 };
-use inverso_project::{Frame, FrameOverrides, NormRect, Roll};
+use inverso_project::{AreaKind, Frame, FrameOverrides, NormRect, Roll};
 
 use super::roll_grid::check_reason;
 use super::{Action, Destination, error_text};
@@ -39,9 +39,9 @@ use crate::theme::{
 use crate::widgets::curve_editor::{CurveEvent, luminance_bins};
 use crate::widgets::histogram::{Axis, HistogramEvent, Marker, Markers, Scale};
 use crate::widgets::{
-    Crop, CropEvent, CropOverlay, CurveEditor, DustEvent, DustOverlay, Histogram, ImageView, Mark,
-    MarkKind, SampleOverlay, Tool, Viewport, XyPad, XyPadEvent, on_double_click, rotate_inside,
-    sprocket_band,
+    AreaOutline, Crop, CropEvent, CropOverlay, CurveEditor, DiscTool, DustEvent, DustOverlay,
+    Histogram, ImageView, Mark, MarkKind, SampleOverlay, Tool, Viewport, XyPad, XyPadEvent,
+    on_double_click, rotate_inside, sprocket_band,
 };
 
 /// Long side of the preview render in pixels: sharp on a large screen and
@@ -103,7 +103,8 @@ pub enum Stage {
     After,
 }
 
-/// What the dust brush does to the spots under it.
+/// The dust tool: what it does to the spots under it, or the kind of
+/// detection area that it draws.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Brush {
     /// Marks a spot that the app must repair.
@@ -111,6 +112,21 @@ pub enum Brush {
     /// Marks a detected spot as image detail, and removes the spots that
     /// the user added there.
     Remove,
+    /// Draws an area where the automatic detection works.
+    Include,
+    /// Draws an area where the automatic detection does not work.
+    Exclude,
+}
+
+impl Brush {
+    /// The kind of area that the tool draws; `None` for a round brush.
+    fn area_kind(self) -> Option<AreaKind> {
+        match self {
+            Self::Include => Some(AreaKind::Include),
+            Self::Exclude => Some(AreaKind::Exclude),
+            Self::Add | Self::Remove => None,
+        }
+    }
 }
 
 /// An image that the view asks the engine for.
@@ -193,8 +209,6 @@ pub struct State {
     brush: Option<Brush>,
     /// Brush radius in pixels of the full-resolution frame.
     brush_radius: f32,
-    /// A drag paints a stroke; else each click marks one spot.
-    stroke: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -278,10 +292,12 @@ pub enum Message {
     BrushResized(f32),
     /// The new brush radius from the size slider.
     BrushRadiusChanged(f32),
-    /// Selects strokes (`true`) or single spots (`false`).
-    StrokeSelected(bool),
     /// The disc centers of a finished spot or stroke.
     Painted(Vec<Point>),
+    /// Two opposite corners of a drawn detection area.
+    AreaDrawn(Point, Point),
+    /// Removes all detection areas of the frame on screen.
+    AreasCleared,
     /// New defect detection settings of the frame on screen; `None` turns
     /// the detection off.
     DefectsChanged(Option<DefectSettings>),
@@ -334,7 +350,6 @@ impl State {
             dust_overlay: DustOverlay::default(),
             brush: None,
             brush_radius: DEFAULT_BRUSH_RADIUS,
-            stroke: false,
         };
         let task = state.ask(wanted);
         (state, task)
@@ -607,12 +622,9 @@ impl State {
                 self.set_brush_radius(radius);
                 Task::none()
             }
-            Message::StrokeSelected(stroke) => {
-                self.stroke = stroke;
-                self.set_brush(self.brush);
-                Task::none()
-            }
             Message::Painted(points) => return self.paint(&points),
+            Message::AreaDrawn(from, to) => return self.add_area(from, to),
+            Message::AreasCleared => return self.clear_areas(),
             Message::DefectsChanged(defects) => return self.set_defects(defects),
         };
         Action::Run(task)
@@ -717,6 +729,7 @@ impl State {
                         image,
                         self.dust_overlay.view().map(|event| match event {
                             DustEvent::Painted(points) => Message::Painted(points),
+                            DustEvent::AreaDrawn(from, to) => Message::AreaDrawn(from, to),
                             DustEvent::Zoomed(viewport) => Message::ViewportChanged(viewport),
                         })
                     ]
@@ -1508,24 +1521,7 @@ impl State {
 
     /// The mask of the user and the brush of the frame on screen.
     fn manual_controls(&self) -> Element<'_, Message> {
-        let brush_button = |brush, glyph, label| {
-            let style = if self.brush == Some(brush) {
-                theme::segment_on
-            } else {
-                theme::segment_off
-            };
-            button(
-                container(
-                    row![icon(glyph), text(label)]
-                        .spacing(6)
-                        .align_y(iced::Center),
-                )
-                .center_x(Length::Fill),
-            )
-            .width(Length::Fill)
-            .style(style)
-            .on_press(Message::BrushSelected(brush))
-        };
+        let brush_button = |brush, glyph, label| self.brush_button(brush, glyph, label);
         let (min, max) = BRUSH_RADIUS_RANGE;
         let size = column![
             value_row("Size (px)", format!("{:.0}", self.brush_radius)),
@@ -1542,20 +1538,64 @@ impl State {
                 brush_button(Brush::Remove, Icon::Eraser, "Keep"),
             ]
             .spacing(4),
-            row![
-                segment("Spot", !self.stroke, Message::StrokeSelected(false)),
-                segment("Brush", self.stroke, Message::StrokeSelected(true)),
-            ]
-            .spacing(4),
             size,
             text(
                 "Repair: the app fills the marked area (yellow mask). Keep: detected \
-                 defects there stay. Spot: one click. Brush: drag a stroke. Wheel: zoom. \
+                 defects there stay. Click: one spot. Drag: a stroke. Wheel: zoom. \
                  [ and ]: size.",
             )
             .size(12),
         ]
         .spacing(8)
+        .into()
+    }
+
+    /// A button that turns `brush` on, or off if it is on.
+    fn brush_button(&self, brush: Brush, glyph: Icon, label: &'static str) -> Element<'_, Message> {
+        let style = if self.brush == Some(brush) {
+            theme::segment_on
+        } else {
+            theme::segment_off
+        };
+        button(
+            container(
+                row![icon(glyph), text(label)]
+                    .spacing(6)
+                    .align_y(iced::Center),
+            )
+            .center_x(Length::Fill),
+        )
+        .width(Length::Fill)
+        .style(style)
+        .on_press(Message::BrushSelected(brush))
+        .into()
+    }
+
+    /// The tools that draw the detection areas of the frame on screen, and
+    /// the button that removes them.
+    fn area_controls(&self) -> Element<'_, Message> {
+        let has_areas = self
+            .current_frame()
+            .is_some_and(|frame| !frame.overrides.manual_dust.areas.is_empty());
+        column![
+            row![
+                self.brush_button(Brush::Include, Icon::SquarePlus, "Include"),
+                self.brush_button(Brush::Exclude, Icon::SquareMinus, "Exclude"),
+            ]
+            .spacing(4),
+            wide_icon_button(
+                Icon::Trash2,
+                "Clear areas",
+                has_areas.then_some(Message::AreasCleared)
+            ),
+            text(
+                "Drag a rectangle. Include: only defects in these areas are repaired. \
+                 Exclude: defects mostly in these areas stay.",
+            )
+            .size(12)
+            .color(MUTED),
+        ]
+        .spacing(4)
         .into()
     }
 
@@ -1582,6 +1622,7 @@ impl State {
         let Some(settings) = defects else {
             return controls.into();
         };
+        controls = controls.push(self.area_controls());
         type Field = fn(&mut DefectSettings) -> &mut ClassSettings;
         let classes: [(&str, Field); 3] = [
             ("Dust", |settings| &mut settings.dust),
@@ -1655,11 +1696,16 @@ impl State {
 
     fn set_brush(&mut self, brush: Option<Brush>) {
         self.brush = brush;
-        self.dust_overlay.set_tool(brush.map(|brush| Tool {
-            radius: self.brush_radius,
-            stroke: self.stroke,
-            repairs: brush == Brush::Add,
-        }));
+        self.dust_overlay
+            .set_tool(brush.map(|brush| match brush.area_kind() {
+                Some(kind) => Tool::Area {
+                    include: kind == AreaKind::Include,
+                },
+                None => Tool::Disc(DiscTool {
+                    radius: self.brush_radius,
+                    repairs: brush == Brush::Add,
+                }),
+            }));
     }
 
     /// Shows the dust spots of the frame on screen with the manual spots of
@@ -1667,6 +1713,7 @@ impl State {
     fn refresh_dust_marks(&mut self) {
         let (Some(spots), Some(frame)) = (self.dust_spots(), self.current_frame()) else {
             self.dust_overlay.set_marks(Vec::new());
+            self.dust_overlay.set_areas(Vec::new());
             return;
         };
         let manual = &frame.overrides.manual_dust;
@@ -1679,7 +1726,7 @@ impl State {
         };
         // A spot that the user keeps is not repaired, so it has no mark.
         let detected = spots
-            .detected(&manual.removed)
+            .detected(manual)
             .into_iter()
             .filter(|spot| spot.repaired)
             .map(|spot| {
@@ -1700,7 +1747,47 @@ impl State {
             .iter()
             .map(|spot| mark(spots.disc(spot), Vec::new(), MarkKind::Added, None));
         let marks = detected.chain(added).collect();
+        let areas = manual
+            .areas
+            .iter()
+            .map(|area| AreaOutline {
+                corners: spots.area_corners(area).map(|(x, y)| Point::new(x, y)),
+                include: area.kind == AreaKind::Include,
+            })
+            .collect();
         self.dust_overlay.set_marks(marks);
+        self.dust_overlay.set_areas(areas);
+    }
+
+    /// Adds the detection area from `from` to `to` (opposite corners in
+    /// pixels of the full-resolution positive), as one undo step.
+    fn add_area(&self, from: Point, to: Point) -> Action<Message> {
+        let (Some(kind), Some(spots), Some(frame)) = (
+            self.brush.and_then(Brush::area_kind),
+            self.dust_spots(),
+            self.current_frame(),
+        ) else {
+            return Action::None;
+        };
+        let mut overrides = frame.overrides.clone();
+        overrides
+            .manual_dust
+            .areas
+            .push(spots.area_at(kind, (from.x, from.y), (to.x, to.y)));
+        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+    }
+
+    /// Removes all detection areas of the frame on screen, as one undo step.
+    fn clear_areas(&self) -> Action<Message> {
+        let Some(frame) = self.current_frame() else {
+            return Action::None;
+        };
+        if frame.overrides.manual_dust.areas.is_empty() {
+            return Action::None;
+        }
+        let mut overrides = frame.overrides.clone();
+        overrides.manual_dust.areas.clear();
+        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
     }
 
     /// Marks a finished spot or stroke: the discs at `points` (pixels of
@@ -1719,6 +1806,7 @@ impl State {
         let mut overrides = frame.overrides.clone();
         let manual = &mut overrides.manual_dust;
         match brush {
+            Brush::Include | Brush::Exclude => return Action::None,
             Brush::Add => manual.added.extend(marked),
             Brush::Remove => {
                 // Added spots under the tool go; detected spots stay as
@@ -2768,7 +2856,6 @@ mod tests {
         let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
         let _ = state.update(rendered(request(0, Stage::After, false)));
         let _ = state.update(Message::BrushSelected(Brush::Add));
-        let _ = state.update(Message::StrokeSelected(true));
         let mut history = crate::edit::History::default();
         let mut roll = state.roll.clone();
 
@@ -2779,6 +2866,33 @@ mod tests {
         assert_eq!(roll.frames[0].overrides.manual_dust.added.len(), 3);
         assert_eq!(state.dust_overlay.marks().len(), 3);
         history.undo(&mut roll);
+        assert!(roll.frames[0].overrides.manual_dust.is_empty());
+    }
+
+    #[test]
+    fn each_drawn_area_is_one_undo_step_and_clear_removes_all() {
+        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new());
+        let _ = state.update(rendered(request(0, Stage::After, false)));
+        let mut history = crate::edit::History::default();
+        let mut roll = state.roll.clone();
+        for brush in [Brush::Include, Brush::Exclude] {
+            let _ = state.update(Message::BrushSelected(brush));
+            let edit = state.update(Message::AreaDrawn(
+                Point::new(10.0, 10.0),
+                Point::new(80.0, 60.0),
+            ));
+            history.apply(&mut roll, apply_edit(&mut state, edit));
+        }
+
+        let areas = &roll.frames[0].overrides.manual_dust.areas;
+        assert_eq!(areas.len(), 2);
+        assert_eq!(areas[1].kind, AreaKind::Exclude);
+        assert_eq!(state.dust_overlay.areas().len(), 2);
+        history.undo(&mut roll);
+        assert_eq!(roll.frames[0].overrides.manual_dust.areas.len(), 1);
+
+        let edit = state.update(Message::AreasCleared);
+        history.apply(&mut roll, apply_edit(&mut state, edit));
         assert!(roll.frames[0].overrides.manual_dust.is_empty());
     }
 

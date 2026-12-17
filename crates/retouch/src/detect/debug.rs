@@ -13,7 +13,6 @@ use super::background::FACTOR;
 use super::density::PerPolarity;
 use super::features::Features;
 use super::noise::percentile_of;
-use super::output::EDGE_PX;
 use super::params::DetectParams;
 use super::plane::Plane;
 use super::{DefectClass, DefectMap, Detection, FilmAxis, Input};
@@ -194,7 +193,7 @@ fn write_credibility(path: &Path, map: &DefectMap) -> io::Result<()> {
         let grown = region
             .runs
             .iter()
-            .flat_map(|run| grow(run, EDGE_PX, width as u32, height as u32));
+            .flat_map(|run| grow(run, region.class.edge_px(), width as u32, height as u32));
         for run in merged(grown.collect()) {
             let start = run.y as usize * width;
             color[start + run.x_start as usize..start + run.x_end as usize].fill(tint);
