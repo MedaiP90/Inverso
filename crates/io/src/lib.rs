@@ -3,13 +3,16 @@
 mod decode;
 mod export;
 mod icc;
+mod metadata;
 mod raster;
 mod raw;
+mod xmp;
 
 pub use decode::{
     DecodeWarning, DecodedFrame, SourceInfo, SourceKind, decode, has_supported_extension, probe,
 };
 pub use export::{ExportError, TiffCompression, TiffOptions, export_tiff16};
+pub use metadata::{MetadataBlock, MetadataTemplate};
 
 use std::error::Error as StdError;
 use std::path::{Path, PathBuf};

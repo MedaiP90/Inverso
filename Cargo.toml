@@ -29,6 +29,10 @@ tiff = { version = "0.11.3", default-features = false, features = ["deflate", "l
 rawler = "0.8.0"
 # Input ICC profiles (and later output profiles). Used only in `inverso-io`.
 lcms2 = "6.3.0"
+# EXIF block of the exported files. Used only in `inverso-io`.
+little_exif = "0.6.23"
+# Reads EXIF back in tests. Same version as iced uses, so only one copy is built.
+kamadak-exif = "0.6.2"
 # Native file dialogs of the app (xdg-desktop-portal on Linux, so it works on Wayland).
 rfd = "0.18.0"
 # Only the icon enum and the font bytes: its `iced` feature asks for any iced 0.x.
