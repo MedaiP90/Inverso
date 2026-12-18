@@ -643,6 +643,10 @@ impl State {
             ("Lab", metadata.lab.clone()),
             ("Author", metadata.author.clone()),
             ("Captured", date),
+            (
+                "Scanning device",
+                metadata.scanning_device.clone().unwrap_or_default(),
+            ),
         ];
         let set: Vec<Element<'_, Message>> = lines
             .into_iter()
