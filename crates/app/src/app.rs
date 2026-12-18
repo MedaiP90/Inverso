@@ -318,7 +318,7 @@ impl State {
                 }
                 return self.edit(|history, roll| {
                     let command = build(roll, frame)?;
-                    Some(history.apply(roll, command))
+                    history.apply(roll, command)
                 });
             }
             (_, Message::RenderStale(generation)) => {
@@ -432,6 +432,8 @@ impl State {
     /// The edit shortcuts, on the screens that edit the roll.
     fn edit_keys(&self) -> Subscription<Message> {
         match self.screen {
+            // The metadata dialog of the grid takes the keys for its text fields.
+            Screen::RollGrid(ref grid) if grid.is_editing_metadata() => Subscription::none(),
             Screen::RollGrid(_) | Screen::FrameView(_) => event::listen_with(edit_key),
             _ => Subscription::none(),
         }
@@ -467,10 +469,10 @@ impl State {
             Action::OpenProject(file) => return self.leave(Leave::OpenProject(file)),
             Action::SaveProject => self.save_project(),
             Action::Edit(command) => {
-                return self.edit(|history, roll| Some(history.apply(roll, command)));
+                return self.edit(|history, roll| history.apply(roll, command));
             }
             Action::Drag(command) => {
-                return self.edit(|history, roll| Some(history.drag(roll, command)));
+                return self.edit(|history, roll| history.drag(roll, command));
             }
             Action::DragEnd => self.history.end_drag(),
             Action::CopySettings(frame) => {
@@ -486,19 +488,19 @@ impl State {
                 };
                 return self.edit(|history, roll| {
                     let command = Command::paste(roll, frames, &copied);
-                    Some(history.apply(roll, command))
+                    history.apply(roll, command)
                 });
             }
             Action::ResetFrames(frames) => {
                 return self.edit(|history, roll| {
                     let command = Command::reset(roll, frames);
-                    Some(history.apply(roll, command))
+                    history.apply(roll, command)
                 });
             }
             Action::Orient(frames, turn) => {
                 let edit = self.edit(|history, roll| {
                     let command = Command::orient(roll, frames.iter().copied(), turn);
-                    Some(history.apply(roll, command))
+                    history.apply(roll, command)
                 });
                 self.turn_previews(&frames, turn);
                 return edit;
@@ -588,11 +590,19 @@ impl State {
         let Some(project) = &mut self.project else {
             return Task::none();
         };
-        let changed = change(&mut self.history, &mut project.roll);
-        let affected = match changed {
-            Some(affected) if !affected.is_empty() => affected,
-            _ => return Task::none(),
+        let Some(affected) = change(&mut self.history, &mut project.roll) else {
+            return Task::none();
         };
+        if let Screen::RollGrid(grid) = &mut self.screen {
+            grid.set_metadata(&project.roll.metadata);
+        }
+        if let Some(grid) = &mut self.before_frame_view {
+            grid.set_metadata(&project.roll.metadata);
+        }
+        // A metadata change has no affected frames: save it, render nothing.
+        if affected.is_empty() {
+            return self.roll_changed();
+        }
         for &index in &affected {
             let Some(frame) = project.roll.frames.get(index) else {
                 continue;

@@ -1,6 +1,6 @@
 //! New roll dialog: import of the scan files and the roll settings (film
 //! type and its B&W settings, format, flat field, inner margin, advanced detection
-//! parameters).
+//! parameters, roll metadata).
 
 mod advanced;
 
@@ -15,6 +15,7 @@ use inverso_engine::{DecodeWarning, DetectParams, SourceKind};
 use inverso_project::{BwOutput, BwSource, FilmFormat, FilmType, Frame, PROJECT_FILE_NAME, Roll};
 
 use self::advanced::Advanced;
+use super::metadata_form::{self, MetadataForm};
 use super::{Action, Destination, Project, file_dialog};
 use crate::import::{Import, import};
 use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, readout, rule, section_label};
@@ -52,6 +53,7 @@ pub struct State {
     /// come from more than one folder.
     project_folder: Option<Folder>,
     advanced: Advanced,
+    metadata: MetadataForm,
     /// Where the file dialogs start; `None` lets the system choose.
     default_folder: Option<PathBuf>,
 }
@@ -79,6 +81,7 @@ impl Default for State {
             inner_margin: format!("{:.1}", DetectParams::default().inner_margin * 100.0),
             project_folder: None,
             advanced: Advanced::default(),
+            metadata: MetadataForm::default(),
             default_folder: None,
         }
     }
@@ -107,6 +110,7 @@ pub enum Message {
     /// New text of the advanced field at this index.
     AdvancedChanged(usize, String),
     ResetAdvanced,
+    Metadata(metadata_form::Message),
     Analyze,
 }
 
@@ -212,6 +216,10 @@ impl State {
                 self.advanced.reset();
                 Action::None
             }
+            Message::Metadata(message) => {
+                self.metadata.update(message);
+                Action::None
+            }
             Message::Analyze => match self.project() {
                 Some(project) => Action::Analyze(Box::new(project)),
                 None => Action::None,
@@ -247,6 +255,7 @@ impl State {
         roll.flat_field = self.flat_field.clone();
         roll.detect_params.inner_margin = inner_margin;
         self.advanced.apply(self.film, &mut roll.detect_params)?;
+        roll.metadata = self.metadata.metadata()?;
         Some(Project { roll, file })
     }
 
@@ -308,6 +317,9 @@ impl State {
                 rule(),
                 section_label("Roll"),
                 roll,
+                rule(),
+                section_label("Metadata"),
+                self.metadata.view().map(Message::Metadata),
                 rule(),
                 section_label("Flat field"),
                 self.flat_field_view(),
@@ -540,6 +552,23 @@ mod tests {
         expected.detect_params.inner_margin = 0.02;
         assert_eq!(project.roll, expected);
         assert_eq!(project.file, Path::new("/roll").join(PROJECT_FILE_NAME));
+    }
+
+    #[test]
+    fn metadata_goes_into_the_roll_only_when_valid() {
+        let mut state = State::default();
+        let _ = state.update(imported(&[("/roll/01.RAF", SourceKind::Raw)]));
+        let typed =
+            |field, value: &str| Message::Metadata(metadata_form::Message(field, value.to_owned()));
+        let _ = state.update(typed(metadata_form::Field::FilmStock, "Ilford HP5"));
+        let _ = state.update(typed(metadata_form::Field::Iso, "0"));
+        assert!(state.project().is_none());
+
+        let _ = state.update(typed(metadata_form::Field::Iso, "400"));
+
+        let metadata = state.project().unwrap().roll.metadata;
+        assert_eq!(metadata.film_stock, "Ilford HP5");
+        assert_eq!(metadata.iso.map(|iso| iso.get()), Some(400));
     }
 
     #[test]

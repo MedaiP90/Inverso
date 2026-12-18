@@ -7,7 +7,9 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, bail, ensure};
 use indicatif::ProgressBar;
 use inverso_engine::{Backend, Engine, EngineOptions, Progress, has_supported_extension};
-use inverso_project::{BwOutput, BwSource, DefectSettings, FilmFormat, FilmType, Frame, Roll};
+use inverso_project::{
+    BwOutput, BwSource, DefectSettings, FilmFormat, FilmType, Frame, Roll, RollMetadata,
+};
 
 use crate::args::{BwChannelArg, BwOutputArg, ConvertArgs, FilmTypeArg, FormatArg};
 use crate::detect::frame_line;
@@ -38,6 +40,9 @@ pub fn run(
     }
     let mut roll = load_roll(&args, film)?;
     apply_settings(&mut roll, &args, film)?;
+    if let Some(path) = &args.metadata {
+        apply_metadata(&mut roll, path)?;
+    }
     check_out_dir(&roll, &args.out)?;
 
     let engine = Engine::new(EngineOptions {
@@ -119,6 +124,17 @@ fn load_roll(args: &ConvertArgs, film: Option<FilmType>) -> anyhow::Result<Roll>
         FilmFormat::Mm35,
         frames,
     ))
+}
+
+/// Replaces the metadata of `roll` with the metadata file at `path`. The
+/// scanning device stays, because it comes from the scan files.
+fn apply_metadata(roll: &mut Roll, path: &Path) -> anyhow::Result<()> {
+    let scanning_device = roll.metadata.scanning_device.take();
+    roll.metadata = RollMetadata {
+        scanning_device,
+        ..inverso_project::load_metadata(path)?
+    };
+    Ok(())
 }
 
 /// Lists the scan files: all supported files of one folder sorted by name,

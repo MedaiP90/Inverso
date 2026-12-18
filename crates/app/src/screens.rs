@@ -9,6 +9,8 @@ pub mod roll_settings;
 pub mod settings;
 pub mod welcome;
 
+mod metadata_form;
+
 use std::path::{Path, PathBuf};
 
 use iced::Task;

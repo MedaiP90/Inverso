@@ -115,6 +115,8 @@ pub(crate) struct FrameStats {
     pub camera_to_xyz: Matrix3,
     /// Scan exposure from the file metadata, if it has one.
     pub exposure: Option<f32>,
+    /// Camera that scanned the frame, from the file metadata.
+    pub scanning_device: Option<String>,
 }
 
 impl FrameStats {
@@ -159,6 +161,7 @@ pub(crate) fn frame_stats(
 ) -> Result<FrameStats, FrameError> {
     let decoded = inverso_io::decode(&frame.source)?;
     let exposure = decoded.source_info.exposure;
+    let scanning_device = decoded.source_info.scanning_device();
     // The flat field is smooth, so it is applied after the downscale, at a
     // fraction of the cost.
     let mut proxy = downscale(&decoded.camera_image.image, proxy_long_side);
@@ -176,6 +179,7 @@ pub(crate) fn frame_stats(
         proxy,
         camera_to_xyz,
         exposure,
+        scanning_device,
     })
 }
 
@@ -1045,6 +1049,7 @@ mod tests {
             proxy: LinearImage::try_new(1, 1, vec![level; 3]).unwrap(),
             camera_to_xyz: Matrix3::IDENTITY,
             exposure,
+            scanning_device: None,
         }
     }
 

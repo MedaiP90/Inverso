@@ -10,6 +10,8 @@ use inverso_core::{
 use inverso_detect::{DetectParams, FrameGeometry, RollMedians};
 use serde::{Deserialize, Serialize};
 
+use crate::metadata::RollMetadata;
+
 /// Channels of the exported TIFF of a B&W roll.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -314,6 +316,9 @@ pub struct Roll {
     /// earlier call it `c41`.
     #[serde(default, alias = "c41", skip_serializing_if = "Option::is_none")]
     pub negative: Option<NegativeParams>,
+    /// Analog metadata that the user enters for all frames.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub metadata: RollMetadata,
     #[serde(default)]
     pub frames: Vec<Frame>,
 }
@@ -337,6 +342,7 @@ impl Roll {
             detect_params: DetectParams::default(),
             detect_medians: None,
             negative: None,
+            metadata: RollMetadata::default(),
             frames,
         }
     }

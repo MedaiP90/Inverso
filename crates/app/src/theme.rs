@@ -6,6 +6,8 @@
 //! large image always has a neutral grey surround, because a colored
 //! surround changes how the user sees the colors of a photo.
 
+use std::sync::LazyLock;
+
 use iced::font::Weight;
 use iced::theme::Palette;
 use iced::widget::{
@@ -15,6 +17,27 @@ use iced::{Background, Border, Color, Element, Fill, Font, Shadow, Theme, Vector
 pub use lucide_icons::{Icon, LUCIDE_FONT_BYTES as ICON_FONT_BYTES};
 
 use crate::widgets::sprocket_band;
+
+/// The app icon (PNG): the window icon and the logo of the start screen.
+pub const APP_ICON_PNG: &[u8] = include_bytes!("../../../icon/io.github.MedaiP90.Inverso.png");
+
+/// The app icon, decoded one time. `None` if it cannot be decoded: the
+/// screen then shows no logo.
+pub fn app_icon() -> Option<iced::widget::image::Handle> {
+    static ICON: LazyLock<Option<iced::widget::image::Handle>> = LazyLock::new(|| {
+        let decoded = image::load_from_memory_with_format(APP_ICON_PNG, image::ImageFormat::Png)
+            .map_err(|error| tracing::warn!("cannot decode the app icon: {error}"))
+            .ok()?
+            .into_rgba8();
+        let (width, height) = decoded.dimensions();
+        Some(iced::widget::image::Handle::from_rgba(
+            width,
+            height,
+            decoded.into_raw(),
+        ))
+    });
+    ICON.clone()
+}
 
 /// The bundled Lucide icon font. The app must load [`ICON_FONT_BYTES`].
 const ICON_FONT: Font = Font::with_name("lucide");

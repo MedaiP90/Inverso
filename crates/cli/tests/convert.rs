@@ -102,6 +102,7 @@ fn help_lists_the_convert_options() {
         "--bw-output",
         "--bw-channel",
         "--gray-world",
+        "--metadata",
     ] {
         assert!(text.contains(option), "{option} missing in:\n{text}");
     }
@@ -127,12 +128,16 @@ fn folder_of_negatives_converts_all_frames() {
     let scans = write_roll(&dir);
     let out = dir.join("positives");
     let project = dir.join("roll.inverso.toml");
+    let metadata = dir.join("metadata.toml");
+    fs::write(&metadata, "camera_make = \"Nikon\"\niso = 400\n").unwrap();
 
     let output = cli()
         .arg("convert")
         .arg(&scans)
         .args(["--type", "c41", "--jobs", "2", "--out"])
         .arg(&out)
+        .arg("--metadata")
+        .arg(&metadata)
         .arg("--save-project")
         .arg(&project)
         .assert()
@@ -143,6 +148,7 @@ fn folder_of_negatives_converts_all_frames() {
     assert!(text.contains("[negative]"), "{text}");
     assert!(text.contains("[frames.geometry]"), "{text}");
     assert!(text.contains("[detect_params]"), "{text}");
+    assert!(text.contains("camera_make = \"Nikon\""), "{text}");
     // Weak sides alone give no "Check" badge, and a roll of 3 frames is too
     // short for the roll consensus, so no frame is listed.
     let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();

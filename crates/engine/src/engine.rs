@@ -277,6 +277,9 @@ impl Engine {
         if stats.is_empty() {
             return Err(EngineError::AllFramesFailed(failures));
         }
+        roll.metadata.scanning_device = stats
+            .iter()
+            .find_map(|(_, frame)| frame.scanning_device.clone());
         let reference_exposure = reference_exposure(stats.iter().map(|(_, frame)| frame.exposure));
         for (_, frame) in &mut stats {
             frame.normalize_exposure(reference_exposure);

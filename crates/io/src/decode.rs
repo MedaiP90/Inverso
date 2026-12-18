@@ -55,6 +55,22 @@ pub struct SourceInfo {
     pub exposure: Option<f32>,
 }
 
+impl SourceInfo {
+    /// Make and model of the scanning device as one text, for example
+    /// "Fujifilm X-T5". A model that already starts with the make keeps
+    /// the make only one time.
+    pub fn scanning_device(&self) -> Option<String> {
+        match (self.make.as_deref(), self.model.as_deref()) {
+            (Some(make), Some(model)) if model.to_lowercase().starts_with(&make.to_lowercase()) => {
+                Some(model.to_owned())
+            }
+            (Some(make), Some(model)) => Some(format!("{make} {model}")),
+            (Some(single), None) | (None, Some(single)) => Some(single.to_owned()),
+            (None, None) => None,
+        }
+    }
+}
+
 /// Relative exposure of a scan: exposure time × ISO / f-number².
 ///
 /// Scans of one roll with auto exposure have different exposures, so the
@@ -228,6 +244,26 @@ mod tests {
     use rawler::formats::tiff::Rational;
 
     use super::*;
+
+    #[test]
+    fn scanning_device_joins_make_and_model_once() {
+        let info = |make: Option<&str>, model: Option<&str>| SourceInfo {
+            make: make.map(str::to_owned),
+            model: model.map(str::to_owned),
+            ..SourceInfo::default()
+        };
+        let device = |make, model| info(make, model).scanning_device();
+        assert_eq!(
+            device(Some("Fujifilm"), Some("X-T5")).as_deref(),
+            Some("Fujifilm X-T5")
+        );
+        assert_eq!(
+            device(Some("Canon"), Some("Canon EOS R5")).as_deref(),
+            Some("Canon EOS R5")
+        );
+        assert_eq!(device(None, Some("X-T5")).as_deref(), Some("X-T5"));
+        assert_eq!(device(None, None), None);
+    }
 
     #[test]
     fn scan_exposure_is_time_times_iso_over_f_number_squared() {

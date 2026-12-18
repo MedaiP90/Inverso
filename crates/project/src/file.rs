@@ -5,13 +5,14 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::metadata::RollMetadata;
 use crate::roll::Roll;
 
 /// Usual file name of a project file, next to the scans of the roll.
 pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 
 /// Version of the project file format that this code writes and reads.
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// Error of the project file save and load.
 #[derive(Debug, thiserror::Error)]
@@ -131,6 +132,25 @@ pub fn load(path: &Path) -> Result<Roll, ProjectError> {
     Ok(roll)
 }
 
+/// Reads a roll metadata file: a TOML file with the keys of
+/// [`RollMetadata`], for example `camera_make = "Nikon"`.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, or if it has an unknown key
+/// or a value that is not valid (for example an ISO of 0 or a date that is
+/// not YYYY-MM-DD).
+pub fn load_metadata(path: &Path) -> Result<RollMetadata, ProjectError> {
+    let text = fs::read_to_string(path).map_err(|source| ProjectError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    toml::from_str(&text).map_err(|source| ProjectError::Parse {
+        path: path.to_owned(),
+        source,
+    })
+}
+
 /// Changes the content of a project file of an older format `version` to
 /// the current format.
 fn migrate(file: &mut toml::Table, version: u32) {
@@ -152,7 +172,10 @@ fn migrate(file: &mut toml::Table, version: u32) {
     // detection runs per frame on demand. An older file loads with these
     // strengths ignored (unknown fields are skipped; they do not map to the
     // new settings), and its manual spots stay. Older versions refuse it,
-    // because they would read the missing strengths as off.
+    // because they would read the missing strengths as off. Version 9 adds
+    // the roll metadata (camera, lens, film, author, dates). An older file
+    // loads with empty metadata. Older versions refuse it, because their
+    // save would drop the metadata.
     if version < SCHEMA_VERSION {
         file.insert("schema_version".into(), i64::from(SCHEMA_VERSION).into());
     }
@@ -212,6 +235,8 @@ fn normalize(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+
     use inverso_core::{
         ClassSettings, CurvePoint, DefectSettings, DensityRange, EndPoints, FilmBase,
         NegativeParams, NormRect, Sensitivity,
@@ -219,11 +244,11 @@ mod tests {
     use inverso_detect::{ConfidenceFactors, DetectionFlag, FrameGeometry, RollMedians, Side};
 
     use super::*;
-    use crate::FilmType;
     use crate::roll::{
         AreaKind, CropOffset, DetectionArea, DustSpot, FilmFormat, Frame, FrameOverrides,
         ManualDust, Orientation,
     };
+    use crate::{FilmType, RollMetadata};
 
     fn test_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("inverso-project-{name}"));
@@ -352,7 +377,7 @@ mod tests {
         save(&roll, &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
-        assert!(text.starts_with("schema_version = 8\n"), "{text}");
+        assert!(text.starts_with("schema_version = 9\n"), "{text}");
         assert!(text.contains("orientation = \"cw90\""), "{text}");
         assert!(text.contains("mirror = true"), "{text}");
         assert!(
@@ -399,7 +424,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 8\n")
+                .starts_with("schema_version = 9\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -422,7 +447,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 8\n")
+                .starts_with("schema_version = 9\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -449,13 +474,93 @@ mod tests {
         assert_eq!(added[0].x, 0.4);
         save(&roll, &path).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.starts_with("schema_version = 8\n"), "{saved}");
+        assert!(saved.starts_with("schema_version = 9\n"), "{saved}");
         assert!(!saved.contains("old_roll_strength"), "{saved}");
         assert!(!saved.contains("old_frame_strength"), "{saved}");
         assert!(
             saved.contains("[[frames.overrides.manual_dust.added]]"),
             "{saved}"
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn metadata_survives_save_and_load() {
+        let dir = test_dir("metadata");
+        let path = dir.join(PROJECT_FILE_NAME);
+        let mut roll = Roll::new(FilmType::C41, FilmFormat::Mm35, Vec::new());
+        roll.metadata = RollMetadata {
+            camera_make: "Nikon".into(),
+            camera_model: "FM2".into(),
+            lens_make: "Nikon".into(),
+            lens_model: "50mm f/1.4".into(),
+            iso: NonZeroU32::new(400),
+            film_stock: "Kodak Portra 400".into(),
+            lab: "Local lab".into(),
+            author: "A. Photographer".into(),
+            copyright: "CC BY 4.0".into(),
+            capture_date: Some("1998-07-04".parse().unwrap()),
+            scanning_device: Some("Fujifilm X-T5".into()),
+        };
+
+        save(&roll, &path).unwrap();
+
+        assert_eq!(load(&path).unwrap().metadata, roll.metadata);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn version_8_file_loads_with_empty_metadata() {
+        let dir = test_dir("version-8");
+        let path = dir.join(PROJECT_FILE_NAME);
+        fs::write(
+            &path,
+            "schema_version = 8\nfilm = \"c41\"\nformat = \"35mm\"\n",
+        )
+        .unwrap();
+
+        let roll = load(&path).unwrap();
+
+        assert_eq!(roll.metadata, RollMetadata::default());
+        save(&roll, &path).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("[metadata]"), "{saved}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn metadata_file_gives_the_metadata() {
+        let dir = test_dir("metadata-file");
+        let path = dir.join("metadata.toml");
+        fs::write(
+            &path,
+            "camera_make = \"Nikon\"\niso = 400\ncapture_date = \"1998-07-04\"\n",
+        )
+        .unwrap();
+
+        let metadata = load_metadata(&path).unwrap();
+
+        assert_eq!(metadata.camera_make, "Nikon");
+        assert_eq!(metadata.iso, NonZeroU32::new(400));
+        assert_eq!(metadata.capture_date.unwrap().to_string(), "1998-07-04");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn metadata_file_refuses_unknown_keys_and_bad_values() {
+        let dir = test_dir("metadata-file-bad");
+        let path = dir.join("metadata.toml");
+        for text in [
+            "camera = \"Nikon FM2\"\n",
+            "iso = 0\n",
+            "capture_date = \"04/07/1998\"\n",
+        ] {
+            fs::write(&path, text).unwrap();
+            assert!(
+                matches!(load_metadata(&path), Err(ProjectError::Parse { .. })),
+                "{text:?} must be refused"
+            );
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -500,14 +605,14 @@ mod tests {
     fn load_refuses_a_newer_schema_version() {
         let dir = test_dir("future");
         let path = dir.join(PROJECT_FILE_NAME);
-        fs::write(&path, "schema_version = 9\nnew_field = true\n").unwrap();
+        fs::write(&path, "schema_version = 10\nnew_field = true\n").unwrap();
 
         let result = load(&path);
 
         assert!(
             matches!(
                 result,
-                Err(ProjectError::UnsupportedVersion { found: 9, .. })
+                Err(ProjectError::UnsupportedVersion { found: 10, .. })
             ),
             "{result:?}"
         );

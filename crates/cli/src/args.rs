@@ -149,6 +149,13 @@ pub struct ConvertArgs {
     #[arg(long, value_enum, value_name = "SENSITIVITY")]
     pub defects: Option<SensitivityArg>,
 
+    /// Roll metadata file (TOML) with the keys `camera_make`,
+    /// `camera_model`, `lens_make`, `lens_model`, `iso`, `film_stock`, `lab`,
+    /// `author`, `copyright`, and `capture_date` (YYYY-MM-DD). It replaces
+    /// the metadata of a project.
+    #[arg(long, value_name = "FILE")]
+    pub metadata: Option<PathBuf>,
+
     /// Write the roll and its analysis to this project file.
     #[arg(long, value_name = "FILE")]
     pub save_project: Option<PathBuf>,
