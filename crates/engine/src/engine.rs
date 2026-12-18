@@ -24,6 +24,7 @@ use crate::pipeline::{
     crop_frame, frame_at, frame_negative, frame_stats, load_flat_field, orient_frame,
     reference_exposure,
 };
+use crate::view::FrameView;
 
 /// Long side of the frame copies that the analysis keeps for the roll
 /// statistics. Enough for stable percentiles, and small enough to keep all
@@ -409,6 +410,35 @@ impl Engine {
             Some(&self.frame_cache),
         )?;
         Ok((rendered, histogram))
+    }
+
+    /// The frame on screen for a viewer that converts it on its own GPU
+    /// device (the frame view on the window GPU): the conversion input of
+    /// [`Engine::render_with_histogram`], kept in the same cache, its
+    /// conversion, and the density histogram, but no conversion of the
+    /// whole image. The input stays only in CPU memory: the viewer has its
+    /// own copy on its device.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Engine::render`].
+    pub fn view(
+        &self,
+        roll: &Roll,
+        frame_index: usize,
+        size: RenderSize,
+        progress: impl Fn(Progress),
+    ) -> Result<(FrameView, DensityHistogram), EngineError> {
+        let pipeline = self.pipeline(roll)?;
+        let mut histogram = DensityHistogram::default();
+        let view = pipeline.view(
+            pipeline.frame(frame_index)?,
+            size,
+            Some(&mut histogram),
+            &progress,
+            &self.frame_cache,
+        )?;
+        Ok((view, histogram))
     }
 
     /// Renders the thumbnails of the frames at `frames` (indices in the

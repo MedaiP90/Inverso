@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use iced::futures::channel::oneshot;
 use iced::keyboard::Key;
-use iced::widget::{button, column, container, image, row, text};
+use iced::widget::{button, column, container, image, row, stack, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
 use inverso_engine::{Backend, Engine, GpuMode, GpuNotice};
 use inverso_project::{FrameOverrides, Roll};
@@ -23,6 +23,7 @@ use crate::screens::{
 };
 use crate::settings::{Settings, WindowSize};
 use crate::theme::{self, amber};
+use crate::widgets::renderer_probe;
 
 /// The screen that the window shows, with its state.
 #[derive(Debug)]
@@ -80,6 +81,9 @@ pub struct State {
     /// The backend for the GPU setting and its message; `None` while the
     /// app looks for the GPU.
     gpu: Option<(Backend, Option<GpuNotice>)>,
+    /// The window renderer is `wgpu`, so the frame view can draw on the GPU.
+    /// `false` until the renderer probe reports, and for `tiny-skia`.
+    wgpu_renderer: bool,
 }
 
 /// Events of the app.
@@ -122,6 +126,9 @@ pub enum Message {
     ThumbnailRendered(analysis::Rerendered),
     /// The backend selection for this GPU mode ended.
     GpuSelected(GpuMode, Backend, Option<GpuNotice>),
+    /// The window renderer is known: `true` for `wgpu`, `false` for the
+    /// software renderer.
+    RendererDetected(bool),
 }
 
 /// A step that closes the open roll: its unsaved changes are lost after it.
@@ -192,6 +199,7 @@ impl State {
             unsaved: false,
             save_generation: 0,
             gpu: None,
+            wgpu_renderer: false,
         };
         state.apply_default_folder();
         state
@@ -267,6 +275,14 @@ impl State {
                 self.gpu_selected(mode, backend, notice);
                 Action::None
             }
+            (screen, Message::RendererDetected(wgpu)) => {
+                tracing::info!(wgpu, "window renderer detected");
+                self.wgpu_renderer = wgpu;
+                if let Screen::FrameView(view) = screen {
+                    view.set_wgpu_renderer(wgpu);
+                }
+                Action::None
+            }
             (_, Message::ErrorDismissed) => {
                 self.error = None;
                 Action::None
@@ -333,6 +349,10 @@ impl State {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        stack![self.content(), renderer_probe(Message::RendererDetected)].into()
+    }
+
+    fn content(&self) -> Element<'_, Message> {
         let screen = match &self.screen {
             Screen::Welcome(screen) => screen.view().map(Message::Welcome),
             // A click outside does not close the dialog, so the imported scans stay.
@@ -858,6 +878,7 @@ impl State {
             frame,
             self.thumbnails.clone(),
             self.engine(),
+            self.wgpu_renderer,
         );
         if let Screen::RollGrid(grid) = &self.screen {
             screen.set_selection(grid.selection().iter().copied().collect());

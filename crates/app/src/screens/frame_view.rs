@@ -40,8 +40,9 @@ use crate::widgets::curve_editor::{CurveEvent, luminance_bins};
 use crate::widgets::histogram::{Axis, HistogramEvent, Marker, Markers, Scale};
 use crate::widgets::{
     AreaOutline, Crop, CropEvent, CropOverlay, CurveEditor, DiscTool, DustEvent, DustOverlay,
-    Histogram, ImageView, Mark, MarkKind, SampleOverlay, Tool, Viewport, XyPad, XyPadEvent,
-    on_double_click, rotate_inside, sprocket_band,
+    Failure, GpuPicture, GpuView, GpuViewEvent, Histogram, ImageView, Mark, MarkKind,
+    SampleOverlay, Tool, Viewport, XyPad, XyPadEvent, on_double_click, rotate_inside,
+    sprocket_band,
 };
 
 /// Long side of the preview render in pixels: sharp on a large screen and
@@ -129,6 +130,15 @@ impl Brush {
     }
 }
 
+/// The pixels of a shown image.
+#[derive(Clone, Debug)]
+enum Picture {
+    /// An image in memory, for the `image` path.
+    Image(image::Handle),
+    /// A frame that the window GPU converts and draws.
+    Gpu(GpuPicture),
+}
+
 /// An image that the view asks the engine for.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Request {
@@ -141,7 +151,7 @@ pub struct Request {
 #[derive(Clone, Debug)]
 pub struct Shown {
     request: Request,
-    handle: image::Handle,
+    picture: Picture,
     /// Size of the image at full resolution, in scan pixels.
     size: Size,
     /// Density histogram of the positive; `None` for the negative.
@@ -209,6 +219,10 @@ pub struct State {
     brush: Option<Brush>,
     /// Brush radius in pixels of the full-resolution frame.
     brush_radius: f32,
+    /// The window renderer is `wgpu`, so the print can show on the GPU.
+    wgpu_renderer: bool,
+    /// Why the GPU view failed; then the print uses the `image` path.
+    gpu_view_failure: Failure,
 }
 
 #[derive(Debug, Clone)]
@@ -224,6 +238,8 @@ pub enum Message {
     Rendered(Request, Result<Shown, String>),
     /// The GPU failed in a render, and the CPU made the image.
     GpuFailed(String),
+    /// The window GPU cannot draw the print: the reason.
+    GpuViewFailed(String),
     /// The render of this request waits for the defect detection.
     DetectingDefects(Request),
     Keyboard(keyboard::Event),
@@ -311,6 +327,23 @@ impl State {
         self.engine = std::mem::take(&mut self.engine).with_backend(backend);
     }
 
+    /// Takes the window renderer: `true` for `wgpu`. The next renders of
+    /// the print use the GPU view if the engine also runs on the GPU.
+    pub fn set_wgpu_renderer(&mut self, wgpu: bool) {
+        self.wgpu_renderer = wgpu;
+    }
+
+    /// The image of `request` converts and shows on the window GPU: it is
+    /// the print, the engine runs on the GPU, the window renderer is `wgpu`,
+    /// and the GPU view did not fail. Else the engine converts it and the
+    /// `image` widget shows it.
+    fn uses_gpu_view(&self, request: Request) -> bool {
+        request.stage == Stage::After
+            && self.engine.backend().gpu().is_some()
+            && self.wgpu_renderer
+            && self.gpu_view_failure.get().is_none()
+    }
+
     /// Makes the screen for the frame at `frame` of the analyzed `roll` and
     /// starts the render of its preview. The film-strip navigator shows the
     /// `thumbnails` of the roll.
@@ -319,6 +352,7 @@ impl State {
         frame: usize,
         thumbnails: HashMap<usize, image::Handle>,
         engine: Engine,
+        wgpu_renderer: bool,
     ) -> (Self, Task<Message>) {
         let mut overlay = CropOverlay::default();
         overlay.set_aspect(format_aspect_ratio(roll.format), true);
@@ -358,6 +392,8 @@ impl State {
             dust_overlay: DustOverlay::default(),
             brush: None,
             brush_radius: DEFAULT_BRUSH_RADIUS,
+            wgpu_renderer,
+            gpu_view_failure: Failure::default(),
         };
         let task = state.ask(wanted);
         (state, task)
@@ -396,6 +432,14 @@ impl State {
             Message::ViewportChanged(viewport) => self.set_viewport(viewport),
             Message::Rendered(request, result) => return self.finish(request, result),
             Message::GpuFailed(text) => return Action::Error(text),
+            Message::GpuViewFailed(text) => {
+                // The print renders again, on the `image` path.
+                self.queued = Some(self.wanted);
+                return Action::Run(Task::batch([
+                    self.start_queued(),
+                    Task::done(Message::GpuFailed(text)),
+                ]));
+            }
             Message::DetectingDefects(request) => {
                 self.detecting = self.running == Some(request);
                 Task::none()
@@ -668,7 +712,10 @@ impl State {
         }) else {
             return;
         };
-        shown.handle = orient_handle(&shown.handle, mirror, quarter_turns);
+        shown.picture = match &shown.picture {
+            Picture::Image(handle) => Picture::Image(orient_handle(handle, mirror, quarter_turns)),
+            Picture::Gpu(picture) => Picture::Gpu(picture.turned(mirror, quarter_turns)),
+        };
         if quarter_turns % 2 == 1 {
             shown.size = Size::new(shown.size.height, shown.size.width);
         }
@@ -722,9 +769,21 @@ impl State {
             None if self.running.is_some() => Element::from(space()),
             None => center(text("No image.")).into(),
             Some(shown) => {
-                let image = ImageView::new(&shown.handle, shown.size, self.viewport)
-                    .view()
-                    .map(Message::ViewportChanged);
+                let image = match &shown.picture {
+                    Picture::Image(handle) => ImageView::new(handle, shown.size, self.viewport)
+                        .view()
+                        .map(Message::ViewportChanged),
+                    Picture::Gpu(picture) => {
+                        GpuView::new(picture, shown.size, self.viewport, &self.gpu_view_failure)
+                            .view()
+                            .map(|event| match event {
+                                GpuViewEvent::Viewport(viewport) => {
+                                    Message::ViewportChanged(viewport)
+                                }
+                                GpuViewEvent::Failed(error) => Message::GpuViewFailed(error),
+                            })
+                    }
+                };
                 let image: Element<'_, Message> = if self.eyedropper && self.shows_crop(shown) {
                     stack![
                         image,
@@ -1985,7 +2044,7 @@ impl State {
         }
         // shortcut: renders the full frame, not only the visible part; render tiles if the full render is too slow.
         let actual_size = viewport.chosen_scale().is_some_and(|scale| scale >= 1.0);
-        if actual_size && !self.wanted.full_resolution {
+        if actual_size && !self.wanted.full_resolution && !self.uses_gpu_view(self.wanted) {
             return self.ask(Request {
                 full_resolution: true,
                 ..self.wanted
@@ -2011,7 +2070,8 @@ impl State {
             return Task::none();
         };
         self.running = Some(request);
-        render(self.engine.clone(), self.roll.clone(), request)
+        let gpu_view = self.uses_gpu_view(request);
+        render(self.engine.clone(), self.roll.clone(), request, gpu_view)
     }
 
     /// Shows a finished render, unless the user asked for another image
@@ -2094,7 +2154,7 @@ impl State {
 /// Renders the image of `request` on its own thread, because the CPU work
 /// must not block the async executor of the window. The stream tells when
 /// the render waits for the defect detection, and ends with the image.
-fn render(engine: Engine, roll: Roll, request: Request) -> Task<Message> {
+fn render(engine: Engine, roll: Roll, request: Request, gpu_view: bool) -> Task<Message> {
     let (sender, receiver) = mpsc::unbounded();
     thread::spawn(move || {
         let detecting = |progress: Progress| {
@@ -2103,7 +2163,7 @@ fn render(engine: Engine, roll: Roll, request: Request) -> Task<Message> {
                 _ = sender.unbounded_send(Message::DetectingDefects(request));
             }
         };
-        let result = render_image(&engine, &roll, request, detecting);
+        let result = render_image(&engine, &roll, request, gpu_view, detecting);
         if let Ok((_, Some(notice))) = &result {
             _ = sender.unbounded_send(Message::GpuFailed(notice.text().to_owned()));
         }
@@ -2226,19 +2286,37 @@ fn print_only<'a>(
 }
 
 /// Renders the image of `request`. Also gives why the GPU failed, if the
-/// CPU made a step of the image.
+/// CPU made a step of the image. With `gpu_view`, the print is not
+/// converted here: the window GPU converts it at full size.
 fn render_image(
     engine: &Engine,
     roll: &Roll,
     request: Request,
+    gpu_view: bool,
     progress: impl Fn(Progress),
 ) -> Result<(Shown, Option<GpuNotice>), String> {
-    let size = if request.full_resolution {
+    // On the GPU view a slider change converts only on the GPU, so the
+    // full size costs no more than a preview.
+    let size = if request.full_resolution || gpu_view {
         RenderSize::Full
     } else {
         RenderSize::LongSide(PREVIEW_LONG_SIDE)
     };
-    tracing::info!(?request, "rendering frame");
+    tracing::info!(?request, gpu_view, "rendering frame");
+    if gpu_view {
+        let (view, histogram) = engine
+            .view(roll, request.frame, size, progress)
+            .map_err(error_text)?;
+        let shown = Shown {
+            request,
+            picture: Picture::Gpu(GpuPicture::new(&view)),
+            size: Size::new(view.full_width as f32, view.full_height as f32),
+            histogram: Some(Box::new(histogram)),
+            luminance: Some(luminance_bins(&view.preview)),
+            dust: view.dust,
+        };
+        return Ok((shown, view.gpu_notice));
+    }
     let (rendered, rgba, histogram, luminance) = match request.stage {
         Stage::Before => {
             let rendered = engine
@@ -2258,7 +2336,11 @@ fn render_image(
     };
     let shown = Shown {
         request,
-        handle: image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels),
+        picture: Picture::Image(image::Handle::from_rgba(
+            rgba.width,
+            rgba.height,
+            rgba.pixels,
+        )),
         size: Size::new(rendered.full_width as f32, rendered.full_height as f32),
         histogram,
         luminance,
@@ -2415,7 +2497,7 @@ mod tests {
     fn rendered(request: Request) -> Message {
         let shown = Shown {
             request,
-            handle: image::Handle::from_rgba(1, 1, vec![0; 4]),
+            picture: Picture::Image(image::Handle::from_rgba(1, 1, vec![0; 4])),
             size: Size::new(3000.0, 2000.0),
             histogram: (request.stage == Stage::After).then(Box::default),
             luminance: None,
@@ -2437,7 +2519,7 @@ mod tests {
 
     #[test]
     fn previous_and_next_stay_in_the_roll() {
-        let (mut state, _) = State::open(roll(2), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(2), 0, HashMap::new(), Engine::default(), false);
         let _ = state.update(Message::Previous);
         assert_eq!(state.frame(), 0);
         let _ = state.update(Message::Next);
@@ -2448,7 +2530,7 @@ mod tests {
 
     #[test]
     fn only_one_render_runs_and_stale_results_are_dropped() {
-        let (mut state, _) = State::open(roll(3), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(3), 0, HashMap::new(), Engine::default(), false);
         let first = request(0, Stage::After, false);
         assert_eq!(state.running, Some(first));
         let _ = state.update(Message::Next);
@@ -2469,7 +2551,7 @@ mod tests {
 
     #[test]
     fn render_error_of_the_wanted_image_is_shown() {
-        let (mut state, _) = State::open(roll(1), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(1), 0, HashMap::new(), Engine::default(), false);
         let action = state.update(Message::Rendered(
             request(0, Stage::After, false),
             Err("cannot decode".to_owned()),
@@ -2480,7 +2562,7 @@ mod tests {
 
     #[test]
     fn zoom_to_actual_pixels_asks_for_full_resolution() {
-        let (mut state, _) = State::open(roll(1), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(1), 0, HashMap::new(), Engine::default(), false);
         let _ = state.update(rendered(request(0, Stage::After, false)));
         assert_eq!(state.running, None);
 
@@ -2494,7 +2576,7 @@ mod tests {
 
     #[test]
     fn a_new_frame_or_stage_starts_at_fit() {
-        let (mut state, _) = State::open(roll(2), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(2), 0, HashMap::new(), Engine::default(), false);
         let _ = state.update(rendered(request(0, Stage::After, false)));
         let _ = state.update(Message::ActualPixels);
         let _ = state.update(Message::BeforeToggled(true));
@@ -2512,7 +2594,7 @@ mod tests {
 
     #[test]
     fn arrow_keys_change_the_frame() {
-        let (mut state, _) = State::open(roll(2), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(2), 0, HashMap::new(), Engine::default(), false);
         let key = |named| {
             Message::Keyboard(keyboard::Event::KeyPressed {
                 key: Key::Named(named),
@@ -2545,7 +2627,7 @@ mod tests {
 
     #[test]
     fn menu_command_closes_the_menu() {
-        let (mut state, _) = State::open(roll(1), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(1), 0, HashMap::new(), Engine::default(), false);
         let _ = state.update(Message::MenuToggled(true));
         assert!(matches!(
             state.update(Message::CopySettings),
@@ -2556,7 +2638,7 @@ mod tests {
 
     #[test]
     fn a_sampled_film_base_goes_to_the_frame_it_was_picked_on() {
-        let (mut state, _) = State::open(roll(2), 1, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(2), 1, HashMap::new(), Engine::default(), false);
         let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
 
         let Action::Edit(mut command) = state.update(Message::BaseSampled(1, Ok(base))) else {
@@ -2571,7 +2653,7 @@ mod tests {
 
     #[test]
     fn apply_film_base_to_roll_asks_first_and_builds_from_the_roll() {
-        let (mut state, _) = State::open(roll(3), 1, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(3), 1, HashMap::new(), Engine::default(), false);
         let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
         state.roll.frames[1].overrides.film_base = Some(base);
 
@@ -2593,7 +2675,7 @@ mod tests {
 
     #[test]
     fn gray_world_toggles_on_the_frame_and_applies_to_the_roll() {
-        let (mut state, _) = State::open(roll(3), 1, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(3), 1, HashMap::new(), Engine::default(), false);
 
         let Action::Edit(mut on) = state.update(Message::GrayWorldToggled(true)) else {
             panic!("the toggle is one undo step");
@@ -2623,7 +2705,7 @@ mod tests {
 
     #[test]
     fn the_white_balance_pad_drags_and_a_double_click_resets() {
-        let (mut state, _) = State::open(roll(2), 1, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(2), 1, HashMap::new(), Engine::default(), false);
 
         let moved = Message::WhiteBalance(XyPadEvent::Moved(Point::new(0.5, -0.25)));
         let Action::Drag(mut command) = state.update(moved) else {
@@ -2642,7 +2724,7 @@ mod tests {
 
     #[test]
     fn apply_to_selected_gives_the_selection_the_corrections_of_the_frame() {
-        let (mut state, _) = State::open(roll(4), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(4), 0, HashMap::new(), Engine::default(), false);
         state.roll.frames[0].overrides.exposure = Some(0.75);
         state.set_selection(vec![0, 2, 3]);
 
@@ -2671,7 +2753,13 @@ mod tests {
             histogram.add(&LinearImage::try_new(3, 1, data).unwrap());
             Box::new(histogram)
         };
-        let (mut state, _) = State::open(analyzed_roll(2), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(
+            analyzed_roll(2),
+            0,
+            HashMap::new(),
+            Engine::default(),
+            false,
+        );
         state.density = Some((0, histogram(0.0)));
         state.refresh_histogram();
         let first = state.axis.unwrap();
@@ -2715,7 +2803,13 @@ mod tests {
 
     #[test]
     fn a_marker_drag_edits_the_frame_and_keeps_the_axis() {
-        let (mut state, _) = State::open(analyzed_roll(2), 1, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(
+            analyzed_roll(2),
+            1,
+            HashMap::new(),
+            Engine::default(),
+            false,
+        );
         let _ = state.update(rendered(request(1, Stage::After, false)));
         let axis = state.axis.expect("the histogram shows after a render");
 
@@ -2756,7 +2850,7 @@ mod tests {
         let points = Some(EndPoints::Rgb([DensityRange::new(0.3, 1.5); CHANNELS]));
         roll.end_points = points;
         roll.frames[0].overrides.end_points = points;
-        let (mut state, _) = State::open(roll, 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll, 0, HashMap::new(), Engine::default(), false);
 
         // First back to the roll end points, then the roll back to automatic.
         for (roll_points, frame_points) in [(points, None), (None, None)] {
@@ -2775,7 +2869,13 @@ mod tests {
 
     #[test]
     fn a_curve_point_drag_edits_the_frame_curve_and_shows_it() {
-        let (mut state, _) = State::open(analyzed_roll(2), 1, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(
+            analyzed_roll(2),
+            1,
+            HashMap::new(),
+            Engine::default(),
+            false,
+        );
         let _ = state.update(rendered(request(1, Stage::After, false)));
         assert!(state.curve_editor.curve().points.is_empty());
 
@@ -2808,7 +2908,7 @@ mod tests {
         curve.filmic.contrast = 3.0;
         roll.curve = curve.clone();
         roll.frames[0].overrides.curve = Some(curve.clone());
-        let (mut state, _) = State::open(roll, 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll, 0, HashMap::new(), Engine::default(), false);
 
         for (roll_curve, frame_curve) in [(curve, None), (ToneCurve::default(), None)] {
             let Action::Edit(mut command) = state.update(Message::ResetCurve) else {
@@ -2823,7 +2923,7 @@ mod tests {
 
     #[test]
     fn the_eyedropper_needs_the_negative_on_screen() {
-        let (mut state, _) = State::open(roll(1), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(roll(1), 0, HashMap::new(), Engine::default(), false);
         let _ = state.update(Message::EyedropperToggled(true));
         assert!(!state.eyedropper);
     }
@@ -2842,7 +2942,13 @@ mod tests {
 
     #[test]
     fn the_brush_size_stays_in_its_limits() {
-        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(
+            analyzed_roll(1),
+            0,
+            HashMap::new(),
+            Engine::default(),
+            false,
+        );
         let _ = state.update(Message::BrushRadiusChanged(1000.0));
         assert_eq!(state.brush_radius, BRUSH_RADIUS_RANGE.1);
         let _ = state.update(Message::BrushRadiusChanged(12.4));
@@ -2851,7 +2957,13 @@ mod tests {
 
     #[test]
     fn a_brush_stroke_is_one_undo_step() {
-        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(
+            analyzed_roll(1),
+            0,
+            HashMap::new(),
+            Engine::default(),
+            false,
+        );
         let _ = state.update(rendered(request(0, Stage::After, false)));
         let _ = state.update(Message::BrushSelected(Brush::Add));
         let mut history = crate::edit::History::default();
@@ -2869,7 +2981,13 @@ mod tests {
 
     #[test]
     fn each_drawn_area_is_one_undo_step_and_clear_removes_all() {
-        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(
+            analyzed_roll(1),
+            0,
+            HashMap::new(),
+            Engine::default(),
+            false,
+        );
         let _ = state.update(rendered(request(0, Stage::After, false)));
         let mut history = crate::edit::History::default();
         let mut roll = state.roll.clone();
@@ -2896,7 +3014,13 @@ mod tests {
 
     #[test]
     fn keep_drops_the_added_spots_under_it() {
-        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(
+            analyzed_roll(1),
+            0,
+            HashMap::new(),
+            Engine::default(),
+            false,
+        );
         let _ = state.update(rendered(request(0, Stage::After, false)));
         let point = Point::new(100.0, 50.0);
         for brush in [Brush::Add, Brush::Remove] {
@@ -2913,7 +3037,13 @@ mod tests {
     }
     #[test]
     fn each_defect_control_is_one_undo_step_and_keeps_the_manual_spots() {
-        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(
+            analyzed_roll(1),
+            0,
+            HashMap::new(),
+            Engine::default(),
+            false,
+        );
         let _ = state.update(rendered(request(0, Stage::After, false)));
         let _ = state.update(Message::BrushSelected(Brush::Add));
         let mut history = crate::edit::History::default();
@@ -2947,7 +3077,13 @@ mod tests {
 
     #[test]
     fn the_detection_shows_while_its_render_runs() {
-        let (mut state, _) = State::open(analyzed_roll(1), 0, HashMap::new(), Engine::default());
+        let (mut state, _) = State::open(
+            analyzed_roll(1),
+            0,
+            HashMap::new(),
+            Engine::default(),
+            false,
+        );
         let running = request(0, Stage::After, false);
         let _ = state.update(Message::DetectingDefects(request(0, Stage::Before, false)));
         assert_ne!(state.loading_text().as_deref(), Some("Detecting defects…"));

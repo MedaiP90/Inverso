@@ -1,6 +1,6 @@
 # Shader widget: findings for the `gpu` crate (M7)
 
-Prototype: `crates/app/examples/shader_demo.rs` (`cargo run -p inverso-app --example shader_demo`).
+Prototype: `crates/app/examples/shader_demo.rs` (M0-06; removed in M7-05, its logic is now the frame view widget `crates/app/src/widgets/gpu_view.rs`, D-186).
 Checked against the sources of `iced_widget` 0.14.2, `iced_wgpu` 0.14.0, and `wgpu` 27.0.1.
 
 ## Versions

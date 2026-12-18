@@ -3,6 +3,7 @@
 //! runs only the conversion again, without the decode and the steps before.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use inverso_core::{DefectSettings, LinearImage, Matrix3, NegativeParams, NormRect, downscale};
@@ -17,6 +18,9 @@ use crate::pipeline::{RenderSize, Rendered};
 /// same as the preview of the frame view, so a preview uses all its pixels,
 /// and a full-size frame needs no full-size density image.
 const HISTOGRAM_LONG_SIDE: usize = 1600;
+
+/// The id of the next conversion input.
+static NEXT_INPUT_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Every setting that changes the conversion input of a frame (see
 /// [`ConversionInput`]), besides the scan file contents. The other
@@ -72,6 +76,10 @@ pub(crate) struct ConversionInput {
     pub gpu: Option<GpuImage>,
     /// The downscaled image of the histogram, made at the first use.
     histogram_proxy: OnceLock<LinearImage>,
+    /// Different for each input made in this process, so a viewer can tell
+    /// a new input from the one it has (a freed input can leave a new one
+    /// at the same address).
+    pub id: u64,
 }
 
 impl ConversionInput {
@@ -82,6 +90,7 @@ impl ConversionInput {
             camera_to_xyz,
             gpu: None,
             histogram_proxy: OnceLock::new(),
+            id: NEXT_INPUT_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
 

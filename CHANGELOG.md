@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Optional GPU processing: faster previews, edits, defect detection, and
+exports, with the CPU as the reference and the fallback.
+
+### Added
+
+- GPU processing setting in the app settings: Off / Auto / On (default
+  Auto). Auto uses a hardware GPU that passes a self-test, else the CPU;
+  On shows an error in the banner if the GPU cannot be used. If a GPU
+  step fails, the CPU makes the image and the app shows a message.
+- CLI: global `--gpu off|auto|on` option (default `auto`), used by
+  `convert` and `defects`.
+- The flat field, the crop, and the conversion run on the GPU, and so do
+  the filter steps of the defect detection. GPU results match the CPU
+  within a small tolerance.
+- Frame view on the GPU: the print is converted and drawn on the GPU of
+  the window, always at full resolution. A slider change converts only
+  on the GPU and does not copy the image back to memory. The CPU backend
+  shows the same picture as before.
+
+### Changed
+
+- The frame view keeps the input of the conversion of the frame on
+  screen: exposure, white balance, curve, end points, and film base
+  changes no longer decode and crop the scan again.
+- Roll grid thumbnails render in parallel, on the CPU.
+
 ## [0.4.0-alpha.1] - 2026-12-17
 
 Automatic detection and repair of dust, hairs, and scratches, manual

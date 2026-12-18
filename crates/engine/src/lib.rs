@@ -8,6 +8,7 @@ mod error;
 mod frame_cache;
 mod params;
 mod pipeline;
+mod view;
 
 use std::path::Path;
 
@@ -23,7 +24,7 @@ pub use inverso_detect::{
     ConfidenceFactors, DetectParams, DetectionFlag, FrameFormat, FrameGeometry, FrameMasks, Mask,
     Polarity, RollDetection, RollMedians, Side,
 };
-pub use inverso_gpu::{GpuContext, GpuError, GpuInfo};
+pub use inverso_gpu::{Conversion, GpuContext, GpuError, GpuInfo, ViewPipeline, ViewTile};
 pub use inverso_io::{
     DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,
     probe,
@@ -31,6 +32,7 @@ pub use inverso_io::{
 pub use inverso_retouch::{DefectClass, DefectFlag, DefectMap, Disc, FilmAxis, ScratchKind};
 pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_end_points};
 pub use pipeline::{DefectScan, RenderSize, Rendered, exposure_gain, reference_exposure};
+pub use view::{FrameView, ViewInput};
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.
 ///

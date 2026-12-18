@@ -15,8 +15,18 @@ pub(crate) const CROP_ROTATE: &str = concat!(
 
 pub(crate) const CONVERT: &str = concat!(
     include_str!("shaders/image.wgsl"),
+    include_str!("shaders/conversion.wgsl"),
     include_str!("shaders/convert.wgsl")
 );
+
+/// The same conversion as [`CONVERT`], from a scan texture to a display
+/// texture, for the frame view.
+pub(crate) const CONVERT_VIEW: &str = concat!(
+    include_str!("shaders/conversion.wgsl"),
+    include_str!("shaders/convert_view.wgsl")
+);
+
+pub(crate) const DOWNSAMPLE: &str = include_str!("shaders/downsample.wgsl");
 
 /// Shaders of the defect detection filters, on single-channel planes.
 pub(crate) mod defects {
@@ -104,6 +114,8 @@ mod tests {
             ("flat_field", FLAT_FIELD),
             ("crop_rotate", CROP_ROTATE),
             ("convert", CONVERT),
+            ("convert_view", CONVERT_VIEW),
+            ("downsample", DOWNSAMPLE),
         ]
         .into_iter()
         .chain(defects::ALL)

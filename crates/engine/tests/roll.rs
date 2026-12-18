@@ -14,6 +14,7 @@ use inverso_core::{
 };
 use inverso_engine::{
     Backend, Engine, EngineError, EngineOptions, FrameError, Progress, RenderSize, Step,
+    ViewPipeline,
 };
 use inverso_io::TiffOptions;
 use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, Orientation, Roll};
@@ -767,6 +768,68 @@ fn a_missing_scan_fails_only_its_thumbnail() {
 /// against the CPU render, on encoded output values in 0–1.
 const GPU_MAX_DIFFERENCE: f32 = 1.0 / 4096.0;
 const GPU_MEAN_DIFFERENCE: f32 = 1.0 / 65536.0;
+
+/// Largest difference per channel of the frame view display against the
+/// CPU render: the display textures hold `f16` values, which are 1/2048
+/// apart near 1.0 (measured: at most 4.9e-4); this leaves room for the GPU
+/// math.
+const VIEW_MAX_DIFFERENCE: f32 = 1.0 / 1024.0;
+
+/// The frame view conversion on a GPU device (display textures, here in
+/// small tiles) shows the CPU render of a viewer, and its CPU preview is
+/// that render. Without a usable GPU the test skips itself.
+#[test]
+fn gpu_view_matches_the_cpu_render_for_every_film_type() {
+    let Some(gpu) = common::usable_gpu() else {
+        return;
+    };
+    let engine = Engine::default();
+    let mut view = ViewPipeline::new(gpu.device()).unwrap().with_tile_side(64);
+    let dir = test_dir("gpu-view");
+    let film_dir = |name: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let rolls = [
+        negative_roll(&film_dir("c41")),
+        roll_of(
+            &film_dir("bw"),
+            FilmType::Bw,
+            [DensityRange::new(0.1, 1.9); 3],
+        ),
+        slide_roll(&film_dir("e6")),
+    ];
+    let size = RenderSize::LongSide(320);
+    for mut roll in rolls {
+        engine
+            .analyze(&mut roll, None, |_| {}, &no_cancel())
+            .unwrap();
+        for index in 0..roll.frames.len() {
+            let name = format!("{:?} frame {index}", roll.film);
+            let (cpu, _) = engine
+                .render_with_histogram(&roll, index, size, |_| {})
+                .unwrap();
+            let (frame, _) = engine.view(&roll, index, size, |_| {}).unwrap();
+            assert_eq!(frame.preview, cpu.image, "{name}");
+            view.upload(gpu.device(), gpu.queue(), frame.input.image())
+                .unwrap();
+            assert!(view.tiles().len() > 1, "{name}: one tile only");
+            view.convert(gpu.device(), gpu.queue(), &frame.conversion)
+                .unwrap();
+            let shown = view.read_display(gpu.device(), gpu.queue()).unwrap();
+            let difference = ChannelDifference::between(&cpu.image, &shown);
+            println!("{name}: {difference:?}");
+            for channel in 0..CHANNELS {
+                assert!(
+                    difference.max[channel] <= VIEW_MAX_DIFFERENCE,
+                    "{name}: {difference:?}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
 
 /// The GPU and the CPU renders of every frame of a C-41, a B&W and an E-6
 /// roll are the same within a small tolerance: the full size (one GPU

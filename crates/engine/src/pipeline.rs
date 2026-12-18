@@ -25,6 +25,7 @@ use crate::engine::{Progress, Step};
 use crate::error::{EngineError, FrameError};
 use crate::frame_cache::{ConversionInput, FrameCache, InputKey};
 use crate::params::{effective_params, frame_curve, frame_end_points};
+use crate::view::FrameView;
 
 /// Size of a rendered image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -469,15 +470,7 @@ impl<'a> Pipeline<'a> {
         cache: Option<&FrameCache>,
     ) -> Result<Rendered, FrameError> {
         let input = match cache {
-            Some(cache) => {
-                let key = InputKey::of(self.roll, frame, &self.params, size);
-                cache.get_or_insert(key, || {
-                    let scan = self.decoded_scan(frame)?;
-                    let mut input = self.conversion_input(frame, scan, size, progress)?;
-                    input.gpu = self.upload(&input.frame.image);
-                    Ok(input)
-                })?
-            }
+            Some(cache) => self.cached_input(frame, size, progress, cache, true)?,
             None if self.backend.gpu().is_some() && size != RenderSize::Full => {
                 // A small render without a cached input would send the
                 // full-resolution crop over the bus only to downscale it:
@@ -559,22 +552,10 @@ impl<'a> Pipeline<'a> {
         histogram: Option<&mut DensityHistogram>,
     ) -> Rendered {
         let process = Process::of(self.roll);
-        let camera_to_xyz = input.camera_to_xyz;
-        let params = self.frame_params(frame, input.gain, Some(&input.frame.image));
-        let curve = frame_curve(self.roll, frame).lut();
-        if let Some(histogram) = histogram {
-            let image = input.histogram_image();
-            histogram.add(&process.end_point_values(image, &params.film_base, camera_to_xyz));
-        }
+        let (params, conversion) = self.conversion(frame, input, histogram);
         let (image, convert_notice) = self.backend.run(
             &input.frame.image,
             |gpu, image| {
-                let conversion = Conversion {
-                    inversion: process.inversion(params.film_base, camera_to_xyz, 1.0),
-                    end_points: params.end_points,
-                    transform: process.output_transform(camera_to_xyz),
-                    curve: &curve,
-                };
                 gpu.run(&FrameJob {
                     image: input
                         .gpu
@@ -582,23 +563,116 @@ impl<'a> Pipeline<'a> {
                         .map_or(FrameImage::Cpu(image), FrameImage::Gpu),
                     flat_field: None,
                     crop: None,
-                    conversion: Some(conversion),
+                    conversion: Some(&conversion),
                 })
             },
-            |image| convert(&params, &curve, image, camera_to_xyz, process),
+            |image| {
+                convert(
+                    &params,
+                    &conversion.curve,
+                    image,
+                    input.camera_to_xyz,
+                    process,
+                )
+            },
         );
-        let effective = effective_params(self.roll, frame);
         let rendered = Rendered {
             image,
             full_width: input.frame.full_width,
             full_height: input.frame.full_height,
-            // A cached input keeps the spots of the orientation it was made with.
-            dust: input.frame.dust.clone().map(|dust| {
-                dust.with_orientation(effective.mirror, effective.orientation.quarter_turns())
-            }),
+            dust: self.oriented_dust(frame, input),
             gpu_notice: input.frame.gpu_notice.clone().or(convert_notice),
         };
         rendered.oriented(self.roll, frame)
+    }
+
+    /// The frame on screen for a viewer that converts on its own GPU
+    /// device: the cached conversion input of `frame` at `size`, its
+    /// conversion, and a small converted copy made on the CPU. With
+    /// `histogram`, the values of the input in the space of the end points
+    /// are also added to it, as in [`Self::develop`].
+    pub fn view(
+        &self,
+        frame: &Frame,
+        size: RenderSize,
+        histogram: Option<&mut DensityHistogram>,
+        progress: &dyn Fn(Progress),
+        cache: &FrameCache,
+    ) -> Result<FrameView, FrameError> {
+        // The viewer converts on its own device: no copy on the engine device.
+        let input = self.cached_input(frame, size, progress, cache, false)?;
+        let (params, conversion) = self.conversion(frame, &input, histogram);
+        let preview = convert(
+            &params,
+            &conversion.curve,
+            input.histogram_image(),
+            input.camera_to_xyz,
+            Process::of(self.roll),
+        );
+        let effective = effective_params(self.roll, frame);
+        Ok(FrameView::new(
+            Arc::clone(&input),
+            conversion,
+            preview,
+            (effective.mirror, effective.orientation.quarter_turns()),
+            self.oriented_dust(frame, &input),
+        ))
+    }
+
+    /// The conversion input of `frame` at `size` from `cache`, or made and
+    /// kept there. With `upload`, a new input also gets a copy in the
+    /// memory of the GPU backend.
+    fn cached_input(
+        &self,
+        frame: &Frame,
+        size: RenderSize,
+        progress: &dyn Fn(Progress),
+        cache: &FrameCache,
+        upload: bool,
+    ) -> Result<Arc<ConversionInput>, FrameError> {
+        let key = InputKey::of(self.roll, frame, &self.params, size);
+        cache.get_or_insert(key, || {
+            let scan = self.decoded_scan(frame)?;
+            let mut input = self.conversion_input(frame, scan, size, progress)?;
+            if upload {
+                input.gpu = self.upload(&input.frame.image);
+            }
+            Ok(input)
+        })
+    }
+
+    /// The conversion of `input` of `frame` and the values that give it.
+    /// With `histogram`, the values of the input in the space of the end
+    /// points are also added to it, from [`ConversionInput::histogram_image`].
+    fn conversion(
+        &self,
+        frame: &Frame,
+        input: &ConversionInput,
+        histogram: Option<&mut DensityHistogram>,
+    ) -> (NegativeParams, Conversion) {
+        let process = Process::of(self.roll);
+        let camera_to_xyz = input.camera_to_xyz;
+        let params = self.frame_params(frame, input.gain, Some(&input.frame.image));
+        if let Some(histogram) = histogram {
+            let image = input.histogram_image();
+            histogram.add(&process.end_point_values(image, &params.film_base, camera_to_xyz));
+        }
+        let conversion = Conversion {
+            inversion: process.inversion(params.film_base, camera_to_xyz, 1.0),
+            end_points: params.end_points,
+            transform: process.output_transform(camera_to_xyz),
+            curve: frame_curve(self.roll, frame).lut(),
+        };
+        (params, conversion)
+    }
+
+    /// The dust spots of `input` in the current orientation of `frame`: a
+    /// cached input keeps the spots of the orientation it was made with.
+    fn oriented_dust(&self, frame: &Frame, input: &ConversionInput) -> Option<DustSpots> {
+        let effective = effective_params(self.roll, frame);
+        input.frame.dust.clone().map(|dust| {
+            dust.with_orientation(effective.mirror, effective.orientation.quarter_turns())
+        })
     }
 
     /// Returns `true` if nothing between the crop and the conversion of
@@ -626,12 +700,11 @@ impl<'a> Pipeline<'a> {
         } = scan;
         let slide_gain = if process == Process::Slide { gain } else { 1.0 };
         let params = self.frame_params(frame, gain, None);
-        let curve = frame_curve(self.roll, frame).lut();
         let conversion = Conversion {
             inversion: process.inversion(params.film_base, camera_to_xyz, slide_gain),
             end_points: params.end_points,
             transform: process.output_transform(camera_to_xyz),
-            curve: &curve,
+            curve: frame_curve(self.roll, frame).lut(),
         };
         let (image, gpu_notice) = self.backend.run(
             image,
@@ -640,7 +713,7 @@ impl<'a> Pipeline<'a> {
                     image: FrameImage::Cpu(image),
                     flat_field,
                     crop,
-                    conversion: Some(conversion),
+                    conversion: Some(&conversion),
                 };
                 gpu.run(&job).map(Ok)
             },
@@ -649,7 +722,13 @@ impl<'a> Pipeline<'a> {
                 if slide_gain != 1.0 {
                     image = image.scaled(slide_gain);
                 }
-                Ok(convert(&params, &curve, &image, camera_to_xyz, process))
+                Ok(convert(
+                    &params,
+                    &conversion.curve,
+                    &image,
+                    camera_to_xyz,
+                    process,
+                ))
             },
         );
         let rendered = Rendered::new(image?, RenderSize::Full);

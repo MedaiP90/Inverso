@@ -38,7 +38,7 @@ pub struct FrameJob<'a> {
     /// The rotated crop of the image after the flat field.
     pub crop: Option<CropGeometry>,
     /// The conversion to the final image.
-    pub conversion: Option<Conversion<'a>>,
+    pub conversion: Option<&'a Conversion>,
 }
 
 /// The input image of a [`FrameJob`].
@@ -71,13 +71,14 @@ pub struct GpuImage {
 
 /// The conversion of a cropped scan to the final image (encoded output
 /// values in 0.0–1.0), with the same values as the CPU conversion.
-pub struct Conversion<'a> {
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conversion {
     pub inversion: Inversion,
     /// Density end points of a negative, or `log10` black and white points
     /// of a slide.
     pub end_points: EndPoints,
     pub transform: OutputTransform,
-    pub curve: &'a ToneLut,
+    pub curve: ToneLut,
 }
 
 /// The first step of the conversion, which gives the values between the
@@ -323,7 +324,7 @@ impl PixelPipeline {
             None => scan,
         };
 
-        if let Some(conversion) = &job.conversion {
+        if let Some(conversion) = job.conversion {
             let params = ConversionParams::new(conversion, dimension(width)?, dimension(height)?);
             let curve = buffers.curve.write(
                 device,
@@ -432,11 +433,11 @@ impl CropParams {
     }
 }
 
-/// Parameters of `convert.wgsl`, in the layout of the shader: three-value
-/// vectors take four values.
+/// Parameters of `conversion.wgsl`, in the layout of the shader:
+/// three-value vectors take four values.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct ConversionParams {
+pub(crate) struct ConversionParams {
     width: u32,
     height: u32,
     mode: u32,
@@ -451,7 +452,7 @@ struct ConversionParams {
 }
 
 impl ConversionParams {
-    fn new(conversion: &Conversion, width: u32, height: u32) -> Self {
+    pub(crate) fn new(conversion: &Conversion, width: u32, height: u32) -> Self {
         // The shader encodes sRGB: a new output space needs its curve there.
         match conversion.transform.space() {
             OutputColorSpace::Srgb => {}
