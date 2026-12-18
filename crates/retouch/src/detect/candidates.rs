@@ -3,16 +3,20 @@
 
 use std::time::{Duration, Instant};
 
-use inverso_core::{FilmBase, LinearImage};
+use inverso_core::{DefectFilters, FilmBase, FilterError, FilterJob, FilterPlane, LinearImage};
 
 use super::FilmAxis;
-use super::background::Background;
+use super::background::{self, Background};
 use super::density::{Density, PerPolarity, Polarity};
-use super::lines::{LineCandidate, line_candidates};
+use super::lines::{
+    LineCandidate, line_components, line_factor, line_z, oriented_length, work_samples, work_scales,
+};
+use super::morph::Octagon;
 use super::noise::NoiseModel;
+use super::oriented::oriented_filter;
 use super::params::{DetectParams, pixel_scale, scaled_px};
 use super::plane::Plane;
-use super::spots::spot_candidates;
+use super::spots::{spot_octagon, spot_reach, spot_z};
 use crate::components::Component;
 
 /// Results of the candidate steps, with the planes that the region and
@@ -31,6 +35,16 @@ pub(crate) struct Candidates {
     pub z_maps: PerPolarity<Plane>,
     pub spots: PerPolarity<Vec<Component>>,
     pub lines: PerPolarity<Vec<LineCandidate>>,
+}
+
+/// The filter planes of the candidate steps, before the hysteresis.
+struct Filtered {
+    background: Background,
+    sigma: Plane,
+    grain_factor: f32,
+    z_maps: PerPolarity<Plane>,
+    spot_z: PerPolarity<Plane>,
+    line_z: PerPolarity<Plane>,
 }
 
 impl Candidates {
@@ -56,6 +70,29 @@ impl Candidates {
         )
     }
 
+    /// [`Self::find`] with the filter steps (background to line response)
+    /// on `filters`, such as the GPU.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `filters`, or an error if a plane of `filters`
+    /// has the wrong size.
+    pub(crate) fn find_with(
+        image: &LinearImage,
+        base: &FilmBase,
+        film_axis: FilmAxis,
+        scan_width: usize,
+        scan_height: usize,
+        params: &DetectParams,
+        filters: &dyn DefectFilters,
+    ) -> Result<Self, FilterError> {
+        let scale = pixel_scale(scan_width, scan_height);
+        let density = Density::new(image, base);
+        let (noise, d_w) = noise_model(&density, params, scale);
+        let filtered = filter_elsewhere(filters, &d_w, &noise, film_axis, params, scale)?;
+        Ok(Self::from_filtered(density, d_w, filtered, params))
+    }
+
     /// [`Self::find`] that gives the time of each step to `record`.
     fn find_timed(
         image: &LinearImage,
@@ -71,11 +108,7 @@ impl Candidates {
 
         let start = Instant::now();
         let density = Density::new(image, base);
-        let (noise, d_w) = NoiseModel::estimate(
-            &density,
-            scaled_px(params.noise_block_px as f32, scale),
-            params.noise_bins,
-        );
+        let (noise, d_w) = noise_model(&density, params, scale);
         timed("density and noise model", start);
 
         let start = Instant::now();
@@ -88,8 +121,8 @@ impl Candidates {
         timed("background and z-maps", start);
 
         let start = Instant::now();
-        let spots_of = |polarity| {
-            spot_candidates(
+        let spot_z_of = |polarity| {
+            spot_z(
                 &d_w,
                 &sigma,
                 z_maps.get(polarity),
@@ -101,27 +134,147 @@ impl Candidates {
         };
         // The two passes run together: each alone does not use all cores.
         let (up, down) = rayon::join(
-            || spots_of(Polarity::DensityUp),
-            || spots_of(Polarity::DensityDown),
+            || spot_z_of(Polarity::DensityUp),
+            || spot_z_of(Polarity::DensityDown),
         );
-        let spots = PerPolarity { up, down };
-        timed("spot candidates", start);
+        let spot_z = PerPolarity { up, down };
+        timed("spot response", start);
 
         let start = Instant::now();
-        let lines = line_candidates(&d_w, &sigma, &z_maps, &noise, film_axis, params, scale);
-        timed("line candidates", start);
+        let line_z = line_z(&d_w, &sigma, &z_maps, &noise, film_axis, params, scale);
+        timed("line response", start);
 
-        Self {
-            density,
-            d_w,
+        let start = Instant::now();
+        let filtered = Filtered {
             background,
             sigma,
             grain_factor,
             z_maps,
+            spot_z,
+            line_z,
+        };
+        let candidates = Self::from_filtered(density, d_w, filtered, params);
+        timed("hysteresis and skeletons", start);
+        candidates
+    }
+
+    /// The candidates of the filter planes: hysteresis of the spot and line
+    /// responses, and the skeleton measures of the lines.
+    fn from_filtered(
+        density: Density,
+        d_w: Plane,
+        filtered: Filtered,
+        params: &DetectParams,
+    ) -> Self {
+        let spot_z = &filtered.spot_z;
+        let spots = PerPolarity::from_fn(|polarity| {
+            spot_z
+                .get(polarity)
+                .hysteresis(params.spot_z_high, params.spot_z_low)
+        });
+        let lines = line_components(&filtered.line_z, d_w.width(), d_w.height(), params);
+        Self {
+            density,
+            d_w,
+            background: filtered.background,
+            sigma: filtered.sigma,
+            grain_factor: filtered.grain_factor,
+            z_maps: filtered.z_maps,
             spots,
             lines,
         }
     }
+}
+
+/// The noise model of `density` and the combined density `D_w`.
+fn noise_model(density: &Density, params: &DetectParams, scale: f32) -> (NoiseModel, Plane) {
+    NoiseModel::estimate(
+        density,
+        scaled_px(params.noise_block_px as f32, scale),
+        params.noise_bins,
+    )
+}
+
+/// Runs the filter steps on `filters`, with the same parameters as the
+/// CPU steps of [`Candidates::find_timed`].
+fn filter_elsewhere(
+    filters: &dyn DefectFilters,
+    d_w: &Plane,
+    noise: &NoiseModel,
+    film_axis: FilmAxis,
+    params: &DetectParams,
+    scale: f32,
+) -> Result<Filtered, FilterError> {
+    let (width, height) = (d_w.width(), d_w.height());
+    let factor = line_factor(params);
+    let (work_width, work_height) = (width.div_ceil(factor), height.div_ceil(factor));
+    let flat_samples: Vec<(usize, usize)> = noise
+        .flat_blocks()
+        .iter()
+        .flat_map(|block| block.pixels(2))
+        .collect();
+    let work_samples = work_samples(noise, factor, work_width, work_height);
+    let radius = scaled_px(params.background_radius_quarter_px, scale);
+    let spot_octagon = spot_octagon(params, scale);
+    let line_scales = work_scales(params, scale);
+    let oriented = oriented_filter(film_axis, params, oriented_length(params, scale));
+    let sigma_w = |level| noise.sigma_w(level);
+    let job = FilterJob {
+        d_w: d_w.data(),
+        width,
+        height,
+        sigma_w: &sigma_w,
+        flat_samples: &flat_samples,
+        work_samples: &work_samples,
+        background_factor: background::FACTOR,
+        median_radius: radius,
+        background_octagon: Octagon::new(radius).lines_shape(),
+        spot_octagon: spot_octagon.lines_shape(),
+        spot_reach: spot_reach(spot_octagon),
+        line_factor: factor,
+        line_scales: &line_scales,
+        oriented: &oriented,
+    };
+    let planes = filters.run(&job)?;
+
+    let quarter = (
+        width.div_ceil(background::FACTOR),
+        height.div_ceil(background::FACTOR),
+    );
+    let pair = |[up, down]: [FilterPlane; 2], (w, h)| -> Result<PerPolarity<Plane>, FilterError> {
+        Ok(PerPolarity {
+            up: checked_plane(up, w, h)?,
+            down: checked_plane(down, w, h)?,
+        })
+    };
+    let background = Background::from_planes(
+        width,
+        height,
+        checked_plane(planes.median, quarter.0, quarter.1)?,
+        pair(planes.morphology, quarter)?,
+    );
+    Ok(Filtered {
+        background,
+        sigma: checked_plane(planes.sigma, width, height)?,
+        grain_factor: planes.grain_factor,
+        z_maps: pair(planes.z_maps, (width, height))?,
+        spot_z: pair(planes.spot_z, (width, height))?,
+        line_z: pair(planes.line_z, (work_width, work_height))?,
+    })
+}
+
+/// `plane` as a [`Plane`], if it has `width` × `height` values.
+fn checked_plane(plane: FilterPlane, width: usize, height: usize) -> Result<Plane, FilterError> {
+    if (plane.width, plane.height) != (width, height) || plane.data.len() != width * height {
+        return Err(format!(
+            "a filter plane of {}x{} ({} values), expected {width}x{height}",
+            plane.width,
+            plane.height,
+            plane.data.len()
+        )
+        .into());
+    }
+    Ok(Plane::from_data(width, height, plane.data))
 }
 
 #[cfg(test)]

@@ -7,12 +7,13 @@
 use std::fmt;
 use std::sync::Arc;
 
-use inverso_core::LinearImage;
+use inverso_core::{DefectFilters, FilterError, FilterJob, FilterPlanes, LinearImage};
 use wgpu::{
     Adapter, Device, DownlevelCapabilities, DownlevelFlags, Limits, Queue, TextureFormat,
     TextureFormatFeatures, TextureUsages,
 };
 
+use crate::defects::DefectPipeline;
 use crate::pixels::{FrameJob, GpuImage, PixelPipeline};
 
 /// The largest frame that the GPU must hold in one buffer: 60 MP.
@@ -74,6 +75,7 @@ pub struct GpuContext {
     queue: Queue,
     info: GpuInfo,
     pixels: Arc<PixelPipeline>,
+    defects: Arc<DefectPipeline>,
 }
 
 impl GpuContext {
@@ -117,11 +119,13 @@ impl GpuContext {
             tracing::error!("uncaptured GPU error: {error}");
         }));
         let pixels = Arc::new(PixelPipeline::new(&device, &queue)?);
+        let defects = Arc::new(DefectPipeline::new(&device)?);
         let context = Self {
             device,
             queue,
             info,
             pixels,
+            defects,
         };
         context.self_test().await?;
         tracing::info!(gpu = %context.info, "GPU ready");
@@ -158,6 +162,14 @@ impl GpuContext {
     /// Returns an error if the image does not fit in GPU memory.
     pub fn upload(&self, image: &LinearImage) -> Result<GpuImage, GpuError> {
         self.pixels.upload(&self.device, &self.queue, image)
+    }
+}
+
+/// The filter steps of the defect detection on this device; see
+/// [`DefectPipeline::run`].
+impl DefectFilters for GpuContext {
+    fn run(&self, job: &FilterJob) -> Result<FilterPlanes, FilterError> {
+        Ok(self.defects.run(&self.device, &self.queue, job)?)
     }
 }
 

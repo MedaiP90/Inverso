@@ -1,13 +1,12 @@
 //! Grain noise model: the noise of each channel as a function of the density.
 
 use inverso_core::CHANNELS;
+pub(crate) use inverso_core::{median_of, robust_sigma};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use super::density::Density;
 use super::plane::Plane;
 
-/// Converts the median absolute deviation of Gaussian noise to `σ`.
-const MAD_TO_SIGMA: f32 = 1.4826;
 /// The high-pass (pixel minus the 5 × 5 mean, the pixel included) keeps
 /// 96% of the variance of white noise. This factor gives back `σ`.
 const HIGH_PASS_GAIN: f32 = 1.020_620_7;
@@ -328,25 +327,6 @@ fn inverse_variance_weights(samples: &[[Vec<f32>; CHANNELS]]) -> [f32; CHANNELS]
     });
     let total: f32 = inverse.iter().sum();
     inverse.map(|value| value / total)
-}
-
-/// `σ = 1.4826 × MAD`, or `None` without values. Reorders `values`.
-pub(crate) fn robust_sigma(values: &mut [f32]) -> Option<f32> {
-    let median = median_of(values)?;
-    for value in values.iter_mut() {
-        *value = (*value - median).abs();
-    }
-    median_of(values).map(|mad| MAD_TO_SIGMA * mad)
-}
-
-/// Middle value (the upper one of an even count). Reorders `values`.
-pub(crate) fn median_of(values: &mut [f32]) -> Option<f32> {
-    if values.is_empty() {
-        return None;
-    }
-    let middle = values.len() / 2;
-    let (_, value, _) = values.select_nth_unstable_by(middle, f32::total_cmp);
-    Some(*value)
 }
 
 /// Value at the fraction `q` (0 to 1) of the sorted values, or `None`

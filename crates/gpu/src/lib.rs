@@ -2,10 +2,13 @@
 //!
 //! The GPU runs the per-pixel steps of a frame: flat field, rotated crop,
 //! density or slide levels, normalization, tone curve, and output color.
+//! It also runs the filter steps of the defect detection (`DefectFilters`).
 //! Statistics over a full frame or roll (histograms, percentiles, the gray
 //! world of a slide) stay on the CPU: they run on small proxies and are cheap.
 
+mod buffers;
 mod context;
+mod defects;
 mod pixels;
 mod readback;
 mod self_test;
@@ -13,4 +16,5 @@ mod shaders;
 mod timing;
 
 pub use context::{GpuContext, GpuError, GpuInfo, MAX_FRAME_PIXELS};
+pub use defects::DefectPipeline;
 pub use pixels::{Conversion, FrameImage, FrameJob, GpuImage, Inversion, PixelPipeline};

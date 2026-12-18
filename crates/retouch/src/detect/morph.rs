@@ -14,6 +14,7 @@
 use std::collections::VecDeque;
 use std::f32::consts::FRAC_1_SQRT_2;
 
+use inverso_core::OctagonLines;
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use rayon::slice::ParallelSliceMut;
 
@@ -84,6 +85,14 @@ impl Octagon {
     /// Largest offset in x or y.
     pub(crate) fn extent(self) -> usize {
         self.straight + 2 * self.diagonal
+    }
+
+    /// The octagon in the form of the filter interface of other processors.
+    pub(crate) fn lines_shape(self) -> OctagonLines {
+        OctagonLines {
+            straight: self.straight,
+            diagonal: self.diagonal,
+        }
     }
 
     fn lines(self) -> [(Direction, usize); 4] {

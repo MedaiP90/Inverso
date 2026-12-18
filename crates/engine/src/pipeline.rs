@@ -11,10 +11,12 @@ use inverso_core::{
     SLIDE_BLACK_PERCENTILE, ToneLut, crop_rotate, density, downscale, frame_sample_in_rect,
     frame_sample_percentile, gray_world, levels, log_values, normalize, orient, slide_end_points,
 };
-use inverso_gpu::{Conversion, FrameImage, FrameJob, GpuImage, Inversion};
+use inverso_gpu::{Conversion, FrameImage, FrameJob, GpuError, GpuImage, Inversion};
 use inverso_io::TiffOptions;
 use inverso_project::{BwOutput, FilmType, Frame, Roll};
-use inverso_retouch::{DefectMap, DustMask, FilmAxis, detect_defects, write_debug_images};
+use inverso_retouch::{
+    DefectMap, DustMask, FilmAxis, detect_defects, detect_defects_with, write_debug_images,
+};
 
 use crate::backend::{Backend, GpuNotice};
 use crate::defects::{DefectCache, DefectKey, film_axis};
@@ -524,7 +526,8 @@ impl<'a> Pipeline<'a> {
             camera_to_xyz,
             gpu_notice,
         } = self.crop_scan(frame, scan)?;
-        let detected = self.detected_defects(frame, &image, scan_size, gain, progress);
+        let (detected, defect_notice) =
+            self.detected_defects(frame, &image, scan_size, gain, progress);
         let rendered = Rendered::new(image, size);
         // Dust is repaired on the linear data at the rendered size: on the
         // proxy for a preview, at full resolution for the export.
@@ -533,7 +536,7 @@ impl<'a> Pipeline<'a> {
         if Process::of(self.roll) == Process::Slide && gain != 1.0 {
             rendered.image = rendered.image.scaled(gain);
         }
-        rendered.gpu_notice = gpu_notice;
+        rendered.gpu_notice = gpu_notice.or(defect_notice);
         Ok(ConversionInput::new(rendered, gain, camera_to_xyz))
     }
 
@@ -800,6 +803,8 @@ impl<'a> Pipeline<'a> {
     /// runs on a preview, because the grain and the small specks need all
     /// pixels; the cache keeps its result for the next renders. `progress`
     /// tells when the render waits for a detection; see [`Self::develop`].
+    /// On the GPU backend the filter steps run on the GPU; if it fails, the
+    /// CPU detects and the notice says so.
     fn detected_defects(
         &self,
         frame: &Frame,
@@ -807,9 +812,14 @@ impl<'a> Pipeline<'a> {
         scan_size: (usize, usize),
         gain: f32,
         progress: &dyn Fn(Progress),
-    ) -> Option<Arc<DustMask>> {
-        let key = DefectKey::of(self.roll, frame)?;
-        let settings = frame.overrides.defects?;
+    ) -> (Option<Arc<DustMask>>, Option<GpuNotice>) {
+        let Some(key) = DefectKey::of(self.roll, frame) else {
+            return (None, None);
+        };
+        let Some(settings) = frame.overrides.defects else {
+            return (None, None);
+        };
+        let notice = Cell::new(None);
         let step = |done| Progress {
             step: Step::Defects,
             done,
@@ -824,14 +834,18 @@ impl<'a> Pipeline<'a> {
             },
             || {
                 let (film_base, axis) = self.defect_input(frame, image, scan_size, gain);
-                let map = detect_defects(
-                    image,
-                    &film_base,
-                    self.roll.film,
-                    axis,
-                    scan_size,
-                    &settings,
+                let film = self.roll.film;
+                let (map, gpu_notice) = self.backend.run(
+                    (),
+                    |gpu, ()| {
+                        detect_defects_with(
+                            image, &film_base, film, axis, scan_size, &settings, gpu,
+                        )
+                        .map_err(|error| GpuError::Job(error.to_string()))
+                    },
+                    |()| detect_defects(image, &film_base, film, axis, scan_size, &settings),
                 );
+                notice.set(gpu_notice);
                 tracing::info!(
                     frame = frame.number,
                     regions = map.regions.len(),
@@ -844,7 +858,7 @@ impl<'a> Pipeline<'a> {
         if missed.get() {
             progress(step(1));
         }
-        Some(mask)
+        (Some(mask), notice.into_inner())
     }
 
     /// TIFF settings of the export: one gray channel for a B&W roll with
