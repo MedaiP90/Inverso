@@ -9,7 +9,7 @@ use iced::{Element, Fill, Task};
 
 use inverso_engine::GpuMode;
 
-use super::{Action, file_dialog};
+use super::{Action, Destination, file_dialog};
 use crate::settings::Settings;
 use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, section_label};
 
@@ -30,6 +30,8 @@ pub enum Message {
     /// The file dialogs start where the system chooses.
     FolderCleared,
     GpuModeChosen(GpuMode),
+    /// Opens the dialog that edits the preset library.
+    ManagePresets,
 }
 
 /// Applies `message` to a copy of `settings`. A change asks the app to save
@@ -50,6 +52,7 @@ pub fn update(message: Message, settings: &Settings) -> Action<Message> {
         Message::FolderChosen(Some(folder)) => changed.default_folder = Some(folder),
         Message::FolderCleared => changed.default_folder = None,
         Message::GpuModeChosen(mode) => changed.gpu = mode,
+        Message::ManagePresets => return Action::Navigate(Destination::Presets),
     }
     Action::SaveSettings(changed)
 }
@@ -86,6 +89,9 @@ pub fn view<'a>(
         space().height(14),
         section_label("Processing"),
         gpu_mode(settings.gpu, gpu_status),
+        space().height(14),
+        section_label("Metadata"),
+        manage_presets(),
     ];
 
     let file = path.map_or_else(
@@ -136,6 +142,29 @@ fn default_folder(folder: Option<&Path>) -> Element<'_, Message> {
         .padding([12, 0]),
         theme::rule(),
     ]
+    .into()
+}
+
+/// The button that opens the preset library.
+fn manage_presets<'a>() -> Element<'a, Message> {
+    row![
+        column![
+            text("Presets").size(14),
+            text("The cameras, lenses, films, and labs that the metadata form suggests.")
+                .size(12)
+                .color(MUTED),
+        ]
+        .spacing(2)
+        .width(Fill),
+        icon_button(
+            Icon::BookMarked,
+            "Manage presets",
+            Some(Message::ManagePresets)
+        ),
+    ]
+    .spacing(16)
+    .align_y(iced::Center)
+    .padding([12, 0])
     .into()
 }
 

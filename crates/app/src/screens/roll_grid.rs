@@ -22,6 +22,7 @@ use inverso_project::{FilmFormat, FilmType, Frame, FrameOverrides, RollMetadata}
 use super::metadata_form::{self, MetadataForm};
 use super::{Action, Destination, Project, open_folder};
 use crate::edit::{Command, Turn};
+use crate::presets::Presets;
 use crate::theme::{
     self, AMBER, EDGE_PRINT, Icon, LIGHT_TABLE_TEXT, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE,
     icon, icon_button, icon_only_button, menu_item, readout, section_label, wide_icon_button,
@@ -144,6 +145,8 @@ pub struct State {
     metadata: RollMetadata,
     /// The metadata dialog with its texts; `None` while it is closed.
     metadata_form: Option<MetadataForm>,
+    /// Copy of the preset library, for the suggestions of the dialog.
+    presets: Presets,
     /// The light table switches on when the grid opens: the panel and the
     /// frames fade in from black.
     light: Animation<bool>,
@@ -218,6 +221,7 @@ impl State {
             format: project.roll.format,
             metadata: project.roll.metadata.clone(),
             metadata_form: None,
+            presets: Presets::default(),
             light: switch_on(now),
             now,
             viewport: None,
@@ -253,6 +257,11 @@ impl State {
     /// Shows `metadata` in the side panel after a change of the roll.
     pub fn set_metadata(&mut self, metadata: &RollMetadata) {
         self.metadata.clone_from(metadata);
+    }
+
+    /// Takes the preset library that the metadata dialog suggests.
+    pub fn set_presets(&mut self, presets: &Presets) {
+        self.presets.clone_from(presets);
     }
 
     /// The metadata dialog is open.
@@ -332,7 +341,11 @@ impl State {
             Message::Orient(turn) => {
                 return Action::Orient(self.selection.iter().copied().collect(), turn);
             }
-            Message::EditMetadata => self.metadata_form = Some(MetadataForm::new(&self.metadata)),
+            Message::EditMetadata => {
+                let mut form = MetadataForm::new(&self.metadata);
+                form.set_presets(&self.presets);
+                self.metadata_form = Some(form);
+            }
             Message::Metadata(message) => {
                 if let Some(form) = &mut self.metadata_form {
                     form.update(message);
@@ -1189,7 +1202,7 @@ mod tests {
     }
 
     fn type_metadata(state: &mut State, field: metadata_form::Field, value: &str) {
-        let _ = state.update(Message::Metadata(metadata_form::Message(
+        let _ = state.update(Message::Metadata(metadata_form::Message::Typed(
             field,
             value.to_owned(),
         )));

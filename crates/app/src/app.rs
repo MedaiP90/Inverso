@@ -13,13 +13,14 @@ use iced::keyboard::Key;
 use iced::widget::{button, column, container, image, row, stack, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
 use inverso_engine::{Backend, Engine, GpuMode, GpuNotice};
-use inverso_project::{FrameOverrides, Roll};
+use inverso_project::{FrameOverrides, Roll, RollMetadata};
 
 use crate::edit::{Command, History, Turn};
+use crate::presets::Presets;
 use crate::preview::orient_handle;
 use crate::screens::{
-    Action, BuildCommand, Destination, Project, analysis, error_text, frame_view, roll_grid,
-    roll_settings, settings, welcome,
+    Action, BuildCommand, Destination, Project, analysis, error_text, frame_view, presets,
+    roll_grid, roll_settings, settings, welcome,
 };
 use crate::settings::{Settings, WindowSize};
 use crate::theme::{self, amber};
@@ -45,6 +46,12 @@ pub struct State {
     settings: Settings,
     /// `None` if the system has no config folder: then settings are not saved.
     settings_path: Option<PathBuf>,
+    /// The cameras, lenses, films, and labs that the metadata form suggests.
+    presets: Presets,
+    /// `None` if the system has no config folder: then the library is not saved.
+    presets_path: Option<PathBuf>,
+    /// The "Manage presets" dialog shows in place of the settings dialog.
+    presets_open: bool,
     /// Last non-fatal error, shown in a banner until the user dismisses it.
     error: Option<String>,
     /// The open roll; `None` until the user makes or opens one.
@@ -95,6 +102,7 @@ pub enum Message {
     RollGrid(roll_grid::Message),
     FrameView(frame_view::Message),
     Settings(settings::Message),
+    Presets(presets::Message),
     FileDropped(PathBuf),
     WindowResized(Size),
     ErrorDismissed,
@@ -171,6 +179,13 @@ impl State {
         file: Option<PathBuf>,
     ) -> (Self, Task<Message>) {
         let mut state = Self::new(settings, settings_path);
+        state.presets_path = Presets::default_path();
+        state.presets = state
+            .presets_path
+            .as_deref()
+            .map(Presets::load)
+            .unwrap_or_default();
+        state.apply_presets();
         let task = file.map_or_else(Task::none, |file| state.import_dropped(file));
         let gpu = state.select_gpu();
         (state, Task::batch([task, gpu]))
@@ -184,6 +199,9 @@ impl State {
             settings_open: false,
             settings,
             settings_path,
+            presets: Presets::default(),
+            presets_path: None,
+            presets_open: false,
             error: None,
             project: None,
             before_analysis: None,
@@ -262,6 +280,14 @@ impl State {
             }
             (_, Message::Settings(message)) => {
                 settings::update(message, &self.settings).map(Message::Settings)
+            }
+            (_, Message::Presets(presets::Message::Close)) => {
+                self.close_presets();
+                Action::None
+            }
+            (_, Message::Presets(message)) => {
+                presets::update(message, &mut self.presets);
+                Action::None
             }
             (_, Message::FileDropped(path)) => return self.import_dropped(path),
             (screen, Message::WindowResized(size)) => {
@@ -372,6 +398,13 @@ impl State {
         if !self.settings_open {
             return screen;
         }
+        if self.presets_open {
+            return theme::modal(
+                screen,
+                presets::view(&self.presets).map(Message::Presets),
+                Some(Message::Presets(presets::Message::Close)),
+            );
+        }
         let dialog = settings::view(
             &self.settings,
             self.settings_path.as_deref(),
@@ -386,7 +419,9 @@ impl State {
 
     pub fn subscription(&self) -> Subscription<Message> {
         // The dialog takes the keys: the screen behind it gets none.
-        let (screen_keys, edit_keys) = if self.settings_open {
+        let (screen_keys, edit_keys) = if self.presets_open {
+            (event::listen_with(presets_key), Subscription::none())
+        } else if self.settings_open {
             (event::listen_with(dialog_key), Subscription::none())
         } else {
             (self.screen_keys(), self.edit_keys())
@@ -458,7 +493,10 @@ impl State {
                 settings.recent_projects.retain(|recent| *recent != file);
                 self.save_settings(settings);
             }
-            Action::Analyze(project) => return self.leave(Leave::Analyze(project)),
+            Action::Analyze(project) => {
+                self.remember_metadata(&project.roll.metadata);
+                return self.leave(Leave::Analyze(project));
+            }
             Action::CloseRoll => return self.leave(Leave::CloseRoll),
             Action::Analyzed(analyzed) => {
                 let save = self.finish_analysis(*analyzed);
@@ -601,6 +639,8 @@ impl State {
         }
         // A metadata change has no affected frames: save it, render nothing.
         if affected.is_empty() {
+            let metadata = project.roll.metadata.clone();
+            self.remember_metadata(&metadata);
             return self.roll_changed();
         }
         for &index in &affected {
@@ -821,9 +861,14 @@ impl State {
                 self.settings_open = true;
                 return;
             }
+            Destination::Presets => {
+                self.presets_open = true;
+                return;
+            }
         };
         self.screen = next;
         self.apply_default_folder();
+        self.apply_presets();
         if destination == Destination::Welcome {
             self.before_frame_view = None;
         }
@@ -924,6 +969,44 @@ impl State {
                 welcome.set_default_folder(folder.clone());
             }
             Screen::Analysis(_) | Screen::RollGrid(_) | Screen::FrameView(_) => {}
+        }
+    }
+
+    /// Gives the preset library to the screens with a metadata form.
+    fn apply_presets(&mut self) {
+        match &mut self.screen {
+            Screen::RollSettings(form, _) => form.set_presets(&self.presets),
+            Screen::RollGrid(grid) => grid.set_presets(&self.presets),
+            Screen::Welcome(_) | Screen::Analysis(_) | Screen::FrameView(_) => {}
+        }
+    }
+
+    /// Adds the entries of `metadata` that are new to the preset library.
+    fn remember_metadata(&mut self, metadata: &RollMetadata) {
+        if self.presets.add_roll(metadata) {
+            self.presets_changed();
+        }
+    }
+
+    /// Goes back from the "Manage presets" dialog to the settings dialog
+    /// and keeps the edits.
+    fn close_presets(&mut self) {
+        self.presets_open = false;
+        // An added entry that the user left empty is not kept.
+        self.presets.drop_empty();
+        self.presets_changed();
+    }
+
+    /// Saves the preset library and gives it to the screens.
+    fn presets_changed(&mut self) {
+        self.apply_presets();
+        let Some(path) = &self.presets_path else {
+            return;
+        };
+        if let Err(error) = self.presets.save(path) {
+            let message = format!("{error:#}");
+            tracing::error!("{message}");
+            self.error = Some(message);
         }
     }
 
@@ -1092,6 +1175,11 @@ fn edit_key(event: Event, status: event::Status, _window: window::Id) -> Option<
 /// Escape closes the settings dialog.
 fn dialog_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
     is_escape(&event).then_some(Message::Settings(settings::Message::Close))
+}
+
+/// Esc in the "Manage presets" dialog goes back to the settings dialog.
+fn presets_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    is_escape(&event).then_some(Message::Presets(presets::Message::Close))
 }
 
 fn is_escape(event: &Event) -> bool {

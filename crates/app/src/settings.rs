@@ -79,8 +79,7 @@ impl Settings {
     /// Path of the settings file in the config folder of the app ID
     /// `io.github.MedaiP90.Inverso`. `None` if the system has no home folder.
     pub fn default_path() -> Option<PathBuf> {
-        ProjectDirs::from("io.github", "MedaiP90", "Inverso")
-            .map(|dirs| dirs.config_dir().join(FILE_NAME))
+        config_file(FILE_NAME)
     }
 
     /// Reads the settings from `path`. Gives the defaults if the file is
@@ -109,17 +108,28 @@ impl Settings {
     ///
     /// Returns an error if the folder or the file cannot be written.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("cannot create the folder {}", dir.display()))?;
-        }
         let text = toml::to_string(self).context("cannot encode the settings")?;
-        // Write a temporary file first, so a crash cannot leave a half-written file.
-        let temporary = path.with_extension("toml.tmp");
-        std::fs::write(&temporary, text)
-            .and_then(|()| std::fs::rename(&temporary, path))
+        write_file(path, &text)
             .with_context(|| format!("cannot write the settings file {}", path.display()))
     }
+}
+
+/// Path of the file `name` in the config folder of the app ID
+/// `io.github.MedaiP90.Inverso`. `None` if the system has no home folder.
+pub(crate) fn config_file(name: &str) -> Option<PathBuf> {
+    ProjectDirs::from("io.github", "MedaiP90", "Inverso").map(|dirs| dirs.config_dir().join(name))
+}
+
+/// Writes `text` to the TOML file `path` and makes the folder if necessary.
+pub(crate) fn write_file(path: &Path, text: &str) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("cannot create the folder {}", dir.display()))?;
+    }
+    // Write a temporary file first, so a crash cannot leave a half-written file.
+    let temporary = path.with_extension("toml.tmp");
+    std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path))?;
+    Ok(())
 }
 
 #[cfg(test)]

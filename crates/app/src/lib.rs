@@ -4,6 +4,7 @@
 pub mod app;
 pub mod edit;
 pub mod import;
+pub mod presets;
 pub mod preview;
 pub mod screens;
 pub mod settings;

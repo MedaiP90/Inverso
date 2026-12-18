@@ -3,10 +3,11 @@
 
 use std::num::NonZeroU32;
 
-use iced::widget::{column, row, text, text_input};
+use iced::widget::{column, combo_box, row, text, text_input};
 use iced::{Center, Element, Fill};
 use inverso_project::{CaptureDate, RollMetadata};
 
+use crate::presets::{self, Equipment, Presets};
 use crate::theme::{MONO, MUTED};
 
 /// Width of the labels in front of the fields.
@@ -29,9 +30,24 @@ pub enum Field {
 
 const FIELD_COUNT: usize = 10;
 
-/// New text of a field.
+/// The fields that suggest entries of the preset library.
+const SUGGESTED: [Field; 6] = [
+    Field::CameraMake,
+    Field::CameraModel,
+    Field::LensMake,
+    Field::LensModel,
+    Field::FilmStock,
+    Field::Lab,
+];
+
+/// A change of the form.
 #[derive(Clone, Debug)]
-pub struct Message(pub Field, pub String);
+pub enum Message {
+    /// New text of a field.
+    Typed(Field, String),
+    /// The user picked a suggestion of the library for a field.
+    Picked(Field, String),
+}
 
 /// The texts as the user typed them. They become metadata only when all
 /// of them are valid.
@@ -40,6 +56,25 @@ pub struct MetadataForm {
     texts: [String; FIELD_COUNT],
     /// Read only: it comes from the scan files.
     scanning_device: Option<String>,
+    /// The library that the suggestions come from.
+    presets: Presets,
+    suggestions: Suggestions,
+}
+
+/// The suggestion list of each field in [`SUGGESTED`].
+#[derive(Clone, Debug, Default)]
+struct Suggestions([combo_box::State<String>; SUGGESTED.len()]);
+
+impl Suggestions {
+    fn get(&self, field: Field) -> Option<&combo_box::State<String>> {
+        let slot = SUGGESTED.iter().position(|&known| known == field)?;
+        self.0.get(slot)
+    }
+
+    fn get_mut(&mut self, field: Field) -> Option<&mut combo_box::State<String>> {
+        let slot = SUGGESTED.iter().position(|&known| known == field)?;
+        self.0.get_mut(slot)
+    }
 }
 
 impl MetadataForm {
@@ -67,12 +102,33 @@ impl MetadataForm {
         ] {
             form.texts[field as usize] = value;
         }
+        form.refresh_all();
         form
     }
 
+    /// Takes the suggestions from `presets`.
+    pub fn set_presets(&mut self, presets: &Presets) {
+        self.presets.clone_from(presets);
+        self.refresh_all();
+    }
+
     pub fn update(&mut self, message: Message) {
-        let Message(field, value) = message;
-        self.texts[field as usize] = value;
+        match message {
+            Message::Typed(field, value) => {
+                self.texts[field as usize] = value;
+                // The model suggestions follow the make.
+                if let Some(model) = model_field(field) {
+                    self.refresh(model);
+                }
+            }
+            Message::Picked(field, value) => {
+                self.texts[field as usize] = value;
+                self.fill_from_pick(field);
+                // The combo box clears its own text after a pick: give the
+                // texts back, so the user can edit them.
+                self.refresh_all();
+            }
+        }
     }
 
     /// The metadata of the form, or `None` while a field is not valid.
@@ -122,6 +178,66 @@ impl MetadataForm {
         form.into()
     }
 
+    /// A picked film fills the ISO. A picked model fills an empty make.
+    fn fill_from_pick(&mut self, field: Field) {
+        if field == Field::FilmStock {
+            let film = self.presets.film(&self.texts[field as usize]);
+            if let Some(iso) = film.and_then(|film| film.iso) {
+                self.texts[Field::Iso as usize] = iso.to_string();
+            }
+        }
+        let Some(make) = make_field(field) else {
+            return;
+        };
+        if !self.trimmed(make).is_empty() {
+            return;
+        }
+        let model = &self.texts[field as usize];
+        if let Some(found) = presets::make_of(self.equipment(field), model) {
+            self.texts[make as usize] = found.to_owned();
+        }
+    }
+
+    fn refresh_all(&mut self) {
+        for field in SUGGESTED {
+            self.refresh(field);
+        }
+    }
+
+    /// Makes the suggestion list of `field` again. Its text stays.
+    fn refresh(&mut self, field: Field) {
+        let options = self.options(field);
+        let text = &self.texts[field as usize];
+        if let Some(state) = self.suggestions.get_mut(field) {
+            *state = combo_box::State::with_selection(options, Some(text));
+        }
+    }
+
+    /// The library entries that `field` suggests.
+    fn options(&self, field: Field) -> Vec<String> {
+        let presets = &self.presets;
+        match field {
+            Field::CameraMake | Field::LensMake => presets::makes(self.equipment(field)),
+            Field::CameraModel | Field::LensModel => make_field(field)
+                .map_or_else(Vec::new, |make| {
+                    presets::models(self.equipment(field), &self.texts[make as usize])
+                }),
+            Field::FilmStock => {
+                presets::distinct(presets.films.iter().map(|film| film.name.as_str()))
+            }
+            Field::Lab => presets::distinct(presets.labs.iter().map(String::as_str)),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The cameras or the lenses of the library, for a camera or lens field.
+    fn equipment(&self, field: Field) -> &[Equipment] {
+        match field {
+            Field::LensMake | Field::LensModel => &self.presets.lenses,
+            _ => &self.presets.cameras,
+        }
+    }
+
     fn trimmed(&self, field: Field) -> String {
         self.texts[field as usize].trim().to_owned()
     }
@@ -144,11 +260,26 @@ impl MetadataForm {
         text.parse().map(Some).map_err(|_| ())
     }
 
+    /// A text field; a field in [`SUGGESTED`] also lists matching library
+    /// entries while the user types. Free text stays allowed.
     fn input(&self, field: Field, placeholder: &str) -> Element<'_, Message> {
-        text_input(placeholder, &self.texts[field as usize])
-            .on_input(move |value| Message(field, value))
+        let value = &self.texts[field as usize];
+        let typed = move |value| Message::Typed(field, value);
+        match self.suggestions.get(field) {
+            Some(state) => combo_box(
+                state,
+                placeholder,
+                (!value.is_empty()).then_some(value),
+                move |value| Message::Picked(field, value),
+            )
+            .on_input(typed)
             .width(Fill)
-            .into()
+            .into(),
+            None => text_input(placeholder, value)
+                .on_input(typed)
+                .width(Fill)
+                .into(),
+        }
     }
 
     fn single<'a>(
@@ -166,6 +297,24 @@ impl MetadataForm {
             label,
             row![self.input(make, "Make"), self.input(model, "Model")].spacing(8),
         )
+    }
+}
+
+/// The model field of the make field `field`.
+fn model_field(field: Field) -> Option<Field> {
+    match field {
+        Field::CameraMake => Some(Field::CameraModel),
+        Field::LensMake => Some(Field::LensModel),
+        _ => None,
+    }
+}
+
+/// The make field of the model field `field`.
+fn make_field(field: Field) -> Option<Field> {
+    match field {
+        Field::CameraModel => Some(Field::CameraMake),
+        Field::LensModel => Some(Field::LensMake),
+        _ => None,
     }
 }
 
@@ -191,7 +340,7 @@ mod tests {
     fn typed(entries: &[(Field, &str)]) -> MetadataForm {
         let mut form = MetadataForm::default();
         for (field, value) in entries {
-            form.update(Message(*field, (*value).to_owned()));
+            form.update(Message::Typed(*field, (*value).to_owned()));
         }
         form
     }
@@ -241,5 +390,55 @@ mod tests {
         };
 
         assert_eq!(MetadataForm::new(&metadata).metadata(), Some(metadata));
+    }
+
+    fn library() -> Presets {
+        let mut presets = Presets::seeded();
+        presets.cameras.push(Equipment {
+            make: "Nikon".into(),
+            model: "FM2".into(),
+        });
+        presets
+    }
+
+    #[test]
+    fn a_picked_film_fills_the_iso() {
+        let mut form = typed(&[(Field::Iso, "100")]);
+        form.set_presets(&library());
+
+        form.update(Message::Picked(Field::FilmStock, "Ilford HP5 Plus".into()));
+
+        let metadata = form.metadata().unwrap();
+        assert_eq!(metadata.film_stock, "Ilford HP5 Plus");
+        assert_eq!(metadata.iso, NonZeroU32::new(400));
+    }
+
+    #[test]
+    fn a_typed_film_keeps_the_iso_and_free_text_stays() {
+        let mut form = typed(&[(Field::Iso, "100")]);
+        form.set_presets(&library());
+
+        form.update(Message::Typed(Field::FilmStock, "Ilford HP5 Plus".into()));
+        form.update(Message::Typed(
+            Field::Lab,
+            "A lab not in the library".into(),
+        ));
+
+        let metadata = form.metadata().unwrap();
+        assert_eq!(metadata.iso, NonZeroU32::new(100));
+        assert_eq!(metadata.lab, "A lab not in the library");
+    }
+
+    #[test]
+    fn a_picked_model_fills_an_empty_make_and_models_follow_the_make() {
+        let mut form = MetadataForm::default();
+        form.set_presets(&library());
+        assert_eq!(form.options(Field::CameraModel), ["FM2"]);
+
+        form.update(Message::Picked(Field::CameraModel, "FM2".into()));
+        assert_eq!(form.metadata().unwrap().camera_make, "Nikon");
+
+        form.update(Message::Typed(Field::CameraMake, "Canon".into()));
+        assert!(form.options(Field::CameraModel).is_empty());
     }
 }

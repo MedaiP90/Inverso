@@ -18,6 +18,7 @@ use self::advanced::Advanced;
 use super::metadata_form::{self, MetadataForm};
 use super::{Action, Destination, Project, file_dialog};
 use crate::import::{Import, import};
+use crate::presets::Presets;
 use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, readout, rule, section_label};
 
 // Only the film types that the processing supports.
@@ -118,6 +119,11 @@ impl State {
     /// Sets the folder where the file dialogs start.
     pub fn set_default_folder(&mut self, folder: Option<PathBuf>) {
         self.default_folder = folder;
+    }
+
+    /// Takes the preset library that the metadata form suggests.
+    pub fn set_presets(&mut self, presets: &Presets) {
+        self.metadata.set_presets(presets);
     }
 
     /// A file dialog with `title` that starts in the default folder.
@@ -558,8 +564,9 @@ mod tests {
     fn metadata_goes_into_the_roll_only_when_valid() {
         let mut state = State::default();
         let _ = state.update(imported(&[("/roll/01.RAF", SourceKind::Raw)]));
-        let typed =
-            |field, value: &str| Message::Metadata(metadata_form::Message(field, value.to_owned()));
+        let typed = |field, value: &str| {
+            Message::Metadata(metadata_form::Message::Typed(field, value.to_owned()))
+        };
         let _ = state.update(typed(metadata_form::Field::FilmStock, "Ilford HP5"));
         let _ = state.update(typed(metadata_form::Field::Iso, "0"));
         assert!(state.project().is_none());

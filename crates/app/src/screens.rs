@@ -4,6 +4,7 @@
 
 pub mod analysis;
 pub mod frame_view;
+pub mod presets;
 pub mod roll_grid;
 pub mod roll_settings;
 pub mod settings;
@@ -52,6 +53,8 @@ pub enum Destination {
     FrameView,
     /// The app settings dialog over the current screen.
     Settings,
+    /// The "Manage presets" dialog, in place of the app settings dialog.
+    Presets,
 }
 
 /// What a screen asks the top level to do after an update.
