@@ -1,8 +1,9 @@
 //! Analysis of the roll, with progress. The same screen renders the
 //! thumbnails of an opened project, which is already analyzed.
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use iced::futures::Stream;
@@ -10,7 +11,7 @@ use iced::futures::channel::mpsc;
 use iced::widget::{button, center, column, image, row, text};
 use iced::{Center, Element, Task, task};
 use inverso_core::LinearImage;
-use inverso_engine::{Analysis, Engine, Progress, RenderSize, Step};
+use inverso_engine::{Analysis, Engine, EngineError, Progress, Step};
 use inverso_project::Roll;
 
 use super::{Action, Destination, error_text};
@@ -197,8 +198,9 @@ pub fn analyze(
 }
 
 /// Renders a thumbnail of each frame of the analyzed `roll` on its own
-/// thread. A frame that cannot render, for example because its scan file is
-/// missing, becomes a frame error; the other frames continue.
+/// thread, several frames at the same time. A frame that cannot render, for
+/// example because its scan file is missing, becomes a frame error; the
+/// other frames continue.
 pub fn render_thumbnails(
     roll: Roll,
     engine: Engine,
@@ -206,31 +208,41 @@ pub fn render_thumbnails(
 ) -> impl Stream<Item = Event> {
     let (sender, receiver) = mpsc::unbounded();
     thread::spawn(move || {
-        let total = roll.frames.len();
-        let mut thumbnails = Vec::new();
-        let mut failures = Vec::new();
-        for index in 0..total {
-            if cancel.load(Ordering::Relaxed) {
-                _ = sender.unbounded_send(Event::Done(Err("cancelled".to_owned())));
-                return;
-            }
-            match render_thumbnail(&engine, &roll, index) {
-                Ok(thumbnail) => thumbnails.push((index, thumbnail)),
-                Err(error) => failures.push((index, error)),
-            }
-            let progress = Progress {
-                step: Step::Thumbnails,
-                done: index + 1,
-                total,
+        let frames: Vec<usize> = (0..roll.frames.len()).collect();
+        let results = Mutex::new(Vec::with_capacity(frames.len()));
+        let outcome = engine.render_thumbnails(
+            &roll,
+            &frames,
+            THUMBNAIL_LONG_SIDE,
+            |progress| _ = sender.unbounded_send(Event::Progress(progress)),
+            &cancel,
+            |index, result| {
+                let result = result
+                    .map(|image| thumbnail_handle(&image))
+                    .map_err(error_text);
+                results
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((index, result));
+            },
+        );
+        let done = outcome.map_err(error_text).map(|()| {
+            let mut results = results.into_inner().unwrap_or_else(PoisonError::into_inner);
+            results.sort_unstable_by_key(|(index, _)| *index);
+            let mut analyzed = Analyzed {
+                roll,
+                thumbnails: Vec::new(),
+                failures: Vec::new(),
             };
-            _ = sender.unbounded_send(Event::Progress(progress));
-        }
-        let analyzed = Analyzed {
-            roll,
-            thumbnails,
-            failures,
-        };
-        _ = sender.unbounded_send(Event::Done(Ok(Box::new(analyzed))));
+            for (index, result) in results {
+                match result {
+                    Ok(thumbnail) => analyzed.thumbnails.push((index, thumbnail)),
+                    Err(error) => analyzed.failures.push((index, error)),
+                }
+            }
+            Box::new(analyzed)
+        });
+        _ = sender.unbounded_send(Event::Done(done));
     });
     receiver
 }
@@ -240,8 +252,9 @@ pub fn render_thumbnails(
 pub type Rerendered = (usize, u64, Result<image::Handle, String>);
 
 /// Renders the thumbnails of `frames` (frame index and edit generation)
-/// again with `engine` on its own thread, one frame after the other. A set
-/// `cancel` stops it before the next frame.
+/// again with `engine` on its own thread, several frames at the same time.
+/// Each thumbnail comes as soon as it is ready. A set `cancel` stops it
+/// before the next frame.
 pub fn rerender_thumbnails(
     roll: Roll,
     frames: Vec<(usize, u64)>,
@@ -250,27 +263,34 @@ pub fn rerender_thumbnails(
 ) -> impl Stream<Item = Rerendered> {
     let (sender, receiver) = mpsc::unbounded();
     thread::spawn(move || {
-        for (index, generation) in frames {
-            if cancel.load(Ordering::Relaxed) {
-                return;
+        let indices: Vec<usize> = frames.iter().map(|&(index, _)| index).collect();
+        let generations: HashMap<usize, u64> = frames.iter().copied().collect();
+        let outcome = engine.render_thumbnails(
+            &roll,
+            &indices,
+            THUMBNAIL_LONG_SIDE,
+            |_| {},
+            &cancel,
+            |index, result| {
+                let thumbnail = result
+                    .map(|image| thumbnail_handle(&image))
+                    .map_err(error_text);
+                _ = sender.unbounded_send((index, generations[&index], thumbnail));
+            },
+        );
+        // An error of the whole roll, for example a flat field that cannot
+        // be used, is the error of each thumbnail.
+        match outcome {
+            Ok(()) | Err(EngineError::Cancelled) => {}
+            Err(error) => {
+                let error = error_text(error);
+                for (index, generation) in frames {
+                    _ = sender.unbounded_send((index, generation, Err(error.clone())));
+                }
             }
-            let thumbnail = render_thumbnail(&engine, &roll, index);
-            _ = sender.unbounded_send((index, generation, thumbnail));
         }
     });
     receiver
-}
-
-fn render_thumbnail(engine: &Engine, roll: &Roll, index: usize) -> Result<image::Handle, String> {
-    engine
-        .render(
-            roll,
-            index,
-            RenderSize::LongSide(THUMBNAIL_LONG_SIDE),
-            |_| {},
-        )
-        .map(|rendered| thumbnail_handle(&rendered.image))
-        .map_err(error_text)
 }
 
 /// Uploads an image with encoded output values as a thumbnail.

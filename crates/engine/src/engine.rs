@@ -411,6 +411,42 @@ impl Engine {
         Ok((rendered, histogram))
     }
 
+    /// Renders the thumbnails of the frames at `frames` (indices in the
+    /// roll) of an analyzed roll, with `long_side` pixels on the long side,
+    /// in parallel. They are the same images as [`Engine::render`] gives.
+    ///
+    /// `on_frame` gets the index and the result of each frame as soon as
+    /// it is ready, so in no fixed order. A frame that fails does not stop
+    /// the other frames. At most `max_parallel_frames` frames decode at the
+    /// same time, and a frame does not start after `cancel` is set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the roll is not analyzed, if the flat field
+    /// cannot be used, or if `cancel` stopped the work before all frames.
+    pub fn render_thumbnails(
+        &self,
+        roll: &Roll,
+        frames: &[usize],
+        long_side: usize,
+        progress: impl Fn(Progress) + Sync,
+        cancel: &AtomicBool,
+        on_frame: impl Fn(usize, Result<LinearImage, EngineError>) + Sync,
+    ) -> Result<(), EngineError> {
+        let pipeline = self.pipeline(roll)?;
+        let size = RenderSize::LongSide(long_side);
+        let results = self.run_frames(Step::Thumbnails, frames, &progress, cancel, |index| {
+            let rendered = pipeline
+                .frame(index)
+                .and_then(|frame| Ok(pipeline.develop(frame, size, None, &|_| {}, None)?));
+            on_frame(index, rendered.map(|rendered| rendered.image));
+        });
+        if results.len() < frames.len() {
+            return Err(EngineError::Cancelled);
+        }
+        Ok(())
+    }
+
     /// Gives the negative of one frame as the analysis sees it: the full
     /// scan after the flat field, not cropped and not converted (linear
     /// camera RGB). The roll does not have to be analyzed.

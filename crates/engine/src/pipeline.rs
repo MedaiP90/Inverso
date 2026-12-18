@@ -453,7 +453,8 @@ impl<'a> Pipeline<'a> {
     /// change, so only the conversion runs. On the GPU backend the cached
     /// input also stays in GPU memory.
     ///
-    /// Without `cache`, on the GPU backend, a frame with no CPU step
+    /// Without `cache`, on the GPU backend, a render at a long side (a
+    /// thumbnail) runs on the CPU, and a full-size frame with no CPU step
     /// between the crop and the conversion goes through the GPU in one
     /// chain. Else the GPU makes the crop, the CPU steps run on it, and the
     /// GPU converts the result.
@@ -475,6 +476,14 @@ impl<'a> Pipeline<'a> {
                     Ok(input)
                 })?
             }
+            None if self.backend.gpu().is_some() && size != RenderSize::Full => {
+                // A small render without a cached input would send the
+                // full-resolution crop over the bus only to downscale it:
+                // the CPU is faster.
+                return self
+                    .on_cpu()
+                    .develop(frame, size, histogram, progress, None);
+            }
             None => {
                 let scan = self.decoded_scan(frame)?;
                 if self.backend.gpu().is_some()
@@ -486,6 +495,16 @@ impl<'a> Pipeline<'a> {
             }
         };
         Ok(self.convert_input(frame, &input, histogram))
+    }
+
+    /// The same conversion on the CPU backend.
+    fn on_cpu(&self) -> Pipeline<'a> {
+        static CPU: Backend = Backend::Cpu;
+        Pipeline {
+            flat: self.flat.clone(),
+            backend: &CPU,
+            ..*self
+        }
     }
 
     /// The steps of `scan` of `frame` before the conversion, on the

@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use inverso_core::color::srgb_encode;
@@ -11,7 +12,7 @@ use inverso_core::{
     DensityRange, EndPoints, FilmBase, FilmicCurve, LinearImage, NormRect, OutputColorSpace,
     ToneCurve, crop_rotate,
 };
-use inverso_engine::{Engine, EngineError, EngineOptions, FrameError, RenderSize, Step};
+use inverso_engine::{Engine, EngineError, EngineOptions, FrameError, Progress, RenderSize, Step};
 use inverso_io::TiffOptions;
 use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, Orientation, Roll};
 
@@ -659,5 +660,101 @@ fn cancel_stops_the_analysis_after_the_current_frame() {
             .iter()
             .all(|frame| frame.auto_end_points.is_none())
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The result of a thumbnail render and the result of each frame by index.
+type Thumbnails = (
+    Result<(), EngineError>,
+    Vec<(usize, Result<LinearImage, EngineError>)>,
+);
+
+/// Renders the thumbnails of `frames` and gives the result of each frame by index.
+fn thumbnails(
+    engine: &Engine,
+    roll: &Roll,
+    frames: &[usize],
+    cancel: &AtomicBool,
+    progress: impl Fn(Progress) + Sync,
+) -> Thumbnails {
+    let results = Mutex::new(Vec::new());
+    let outcome = engine.render_thumbnails(roll, frames, 64, progress, cancel, |index, result| {
+        results.lock().unwrap().push((index, result));
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|(index, _)| *index);
+    (outcome, results)
+}
+
+#[test]
+fn parallel_thumbnails_match_single_renders() {
+    let dir = test_dir("thumbnails");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+
+    let (outcome, results) = thumbnails(&engine, &roll, &[0, 1, 2], &no_cancel(), |_| {});
+
+    outcome.unwrap();
+    assert_eq!(results.len(), 3);
+    for (index, result) in results {
+        let single = engine
+            .render(&roll, index, RenderSize::LongSide(64), |_| {})
+            .unwrap();
+        assert_eq!(result.unwrap(), single.image, "frame {index}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cancel_stops_the_thumbnails_before_all_frames() {
+    let dir = test_dir("thumbnails-cancel");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::new(EngineOptions {
+        max_parallel_frames: 1,
+        ..EngineOptions::default()
+    });
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let (outcome, results) = thumbnails(&engine, &roll, &[0, 1, 2], &cancel, |_| {
+        cancel.store(true, Ordering::Relaxed);
+    });
+
+    assert!(
+        matches!(outcome, Err(EngineError::Cancelled)),
+        "{outcome:?}"
+    );
+    assert_eq!(results.len(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_missing_scan_fails_only_its_thumbnail() {
+    let dir = test_dir("thumbnails-missing");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    roll.frames[1].source = dir.join("missing.tif");
+
+    let (outcome, results) = thumbnails(&engine, &roll, &[0, 1, 2], &no_cancel(), |_| {});
+
+    outcome.unwrap();
+    let failed: Vec<usize> = results
+        .iter()
+        .filter(|(_, result)| result.is_err())
+        .map(|(index, _)| *index)
+        .collect();
+    assert_eq!(failed, [1]);
+    assert!(matches!(
+        results[1].1,
+        Err(EngineError::Frame(FrameError::Decode(_)))
+    ));
     fs::remove_dir_all(dir).unwrap();
 }
