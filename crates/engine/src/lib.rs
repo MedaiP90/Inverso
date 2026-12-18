@@ -5,6 +5,7 @@ mod defects;
 mod dust;
 mod engine;
 mod error;
+mod frame_cache;
 mod params;
 mod pipeline;
 

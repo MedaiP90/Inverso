@@ -13,4 +13,4 @@ mod shaders;
 mod timing;
 
 pub use context::{GpuContext, GpuError, GpuInfo, MAX_FRAME_PIXELS};
-pub use pixels::{Conversion, FrameJob, Inversion, PixelPipeline};
+pub use pixels::{Conversion, FrameImage, FrameJob, GpuImage, Inversion, PixelPipeline};

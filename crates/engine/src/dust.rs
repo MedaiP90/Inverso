@@ -113,6 +113,14 @@ impl DustSpots {
             .collect()
     }
 
+    /// The same spots for a frame with `mirror` and `quarter_turns`. The
+    /// turn is the last step, so the fill of the spots does not change.
+    pub(crate) fn with_orientation(mut self, mirror: bool, quarter_turns: u8) -> Self {
+        self.mapping.mirror = mirror;
+        self.mapping.quarter_turns = quarter_turns % 4;
+        self
+    }
+
     /// Frame-level notes of the defect detection; empty if it is off.
     pub fn flags(&self) -> &[DefectFlag] {
         &self.mask.flags

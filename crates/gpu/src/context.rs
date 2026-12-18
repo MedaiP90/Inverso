@@ -13,7 +13,7 @@ use wgpu::{
     TextureFormatFeatures, TextureUsages,
 };
 
-use crate::pixels::{FrameJob, PixelPipeline};
+use crate::pixels::{FrameJob, GpuImage, PixelPipeline};
 
 /// The largest frame that the GPU must hold in one buffer: 60 MP.
 pub const MAX_FRAME_PIXELS: u64 = 60_000_000;
@@ -148,6 +148,16 @@ impl GpuContext {
     /// Returns an error if a GPU operation fails.
     pub fn run(&self, job: &FrameJob) -> Result<LinearImage, GpuError> {
         self.pixels.run(&self.device, &self.queue, job)
+    }
+
+    /// Keeps `image` in GPU memory for the next jobs; see
+    /// [`PixelPipeline::upload`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image does not fit in GPU memory.
+    pub fn upload(&self, image: &LinearImage) -> Result<GpuImage, GpuError> {
+        self.pixels.upload(&self.device, &self.queue, image)
     }
 }
 

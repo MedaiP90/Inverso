@@ -17,6 +17,7 @@ use rayon::prelude::*;
 use crate::backend::{Backend, GpuNotice};
 use crate::defects::DefectCache;
 use crate::error::{EngineError, FrameError, FrameFailure};
+use crate::frame_cache::FrameCache;
 use crate::params::frame_curve;
 use crate::pipeline::{
     DefectScan, FrameStats, OUTPUT_SPACE, Pipeline, Process, RenderSize, Rendered, convert,
@@ -118,6 +119,9 @@ pub struct Engine {
     flat_cache: Arc<Mutex<Option<CachedFlatField>>>,
     /// The last detected defect masks, shared by all renders and exports.
     defect_cache: Arc<DefectCache>,
+    /// The conversion input of the frame on screen, for a fast render after
+    /// a change of a conversion setting.
+    frame_cache: Arc<FrameCache>,
     /// Where the pixel work runs. The CPU by default.
     backend: Backend,
 }
@@ -135,6 +139,8 @@ impl Engine {
     #[must_use]
     pub fn with_backend(mut self, backend: Backend) -> Self {
         self.backend = backend;
+        // The cache can hold GPU memory of the old backend.
+        self.frame_cache = Arc::default();
         self
     }
 
@@ -369,13 +375,19 @@ impl Engine {
         progress: impl Fn(Progress),
     ) -> Result<Rendered, EngineError> {
         let pipeline = self.pipeline(roll)?;
-        Ok(pipeline.develop(pipeline.frame(frame_index)?, size, None, &progress)?)
+        Ok(pipeline.develop(pipeline.frame(frame_index)?, size, None, &progress, None)?)
     }
 
     /// Same as [`Engine::render`], and also gives the density histogram of
-    /// the rendered frame (inside its crop, at the rendered size). The
-    /// densities use the film base of the conversion, so they have the same
-    /// scale as the end points.
+    /// the rendered frame (inside its crop, at the rendered size, at most
+    /// 1600 pixels on the long side). The densities use the film base of the
+    /// conversion, so they have the same scale as the end points.
+    ///
+    /// This is the render of a viewer: the engine keeps the input of the
+    /// conversion of the last frame (one per size, freed when another frame
+    /// renders). The next render of the same frame and size, after a change
+    /// of only conversion settings, runs only the conversion. On the GPU
+    /// backend the kept input stays in GPU memory.
     ///
     /// # Errors
     ///
@@ -394,6 +406,7 @@ impl Engine {
             size,
             Some(&mut histogram),
             &progress,
+            Some(&self.frame_cache),
         )?;
         Ok((rendered, histogram))
     }
@@ -636,14 +649,7 @@ fn render_thumbnails(
             let frame = &roll.frames[index];
             let params = frame_negative(roll, frame, params, Some(&small));
             let curve = frame_curve(roll, frame).lut();
-            let thumbnail = convert(
-                &params,
-                &curve,
-                &small,
-                camera_to_xyz,
-                Process::of(roll),
-                None,
-            );
+            let thumbnail = convert(&params, &curve, &small, camera_to_xyz, Process::of(roll));
             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
             progress(Progress {
                 step: Step::Thumbnails,
@@ -776,7 +782,7 @@ fn export_frame(
     // The export reports its progress per frame, not per detection.
     let Rendered {
         image, gpu_notice, ..
-    } = pipeline.develop(frame, RenderSize::Full, None, &|_| {})?;
+    } = pipeline.develop(frame, RenderSize::Full, None, &|_| {}, None)?;
     let stem = frame.source.file_stem().unwrap_or(frame.source.as_os_str());
     let path = out_dir.join(stem).with_extension("tif");
     inverso_io::export_tiff16(

@@ -31,13 +31,41 @@ const VALUE_BYTES: u64 = size_of::<f32>() as u64;
 /// fields; a step that is `None` does not run.
 pub struct FrameJob<'a> {
     /// Linear camera RGB.
-    pub image: &'a LinearImage,
+    pub image: FrameImage<'a>,
     /// The flat-field map for `image`; see `FlatField::map_for`.
     pub flat_field: Option<&'a LinearImage>,
     /// The rotated crop of the image after the flat field.
     pub crop: Option<CropGeometry>,
     /// The conversion to the final image.
     pub conversion: Option<Conversion<'a>>,
+}
+
+/// The input image of a [`FrameJob`].
+#[derive(Clone, Copy, Debug)]
+pub enum FrameImage<'a> {
+    /// An image on the CPU, uploaded for the job.
+    Cpu(&'a LinearImage),
+    /// An image that stays on the GPU (see [`PixelPipeline::upload`]). The
+    /// job works on a copy, so the image does not change.
+    Gpu(&'a GpuImage),
+}
+
+impl FrameImage<'_> {
+    fn size(&self) -> (usize, usize) {
+        match self {
+            Self::Cpu(image) => (image.width(), image.height()),
+            Self::Gpu(image) => (image.width, image.height),
+        }
+    }
+}
+
+/// A linear RGB image in GPU memory. The memory is freed when the value
+/// is dropped.
+#[derive(Debug)]
+pub struct GpuImage {
+    buffer: Buffer,
+    width: usize,
+    height: usize,
 }
 
 /// The conversion of a cropped scan to the final image (encoded output
@@ -128,6 +156,40 @@ impl PixelPipeline {
         result
     }
 
+    /// Copies `image` to a new GPU buffer that stays until the result is
+    /// dropped, so the next jobs on this image need no upload.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image is too large for one buffer or if the
+    /// device runs out of memory.
+    pub fn upload(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        image: &LinearImage,
+    ) -> Result<GpuImage, GpuError> {
+        let (width, height) = (image.width(), image.height());
+        let size = image_bytes(width, height);
+        check_size(device, size)?;
+        device.push_error_scope(ErrorFilter::OutOfMemory);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("kept image"),
+            size,
+            usage: BufferUsages::COPY_SRC.union(BufferUsages::COPY_DST),
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, bytemuck::cast_slice(image.data()));
+        if let Some(error) = pollster::block_on(device.pop_error_scope()) {
+            return Err(GpuError::Job(error.to_string()));
+        }
+        Ok(GpuImage {
+            buffer,
+            width,
+            height,
+        })
+    }
+
     fn run_with(
         &self,
         device: &Device,
@@ -181,10 +243,21 @@ impl PixelPipeline {
         laps: &mut Laps,
     ) -> Result<(usize, usize), GpuError> {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let (mut width, mut height) = (job.image.width(), job.image.height());
-        let scan = buffers
-            .scan
-            .write(device, queue, bytemuck::cast_slice(job.image.data()));
+        let (mut width, mut height) = job.image.size();
+        let scan = match job.image {
+            FrameImage::Cpu(image) => {
+                buffers
+                    .scan
+                    .write(device, queue, bytemuck::cast_slice(image.data()))
+            }
+            FrameImage::Gpu(image) => {
+                let size = image_bytes(width, height);
+                let scan = buffers.scan.reserve(device, size);
+                // The passes change their input in place, so they get a copy.
+                encoder.copy_buffer_to_buffer(&image.buffer, 0, scan, 0, size);
+                scan
+            }
+        };
         laps.lap("upload_scan");
 
         if let Some(map) = job.flat_field {
@@ -545,15 +618,19 @@ fn dimension(pixels: usize) -> Result<u32, GpuError> {
 
 /// Checks that the scan and the crop of `job` fit in one storage buffer.
 fn check_buffer_size(device: &Device, job: &FrameJob) -> Result<(), GpuError> {
+    let (width, height) = job.image.size();
+    let crop = job
+        .crop
+        .map_or(0, |crop| image_bytes(crop.width, crop.height));
+    check_size(device, image_bytes(width, height).max(crop))
+}
+
+/// Checks that `largest` bytes fit in one storage buffer.
+fn check_size(device: &Device, largest: u64) -> Result<(), GpuError> {
     let limits = device.limits();
     let limit = limits
         .max_buffer_size
         .min(u64::from(limits.max_storage_buffer_binding_size));
-    let scan = image_bytes(job.image.width(), job.image.height());
-    let crop = job
-        .crop
-        .map_or(0, |crop| image_bytes(crop.width, crop.height));
-    let largest = scan.max(crop);
     if largest > limit {
         return Err(GpuError::Job(format!(
             "the frame needs a {} MB buffer, the largest GPU buffer is {} MB",
