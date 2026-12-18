@@ -7,14 +7,18 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use inverso_core::color::srgb_encode;
-use inverso_core::test_utils::{gradient_positive, synthetic_negative};
+use inverso_core::test_utils::{ChannelDifference, gradient_positive, synthetic_negative};
 use inverso_core::{
-    DensityRange, EndPoints, FilmBase, FilmicCurve, LinearImage, NormRect, OutputColorSpace,
-    ToneCurve, crop_rotate,
+    CHANNELS, DensityRange, EndPoints, FilmBase, FilmicCurve, LinearImage, NormRect,
+    OutputColorSpace, ToneCurve, crop_rotate,
 };
-use inverso_engine::{Engine, EngineError, EngineOptions, FrameError, Progress, RenderSize, Step};
+use inverso_engine::{
+    Backend, Engine, EngineError, EngineOptions, FrameError, Progress, RenderSize, Step,
+};
 use inverso_io::TiffOptions;
 use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, Orientation, Roll};
+
+mod common;
 
 const EXPOSURES: [f32; 3] = [1.0, 0.8, 0.6];
 /// Scan size, and the size of the holder opening and of the image area
@@ -756,5 +760,70 @@ fn a_missing_scan_fails_only_its_thumbnail() {
         results[1].1,
         Err(EngineError::Frame(FrameError::Decode(_)))
     ));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Largest and mean difference per channel that a GPU render may have
+/// against the CPU render, on encoded output values in 0–1.
+const GPU_MAX_DIFFERENCE: f32 = 1.0 / 4096.0;
+const GPU_MEAN_DIFFERENCE: f32 = 1.0 / 65536.0;
+
+/// The GPU and the CPU renders of every frame of a C-41, a B&W and an E-6
+/// roll are the same within a small tolerance: the full size (one GPU
+/// chain) and the preview of a viewer (GPU crop and GPU conversion of the
+/// kept input). Without a usable GPU the test skips itself.
+#[test]
+fn gpu_renders_match_the_cpu_for_every_film_type() {
+    let Some(gpu) = common::usable_gpu() else {
+        return;
+    };
+    let cpu_engine = Engine::default();
+    let gpu_engine = Engine::default().with_backend(Backend::Gpu(gpu));
+    let dir = test_dir("gpu-compare");
+    let film_dir = |name: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let rolls = [
+        negative_roll(&film_dir("c41")),
+        roll_of(
+            &film_dir("bw"),
+            FilmType::Bw,
+            [DensityRange::new(0.1, 1.9); 3],
+        ),
+        slide_roll(&film_dir("e6")),
+    ];
+    for mut roll in rolls {
+        cpu_engine
+            .analyze(&mut roll, None, |_| {}, &no_cancel())
+            .unwrap();
+        for index in 0..roll.frames.len() {
+            for size in [RenderSize::Full, RenderSize::LongSide(320)] {
+                let render = |engine: &Engine| match size {
+                    RenderSize::Full => engine.render(&roll, index, size, |_| {}).unwrap(),
+                    RenderSize::LongSide(_) => {
+                        engine
+                            .render_with_histogram(&roll, index, size, |_| {})
+                            .unwrap()
+                            .0
+                    }
+                };
+                let cpu = render(&cpu_engine);
+                let gpu = render(&gpu_engine);
+                let name = format!("{:?} frame {index} {size:?}", roll.film);
+                assert!(gpu.gpu_notice.is_none(), "{name}: {:?}", gpu.gpu_notice);
+                let difference = ChannelDifference::between(&cpu.image, &gpu.image);
+                println!("{name}: {difference:?}");
+                for channel in 0..CHANNELS {
+                    assert!(
+                        difference.max[channel] <= GPU_MAX_DIFFERENCE
+                            && difference.mean[channel] <= GPU_MEAN_DIFFERENCE,
+                        "{name}: {difference:?}"
+                    );
+                }
+            }
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
 }

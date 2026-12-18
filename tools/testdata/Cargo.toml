@@ -20,5 +20,7 @@ workspace = true
 
 [dev-dependencies]
 image.workspace = true
+inverso-core = { path = "../../crates/core", features = ["test-utils"] }
 inverso-detect = { path = "../../crates/detect" }
 inverso-engine = { path = "../../crates/engine" }
+inverso-project = { path = "../../crates/project" }

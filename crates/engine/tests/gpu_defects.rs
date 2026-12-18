@@ -2,10 +2,11 @@
 //! synthetic frame with dust, a hair and a scratch. Without a usable GPU
 //! the test skips itself (it passes), so the CI needs no GPU.
 
+mod common;
+
 use inverso_core::{CHANNELS, DefectSettings, FilmBase, FilmType, LinearImage};
-use inverso_gpu::GpuContext;
 use inverso_retouch::{
-    CandidateMasks, FilmAxis, candidate_masks, detect_defects, detect_defects_with,
+    CandidateMasks, DustMask, FilmAxis, candidate_masks, detect_defects, detect_defects_with,
 };
 
 /// Largest share of the pixels where the GPU and the CPU masks differ.
@@ -120,12 +121,8 @@ fn compare_masks(axis: FilmAxis, cpu: &CandidateMasks, gpu: &CandidateMasks) {
 
 #[test]
 fn gpu_candidate_masks_match_the_cpu() {
-    let gpu = match GpuContext::new() {
-        Ok(gpu) => gpu,
-        Err(error) => {
-            eprintln!("skipped: no usable GPU ({error})");
-            return;
-        }
+    let Some(gpu) = common::usable_gpu() else {
+        return;
     };
     let base = FilmBase::try_new([0.8, 0.5, 0.3]).expect("a valid film base");
     let image = synthetic_frame(&base);
@@ -138,25 +135,47 @@ fn gpu_candidate_masks_match_the_cpu() {
         assert!(count(&cpu_masks.lines[0]) > 0, "the CPU finds the hair");
         compare_masks(axis, &cpu_masks, &gpu_masks);
     }
+}
 
+/// The final dust mask (the pixels that the fill repairs) of every film
+/// type is the same on the GPU and on the CPU, but for a few pixels on the
+/// border of the regions.
+#[test]
+fn gpu_dust_masks_match_the_cpu_for_every_film_type() {
+    let Some(gpu) = common::usable_gpu() else {
+        return;
+    };
+    let base = FilmBase::try_new([0.8, 0.5, 0.3]).expect("a valid film base");
+    let image = synthetic_frame(&base);
     let settings = DefectSettings::default();
     let axis = FilmAxis::Horizontal;
-    let cpu = detect_defects(&image, &base, FilmType::C41, axis, SCAN_SIZE, &settings);
-    let gpu = detect_defects_with(
-        &image,
-        &base,
-        FilmType::C41,
-        axis,
-        SCAN_SIZE,
-        &settings,
-        &gpu,
-    )
-    .expect("the GPU filters run");
-    println!(
-        "regions: CPU {}, GPU {}",
-        cpu.regions.len(),
-        gpu.regions.len()
-    );
+    for film in [FilmType::C41, FilmType::Bw, FilmType::E6] {
+        let cpu = detect_defects(&image, &base, film, axis, SCAN_SIZE, &settings);
+        let gpu = detect_defects_with(&image, &base, film, axis, SCAN_SIZE, &settings, &gpu)
+            .expect("the GPU filters run");
+        println!(
+            "{film:?} regions: CPU {}, GPU {}",
+            cpu.regions.len(),
+            gpu.regions.len()
+        );
+        let cpu_mask = pixels(&cpu.dust_mask());
+        assert!(count(&cpu_mask) > 0, "{film:?}: the CPU finds defects");
+        compare(
+            &format!("{film:?} dust mask"),
+            &cpu_mask,
+            &pixels(&gpu.dust_mask()),
+        );
+    }
+}
+
+/// The pixels of the runs of `mask`, one flag per pixel in row order.
+fn pixels(mask: &DustMask) -> Vec<bool> {
+    let mut pixels = vec![false; mask.width * mask.height];
+    for run in &mask.runs {
+        let row = run.y as usize * mask.width;
+        pixels[row + run.x_start as usize..row + run.x_end as usize].fill(true);
+    }
+    pixels
 }
 
 /// Time of the candidate steps on a 24 MP frame, CPU and GPU. Run in
@@ -168,8 +187,7 @@ fn time_of_the_candidate_steps_on_24_megapixels() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();
-    let Ok(gpu) = GpuContext::new() else {
-        eprintln!("skipped: no usable GPU");
+    let Some(gpu) = common::usable_gpu() else {
         return;
     };
     let base = FilmBase::try_new([0.8, 0.5, 0.3]).expect("a valid film base");
