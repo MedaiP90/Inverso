@@ -5,7 +5,9 @@ use std::sync::OnceLock;
 
 use inverso_core::color::{BRADFORD_D50_TO_D65, SRGB_TO_XYZ, srgb_decode};
 use inverso_core::{Matrix3, OutputColorSpace};
-use lcms2::{CIExyY, ColorSpaceSignature, Profile, Tag, TagSignature, ToneCurve};
+use lcms2::{
+    CIExyY, CIExyYTRIPLE, ColorSpaceSignature, Locale, MLU, Profile, Tag, TagSignature, ToneCurve,
+};
 
 use crate::DecodeError;
 
@@ -118,16 +120,55 @@ fn colorant(profile: &Profile, tag: TagSignature) -> Option<[f32; 3]> {
     }
 }
 
-/// White point of the gray output profiles: D65, the white of the output
-/// color spaces.
+/// D65 white of sRGB, Display P3, and Adobe RGB.
 const D65_XYY: CIExyY = CIExyY {
     x: 0.3127,
     y: 0.3290,
     Y: 1.0,
 };
 
-/// Makes one output profile.
-type MakeProfile = fn() -> Result<Profile, lcms2::Error>;
+/// D50 white of ProPhoto RGB.
+const D50_XYY: CIExyY = CIExyY {
+    x: 0.3457,
+    y: 0.3585,
+    Y: 1.0,
+};
+
+/// Red, green, and blue primaries as xy chromaticities.
+fn primaries(red: [f64; 2], green: [f64; 2], blue: [f64; 2]) -> CIExyYTRIPLE {
+    let xy = |[x, y]: [f64; 2]| CIExyY { x, y, Y: 1.0 };
+    CIExyYTRIPLE {
+        Red: xy(red),
+        Green: xy(green),
+        Blue: xy(blue),
+    }
+}
+
+/// White point, primaries, and profile name of an output color space.
+fn definition(space: OutputColorSpace) -> (CIExyY, CIExyYTRIPLE, &'static str) {
+    match space {
+        OutputColorSpace::Srgb => (
+            D65_XYY,
+            primaries([0.64, 0.33], [0.30, 0.60], [0.15, 0.06]),
+            "sRGB",
+        ),
+        OutputColorSpace::DisplayP3 => (
+            D65_XYY,
+            primaries([0.680, 0.320], [0.265, 0.690], [0.150, 0.060]),
+            "Display P3",
+        ),
+        OutputColorSpace::AdobeRgb => (
+            D65_XYY,
+            primaries([0.64, 0.33], [0.21, 0.71], [0.15, 0.06]),
+            "Adobe RGB (1998) compatible",
+        ),
+        OutputColorSpace::ProPhoto => (
+            D50_XYY,
+            primaries([0.7347, 0.2653], [0.1596, 0.8404], [0.0366, 0.0001]),
+            "ProPhoto RGB",
+        ),
+    }
+}
 
 /// ICC profile bytes of an output color space, made once per space: the
 /// RGB profile, or with `gray` a gray profile with the same transfer curve.
@@ -139,22 +180,93 @@ pub(crate) fn output_profile(
     space: OutputColorSpace,
     gray: bool,
 ) -> Result<&'static [u8], lcms2::Error> {
-    static SRGB: OnceLock<Vec<u8>> = OnceLock::new();
-    static SRGB_GRAY: OnceLock<Vec<u8>> = OnceLock::new();
-    let (cache, make): (&OnceLock<Vec<u8>>, MakeProfile) = match (space, gray) {
-        (OutputColorSpace::Srgb, false) => (&SRGB, || Ok(Profile::new_srgb())),
-        (OutputColorSpace::Srgb, true) => (&SRGB_GRAY, srgb_gray),
-    };
+    static CACHE: [[OnceLock<Vec<u8>>; 2]; OutputColorSpace::ALL.len()] =
+        [const { [const { OnceLock::new() }, const { OnceLock::new() }] };
+            OutputColorSpace::ALL.len()];
+    let cache = &CACHE[space as usize][usize::from(gray)];
     if let Some(bytes) = cache.get() {
         return Ok(bytes);
     }
-    let bytes = make()?.icc()?;
+    let bytes = make_profile(space, gray)?.icc()?;
     Ok(cache.get_or_init(|| bytes))
 }
 
-/// Gray profile with the sRGB transfer curve (ICC parametric curve type 4).
-fn srgb_gray() -> Result<Profile, lcms2::Error> {
-    let curve =
-        ToneCurve::new_parametric(4, &[2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045])?;
-    Profile::new_gray(&D65_XYY, &curve)
+fn make_profile(space: OutputColorSpace, gray: bool) -> Result<Profile, lcms2::Error> {
+    let (white, primaries, name) = definition(space);
+    let curve = transfer_curve(space)?;
+    let (mut profile, name) = if gray {
+        (Profile::new_gray(&white, &curve)?, format!("{name} gray"))
+    } else if space == OutputColorSpace::Srgb {
+        // The built-in sRGB profile is the one that other software knows best.
+        return Ok(Profile::new_srgb());
+    } else {
+        let curves = [&curve, &curve, &curve];
+        (
+            Profile::new_rgb(&white, &primaries, &curves)?,
+            name.to_owned(),
+        )
+    };
+    let mut description = MLU::new(1);
+    description.set_text(&name, Locale::none());
+    profile.write_tag(TagSignature::ProfileDescriptionTag, Tag::MLU(&description));
+    Ok(profile)
+}
+
+/// The decoding curve of a space as ICC parametric curve type 4:
+/// `(a*x + b)^g` from `d` up, `c*x` below. It is the inverse of
+/// [`TransferCurve::encode`](inverso_core::TransferCurve::encode).
+fn transfer_curve(space: OutputColorSpace) -> Result<ToneCurve, lcms2::Error> {
+    let curve = space.transfer();
+    let [gamma, scale, offset, slope, cut] = [
+        curve.gamma,
+        curve.scale,
+        curve.offset,
+        curve.slope,
+        curve.cut,
+    ]
+    .map(f64::from);
+    ToneCurve::new_parametric(
+        4,
+        &[
+            gamma,
+            scale.recip(),
+            offset / scale,
+            slope.recip(),
+            cut * slope,
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// The embedded profile of each space describes the same colors as the
+    /// core conversion: its curve inverts `encode` and its matrix is
+    /// `rgb_to_xyz`. Otherwise other software would show other colors.
+    #[test]
+    fn output_profiles_match_the_core_color_spaces() {
+        for space in OutputColorSpace::ALL {
+            for gray in [false, true] {
+                let icc = output_profile(space, gray).unwrap();
+                let channels = if gray { 1 } else { 3 };
+                let encoding = ColorEncoding::from_icc(Path::new("test"), icc, channels).unwrap();
+                for linear in [0.0005, 0.01, 0.18, 0.5, 0.9] {
+                    let decoded = encoding.curves[0].linearize(space.encode(linear));
+                    let error = (decoded - linear).abs() / linear;
+                    assert!(error < 2e-3, "{space:?} gray {gray}: {linear} -> {decoded}");
+                }
+                if !gray {
+                    let (profile, core) = (encoding.to_xyz.0, space.rgb_to_xyz().0);
+                    for (row, core_row) in profile.iter().zip(core) {
+                        for (value, core_value) in row.iter().zip(core_row) {
+                            assert!((value - core_value).abs() < 2e-3, "{space:?}: {profile:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

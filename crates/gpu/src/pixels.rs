@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use bytemuck::{Pod, Zeroable};
 use inverso_core::{
     CHANNELS, CropGeometry, EndPoints, FilmBase, LinearImage, MIN_FLAT_DIVISOR, MIN_TRANSMISSION,
-    OutputColorSpace, OutputTransform, ToneLut, slide_levels,
+    OutputTransform, ToneLut, slide_levels,
 };
 use wgpu::{Buffer, BufferUsages, CommandEncoder, ComputePipeline, Device, ErrorFilter, Queue};
 
@@ -447,16 +447,17 @@ pub(crate) struct ConversionParams {
     divisor: [f32; 4],
     gray_weights: [f32; 4],
     camera_to_output: [[f32; 4]; 3],
+    /// Output transfer function: 1/gamma, scale, offset, slope.
+    output_curve: [f32; 4],
     min_transmission: f32,
-    padding: [f32; 3],
+    /// Linear value where the output transfer function stops being linear.
+    output_cut: f32,
+    padding: [f32; 2],
 }
 
 impl ConversionParams {
     pub(crate) fn new(conversion: &Conversion, width: u32, height: u32) -> Self {
-        // The shader encodes sRGB: a new output space needs its curve there.
-        match conversion.transform.space() {
-            OutputColorSpace::Srgb => {}
-        }
+        let curve = conversion.transform.space().transfer();
         let no_weights = [0.0; CHANNELS];
         let (mode, slide_gain, film_base, gray_weights) = match conversion.inversion {
             Inversion::Color { film_base } => (MODE_COLOR, 1.0, film_base.channels(), no_weights),
@@ -482,8 +483,10 @@ impl ConversionParams {
             divisor: vec4(ranges.map(|(_, divisor)| divisor)),
             gray_weights: vec4(gray_weights),
             camera_to_output: conversion.transform.camera_to_output().0.map(vec4),
+            output_curve: [curve.gamma.recip(), curve.scale, curve.offset, curve.slope],
             min_transmission: MIN_TRANSMISSION,
-            padding: [0.0; 3],
+            output_cut: curve.cut,
+            padding: [0.0; 2],
         }
     }
 

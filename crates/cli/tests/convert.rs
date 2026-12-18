@@ -7,8 +7,8 @@ use assert_cmd::Command;
 use assert_cmd::cargo::cargo_bin_cmd;
 use inverso_core::color::srgb_encode;
 use inverso_core::test_utils::{gradient_positive, synthetic_negative};
-use inverso_core::{DensityRange, FilmBase, LinearImage, OutputColorSpace};
-use inverso_io::TiffOptions;
+use inverso_core::{DensityRange, FilmBase, LinearImage};
+use inverso_io::ExportOptions;
 
 const FRAME_COUNT: usize = 3;
 
@@ -39,12 +39,12 @@ fn write_roll(dir: &Path) -> PathBuf {
         let positive = gradient_positive(60, 40);
         let positive = map(&positive, |v| v * exposure);
         let negative = synthetic_negative(&positive, &base, &ranges);
-        inverso_io::export_tiff16(
+        inverso_io::export(
             &map(&negative, srgb_encode),
-            OutputColorSpace::Srgb,
+            &ExportOptions::default(),
+            None,
             &scans.join(format!("neg-{i}.tif")),
             &[],
-            TiffOptions::default(),
         )
         .unwrap();
     }

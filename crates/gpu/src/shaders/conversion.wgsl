@@ -26,7 +26,11 @@ struct ConversionParams {
     gray_weights: vec4<f32>,
     // Rows of the camera RGB to linear output RGB matrix.
     camera_to_output: array<vec4<f32>, 3>,
+    // Output transfer function: 1/gamma, scale, offset, slope.
+    output_curve: vec4<f32>,
     min_transmission: f32,
+    // Linear value where the output transfer function stops being linear.
+    output_cut: f32,
 }
 
 @group(0) @binding(1) var<storage, read> curve: array<f32>;
@@ -36,6 +40,14 @@ fn srgb_encode(linear: vec3<f32>) -> vec3<f32> {
     let low = linear * 12.92;
     let high = 1.055 * pow(linear, vec3(1.0 / 2.4)) - 0.055;
     return select(high, low, linear <= vec3(0.0031308));
+}
+
+// The output transfer function, as `TransferCurve::encode` of the core crate.
+fn output_encode(linear: vec3<f32>) -> vec3<f32> {
+    let curve = params.output_curve;
+    let low = linear * curve.w;
+    let high = curve.y * pow(linear, vec3(curve.x)) - curve.z;
+    return select(high, low, linear <= vec3(params.output_cut));
 }
 
 fn srgb_decode(encoded: vec3<f32>) -> vec3<f32> {
@@ -83,5 +95,5 @@ fn converted(scan: vec3<f32>) -> vec3<f32> {
         weighted_sum(params.camera_to_output[1].xyz, linear),
         weighted_sum(params.camera_to_output[2].xyz, linear),
     );
-    return srgb_encode(clamp(output, vec3(0.0), vec3(1.0)));
+    return output_encode(clamp(output, vec3(0.0), vec3(1.0)));
 }

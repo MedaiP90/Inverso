@@ -41,7 +41,7 @@ pub use film_type::FilmType;
 pub use flat_field::{FlatField, FlatFieldError, MIN_FLAT_DIVISOR};
 pub use image::{CHANNELS, CameraImage, ImageError, LinearImage};
 pub use negative::NegativeParams;
-pub use output::{OutputColorSpace, OutputTransform};
+pub use output::{OutputColorSpace, OutputTransform, TransferCurve};
 pub use resample::{CropGeometry, NormRect, crop_rotate, downscale, orient, orient_pixels};
 pub use robust::{MAD_TO_SIGMA, median_of, robust_sigma};
 pub use slide::{

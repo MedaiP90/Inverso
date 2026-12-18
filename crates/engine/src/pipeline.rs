@@ -12,7 +12,7 @@ use inverso_core::{
     frame_sample_percentile, gray_world, levels, log_values, normalize, orient, slide_end_points,
 };
 use inverso_gpu::{Conversion, FrameImage, FrameJob, GpuError, GpuImage, Inversion};
-use inverso_io::TiffOptions;
+use inverso_io::ExportOptions;
 use inverso_project::{BwOutput, FilmType, Frame, Roll};
 use inverso_retouch::{
     DefectMap, DustMask, FilmAxis, detect_defects, detect_defects_with, write_debug_images,
@@ -944,12 +944,13 @@ impl<'a> Pipeline<'a> {
         (Some(mask), notice.into_inner())
     }
 
-    /// TIFF settings of the export: one gray channel for a B&W roll with
-    /// the grayscale output.
-    pub fn tiff_options(&self) -> TiffOptions {
-        TiffOptions {
+    /// Settings of the export: 16-bit TIFF in the output color space, with
+    /// one gray channel for a B&W roll with the grayscale output.
+    pub fn export_options(&self) -> ExportOptions {
+        ExportOptions {
+            color_space: OUTPUT_SPACE,
             gray: self.roll.film.is_gray() && self.roll.bw_output == BwOutput::Gray,
-            ..TiffOptions::default()
+            ..ExportOptions::default()
         }
     }
 

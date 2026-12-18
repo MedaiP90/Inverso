@@ -9,14 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use inverso_core::color::srgb_encode;
 use inverso_core::test_utils::{ChannelDifference, gradient_positive, synthetic_negative};
 use inverso_core::{
-    CHANNELS, DensityRange, EndPoints, FilmBase, FilmicCurve, LinearImage, NormRect,
-    OutputColorSpace, ToneCurve, crop_rotate,
+    CHANNELS, DensityRange, EndPoints, FilmBase, FilmicCurve, LinearImage, NormRect, ToneCurve,
+    crop_rotate,
 };
 use inverso_engine::{
     Backend, Engine, EngineError, EngineOptions, FrameError, Progress, RenderSize, Step,
     ViewPipeline,
 };
-use inverso_io::TiffOptions;
+use inverso_io::ExportOptions;
 use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, Orientation, Roll};
 
 mod common;
@@ -90,12 +90,12 @@ fn roll_of(dir: &Path, film: FilmType, ranges: [DensityRange; 3]) -> Roll {
         .map(|(i, &exposure)| {
             let negative = synthetic_negative(&positive(exposure), &base, &ranges);
             let path = dir.join(format!("neg-{i}.tif"));
-            inverso_io::export_tiff16(
+            inverso_io::export(
                 &map(&scan(&negative, &base), srgb_encode),
-                OutputColorSpace::Srgb,
+                &ExportOptions::default(),
+                None,
                 &path,
                 &[],
-                TiffOptions::default(),
             )
             .unwrap();
             Frame::new(i as u32 + 1, path)
@@ -258,12 +258,12 @@ fn slide_roll(dir: &Path) -> Roll {
             })
             .collect();
         let slide = LinearImage::try_new(image.width(), image.height(), data).unwrap();
-        inverso_io::export_tiff16(
+        inverso_io::export(
             &map(&scan(&slide, &black), srgb_encode),
-            OutputColorSpace::Srgb,
+            &ExportOptions::default(),
+            None,
             &frame.source,
             &[],
-            TiffOptions::default(),
         )
         .unwrap();
     }
@@ -500,12 +500,12 @@ fn the_engine_decodes_the_flat_field_photo_once() {
     let flat_path = dir.join("flat.tif");
     // An even flat field (same aspect ratio as the scans) changes nothing.
     let flat = LinearImage::try_new(SCAN.0, SCAN.1, vec![0.5; SCAN.0 * SCAN.1 * 3]).unwrap();
-    inverso_io::export_tiff16(
+    inverso_io::export(
         &map(&flat, srgb_encode),
-        OutputColorSpace::Srgb,
+        &ExportOptions::default(),
+        None,
         &flat_path,
         &[],
-        TiffOptions::default(),
     )
     .unwrap();
     roll.flat_field = Some(flat_path.clone());

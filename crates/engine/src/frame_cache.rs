@@ -153,10 +153,8 @@ mod tests {
 
     use inverso_core::color::srgb_encode;
     use inverso_core::test_utils::speckled_negative;
-    use inverso_core::{
-        DensityRange, EndPoints, FilmBase, LinearImage, NegativeParams, OutputColorSpace,
-    };
-    use inverso_io::TiffOptions;
+    use inverso_core::{DensityRange, EndPoints, FilmBase, LinearImage, NegativeParams};
+    use inverso_io::ExportOptions;
     use inverso_project::{DustSpot, FilmFormat, FilmType, Frame, Roll};
 
     use crate::pipeline::DECODES;
@@ -198,14 +196,7 @@ mod tests {
         let negative = speckled_negative(width, height, &base(), &[(150.5, 100.5)], 2.0, 1.0);
         let data = negative.rows().flatten().map(|&v| srgb_encode(v)).collect();
         let encoded = LinearImage::try_new(width, height, data).unwrap();
-        inverso_io::export_tiff16(
-            &encoded,
-            OutputColorSpace::Srgb,
-            path,
-            &[],
-            TiffOptions::default(),
-        )
-        .unwrap();
+        inverso_io::export(&encoded, &ExportOptions::default(), None, path, &[]).unwrap();
     }
 
     /// Renders the frame with the cache of `engine` and gives the image

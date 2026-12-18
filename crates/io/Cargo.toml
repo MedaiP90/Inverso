@@ -12,6 +12,8 @@ publish = false
 inverso-core = { path = "../core" }
 inverso-project = { path = "../project" }
 image.workspace = true
+jpeg-encoder.workspace = true
+png.workspace = true
 lcms2.workspace = true
 little_exif.workspace = true
 rawler.workspace = true

@@ -20,9 +20,8 @@ use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::frame_cache::FrameCache;
 use crate::params::frame_curve;
 use crate::pipeline::{
-    DefectScan, FrameStats, OUTPUT_SPACE, Pipeline, Process, RenderSize, Rendered, convert,
-    crop_frame, frame_at, frame_negative, frame_stats, load_flat_field, orient_frame,
-    reference_exposure,
+    DefectScan, FrameStats, Pipeline, Process, RenderSize, Rendered, convert, crop_frame, frame_at,
+    frame_negative, frame_stats, load_flat_field, orient_frame, reference_exposure,
 };
 use crate::view::FrameView;
 
@@ -854,12 +853,12 @@ fn export_frame(
     } = pipeline.develop(frame, RenderSize::Full, None, &|_| {}, None)?;
     let stem = frame.source.file_stem().unwrap_or(frame.source.as_os_str());
     let path = out_dir.join(stem).with_extension("tif");
-    inverso_io::export_tiff16(
+    inverso_io::export(
         &image,
-        OUTPUT_SPACE,
+        &pipeline.export_options(),
+        None,
         &path,
         &pipeline.sources(frame),
-        pipeline.tiff_options(),
     )?;
     Ok((path, gpu_notice))
 }

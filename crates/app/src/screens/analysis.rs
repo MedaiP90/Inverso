@@ -316,8 +316,8 @@ fn progress_text(progress: Progress) -> String {
 mod tests {
     use iced::futures::StreamExt;
     use iced::futures::executor::block_on;
-    use inverso_core::{LinearImage, OutputColorSpace};
-    use inverso_io::TiffOptions;
+    use inverso_core::LinearImage;
+    use inverso_io::ExportOptions;
     use inverso_project::{FilmFormat, FilmType, Frame};
 
     use super::*;
@@ -335,14 +335,7 @@ mod tests {
                     .collect();
                 let image = LinearImage::try_new(width, height, data).unwrap();
                 let path = dir.join(format!("{i}.tif"));
-                inverso_io::export_tiff16(
-                    &image,
-                    OutputColorSpace::Srgb,
-                    &path,
-                    &[],
-                    TiffOptions::default(),
-                )
-                .unwrap();
+                inverso_io::export(&image, &ExportOptions::default(), None, &path, &[]).unwrap();
                 Frame::new(i + 1, path)
             })
             .collect();
