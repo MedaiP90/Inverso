@@ -20,7 +20,7 @@ use wgpu::{Buffer, BufferUsages, CommandEncoder, ComputePipeline, Device, ErrorF
 use crate::buffers::ReusedBuffer;
 use crate::context::GpuError;
 use crate::pixels::{check_size, compute_pipeline, dimension};
-use crate::readback::read_back;
+use crate::readback::{read_back, read_back_bytes};
 use crate::shaders::defects as shaders;
 use crate::timing::Laps;
 
@@ -36,8 +36,11 @@ const NEUTRAL: f32 = 3.0e38;
 const MAX_MEDIAN_RADIUS: usize = 12;
 /// The z-map shader binds five storage buffers.
 const STORAGE_BUFFERS: u32 = 5;
-/// Reconstruction steps of one pass of `reconstruct.wgsl` (its halo).
-const RECONSTRUCTION_STEPS: usize = 8;
+/// Side of the tile that one workgroup of `reconstruct.wgsl` writes.
+const RECONSTRUCTION_CORE: u32 = 30;
+/// Passes of `reconstruct.wgsl` between two checks for a change: each
+/// check waits for the GPU.
+const RECONSTRUCTION_BATCH: usize = 8;
 /// Bytes of one plane value.
 const VALUE_BYTES: u64 = size_of::<f32>() as u64;
 /// Signs of the density-up and the density-down polarity.
@@ -609,28 +612,11 @@ impl<'a> Chain<'a> {
                 &signed,
                 full.workgroups(),
             );
-            let (mut current, mut next) = (&c, &a);
-            let mut remaining = job.spot_reach;
-            while remaining > 0 {
-                let steps = remaining.min(RECONSTRUCTION_STEPS);
-                self.pass(
-                    &self.shaders.reconstruct,
-                    &[current, next, density],
-                    &ReconstructParams {
-                        width: full.width,
-                        height: full.height,
-                        sign,
-                        steps: dimension(steps)?,
-                    },
-                    full.workgroups(),
-                );
-                std::mem::swap(&mut current, &mut next);
-                remaining -= steps;
-            }
+            let rebuilt = self.reconstruct(full, sign, &c, &a, density)?;
             self.pass(
                 &self.shaders.spot_z,
                 &[
-                    current,
+                    rebuilt,
                     density,
                     &sigma_and_z.sigma,
                     &sigma_and_z.z_maps[index],
@@ -638,7 +624,7 @@ impl<'a> Chain<'a> {
                 &signed,
                 full.workgroups(),
             );
-            planes.push(self.read_plane(io, current, full)?);
+            planes.push(self.read_plane(io, rebuilt, full)?);
         }
         let down = planes.pop();
         let up = planes.pop();
@@ -647,6 +633,76 @@ impl<'a> Chain<'a> {
             // Both polarities ran above.
             _ => unreachable!("internal error: a spot polarity is missing"),
         }
+    }
+
+    /// The exact grayscale reconstruction of the marker in `marker` under
+    /// the signed density, as on the CPU: passes of `reconstruct.wgsl`
+    /// until one pass changes no pixel. `marker` and `spare` swap roles;
+    /// the result is in one of them.
+    fn reconstruct<'b>(
+        &mut self,
+        full: Size,
+        sign: f32,
+        marker: &'b Buffer,
+        spare: &'b Buffer,
+        density: &Buffer,
+    ) -> Result<&'b Buffer, GpuError> {
+        let changed = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("reconstruction changed"),
+            size: VALUE_BYTES,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let params = ReconstructParams {
+            width: full.width,
+            height: full.height,
+            sign,
+            padding: 0,
+        };
+        let groups = (
+            full.width.div_ceil(RECONSTRUCTION_CORE),
+            full.height.div_ceil(RECONSTRUCTION_CORE),
+        );
+        let (mut current, mut next) = (marker, spare);
+        loop {
+            for pass in 0..RECONSTRUCTION_BATCH {
+                // The flag tells only if the last pass of the batch changed a pixel.
+                if pass + 1 == RECONSTRUCTION_BATCH {
+                    self.encoder.clear_buffer(&changed, 0, None);
+                }
+                self.pass(
+                    &self.shaders.reconstruct,
+                    &[current, next, density, &changed],
+                    &params,
+                    groups,
+                );
+                std::mem::swap(&mut current, &mut next);
+            }
+            let flag = self.read_flag(&changed)?;
+            if !flag {
+                return Ok(current);
+            }
+        }
+    }
+
+    /// Submits the passes so far and tells if the one-value flag buffer
+    /// `flag` is set.
+    fn read_flag(&mut self, flag: &Buffer) -> Result<bool, GpuError> {
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("flag readback"),
+            size: VALUE_BYTES,
+            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.encoder
+            .copy_buffer_to_buffer(flag, 0, &readback, 0, VALUE_BYTES);
+        self.submit();
+        let mut set = false;
+        read_back_bytes(self.device, &readback, VALUE_BYTES, |bytes| {
+            set = bytes.iter().any(|&byte| byte != 0);
+        })
+        .map_err(GpuError::Job)?;
+        Ok(set)
     }
 
     /// The line response of both polarities at the line resolution
@@ -1453,7 +1509,7 @@ struct ReconstructParams {
     width: u32,
     height: u32,
     sign: f32,
-    steps: u32,
+    padding: u32,
 }
 
 /// Parameters of `blur.wgsl`.

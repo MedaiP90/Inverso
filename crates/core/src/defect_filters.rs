@@ -81,8 +81,6 @@ pub struct FilterJob<'a> {
     pub background_octagon: OctagonLines,
     /// Octagon of the spot top-hat.
     pub spot_octagon: OctagonLines,
-    /// Longest exact flood path of the top-hat reconstruction, in pixels.
-    pub spot_reach: usize,
     /// Downscale factor of the line filters.
     pub line_factor: usize,
     /// Gaussian `σ` of each Hessian scale, in pixels of the line filters.

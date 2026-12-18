@@ -16,7 +16,7 @@ use super::noise::NoiseModel;
 use super::oriented::oriented_filter;
 use super::params::{DetectParams, pixel_scale, scaled_px};
 use super::plane::Plane;
-use super::spots::{spot_octagon, spot_reach, spot_z};
+use super::spots::{spot_octagon, spot_z};
 use crate::components::Component;
 
 /// Results of the candidate steps, with the planes that the region and
@@ -230,7 +230,6 @@ fn filter_elsewhere(
         median_radius: radius,
         background_octagon: Octagon::new(radius).lines_shape(),
         spot_octagon: spot_octagon.lines_shape(),
-        spot_reach: spot_reach(spot_octagon),
         line_factor: factor,
         line_scales: &line_scales,
         oriented: &oriented,

@@ -1,16 +1,18 @@
-// Steps of the grayscale reconstruction by dilation: each step takes the
-// max of the 3 × 3 neighborhood (8-connected, inside the plane), not above
-// the signed density. `reach` steps flood every path of up to `reach`
-// pixels.
+// One pass of the grayscale reconstruction by dilation: each step takes
+// the max of the 3 × 3 neighborhood (8-connected, inside the plane), not
+// above the signed density.
 //
-// One pass runs up to `HALO` steps in shared memory: the workgroup loads
-// its pixels with a border of `HALO` pixels, and after `steps` steps its own
-// pixels are the same as after `steps` single passes.
+// The workgroup loads its tile with a border of one pixel and repeats the
+// steps in shared memory until no tile pixel changes. Then it writes the
+// tile without its border, and sets `changed` if a pixel is not the same
+// as in `source`. The host repeats the passes until a pass changes no
+// pixel: then the result is the exact reconstruction, as on the CPU.
 
-const SIDE: u32 = 16u;
-const HALO: u32 = 8u;
 const TILE: u32 = 32u;
+// The tile without its border of one pixel on each side.
+const CORE: u32 = 30u;
 const CELLS: u32 = 1024u;
+const INVOCATIONS: u32 = 256u;
 const PER_INVOCATION: u32 = 4u;
 // Never wins a max: pixels outside the plane.
 const OUTSIDE: f32 = -3.0e38;
@@ -19,17 +21,20 @@ struct Params {
     width: u32,
     height: u32,
     sign: f32,
-    // At most `HALO`.
-    steps: u32,
+    padding: u32,
 }
 
 @group(0) @binding(0) var<storage, read> source: array<f32>;
 @group(0) @binding(1) var<storage, read_write> result: array<f32>;
 @group(0) @binding(2) var<storage, read> density: array<f32>;
-@group(0) @binding(3) var<uniform> params: Params;
+@group(0) @binding(3) var<storage, read_write> changed: atomic<u32>;
+@group(0) @binding(4) var<uniform> params: Params;
 
 var<workgroup> level: array<f32, CELLS>;
 var<workgroup> limit: array<f32, CELLS>;
+var<workgroup> tile_changed: atomic<u32>;
+// Copy of `tile_changed` for the uniform loop condition.
+var<workgroup> again: u32;
 
 // One step at tile cell `i`: the max of its 3 × 3 neighborhood (cut at
 // the tile edge), not above its limit.
@@ -46,19 +51,26 @@ fn grown(i: u32) -> f32 {
     return min(best, limit[i]);
 }
 
+// The plane index of tile cell `i`, or -1 outside the plane.
+fn plane_index(origin: vec2<i32>, i: u32) -> i32 {
+    let x = origin.x + i32(i % TILE);
+    let y = origin.y + i32(i / TILE);
+    if (x >= 0 && y >= 0 && x < i32(params.width) && y < i32(params.height)) {
+        return y * i32(params.width) + x;
+    }
+    return -1;
+}
+
 @compute @workgroup_size(16, 16)
 fn main(
     @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_id) local: vec3<u32>,
     @builtin(local_invocation_index) local_index: u32,
 ) {
-    let origin = vec2<i32>(group.xy * SIDE) - vec2(i32(HALO));
+    let origin = vec2<i32>(group.xy * CORE) - vec2(1);
     for (var k = 0u; k < PER_INVOCATION; k++) {
-        let i = local_index + k * SIDE * SIDE;
-        let x = origin.x + i32(i % TILE);
-        let y = origin.y + i32(i / TILE);
-        if (x >= 0 && y >= 0 && x < i32(params.width) && y < i32(params.height)) {
-            let index = u32(y) * params.width + u32(x);
+        let i = local_index + k * INVOCATIONS;
+        let index = plane_index(origin, i);
+        if (index >= 0) {
             level[i] = source[index];
             limit[i] = params.sign * density[index];
         } else {
@@ -68,23 +80,44 @@ fn main(
     }
     workgroupBarrier();
 
-    let steps = min(params.steps, HALO);
-    for (var step = 0u; step < steps; step++) {
-        let next_0 = grown(local_index);
-        let next_1 = grown(local_index + 256u);
-        let next_2 = grown(local_index + 512u);
-        let next_3 = grown(local_index + 768u);
+    // Ends: the levels only grow, and are never above the limits.
+    loop {
+        if (local_index == 0u) {
+            atomicStore(&tile_changed, 0u);
+        }
+        var next: array<f32, PER_INVOCATION>;
+        for (var k = 0u; k < PER_INVOCATION; k++) {
+            next[k] = grown(local_index + k * INVOCATIONS);
+        }
         workgroupBarrier();
-        level[local_index] = next_0;
-        level[local_index + 256u] = next_1;
-        level[local_index + 512u] = next_2;
-        level[local_index + 768u] = next_3;
+        for (var k = 0u; k < PER_INVOCATION; k++) {
+            let i = local_index + k * INVOCATIONS;
+            if (next[k] != level[i]) {
+                level[i] = next[k];
+                atomicStore(&tile_changed, 1u);
+            }
+        }
         workgroupBarrier();
+        if (local_index == 0u) {
+            again = atomicLoad(&tile_changed);
+        }
+        if (workgroupUniformLoad(&again) == 0u) {
+            break;
+        }
     }
 
-    let x = group.x * SIDE + local.x;
-    let y = group.y * SIDE + local.y;
-    if (x < params.width && y < params.height) {
-        result[y * params.width + x] = level[(local.y + HALO) * TILE + local.x + HALO];
+    var any_change = false;
+    for (var k = 0u; k < PER_INVOCATION; k++) {
+        let i = local_index + k * INVOCATIONS;
+        let cx = i % TILE;
+        let cy = i / TILE;
+        let index = plane_index(origin, i);
+        if (index >= 0 && cx > 0u && cy > 0u && cx <= CORE && cy <= CORE) {
+            result[index] = level[i];
+            any_change = any_change || level[i] != source[index];
+        }
+    }
+    if (any_change) {
+        atomicStore(&changed, 1u);
     }
 }

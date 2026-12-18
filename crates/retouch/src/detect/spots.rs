@@ -57,13 +57,6 @@ pub(crate) fn spot_octagon(params: &DetectParams, scale: f32) -> Octagon {
     Octagon::new(scaled_px(radius, scale))
 }
 
-/// Longest flood path of the top-hat reconstruction that must be exact.
-/// A shape that holds the octagon floods back from its eroded core, which
-/// is at most two octagon sizes away.
-pub(crate) fn spot_reach(octagon: Octagon) -> usize {
-    2 * octagon.extent()
-}
-
 /// White top-hat by reconstruction from a lifted erosion.
 ///
 /// On grain, the erosion of a large octagon follows the grain minima: it
@@ -80,7 +73,7 @@ fn lifted_top_hat(plane: &Plane, octagon: Octagon, sigma: &Plane, blocks: &[Bloc
     let marker = Plane::from_fn(plane.width(), plane.height(), |x, y| {
         (eroded.get(x, y) + lift * sigma.get(x, y)).min(plane.get(x, y))
     });
-    white_top_hat(plane, &marker, spot_reach(octagon))
+    white_top_hat(plane, &marker)
 }
 
 /// Median of `value` on the blocks (every second pixel); 0 without blocks.
