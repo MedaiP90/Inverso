@@ -10,6 +10,7 @@ mod pixels;
 mod readback;
 mod self_test;
 mod shaders;
+mod timing;
 
 pub use context::{GpuContext, GpuError, GpuInfo, MAX_FRAME_PIXELS};
 pub use pixels::{Conversion, FrameJob, Inversion, PixelPipeline};

@@ -62,7 +62,7 @@ impl GpuContext {
             return Err(GpuError::SelfTest(error.to_string()));
         }
 
-        let output = read_back(device, &readback).map_err(GpuError::SelfTest)?;
+        let output = read_back(device, &readback, readback.size()).map_err(GpuError::SelfTest)?;
         let correct = output
             .iter()
             .zip(&input)

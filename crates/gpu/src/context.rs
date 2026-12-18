@@ -107,6 +107,8 @@ impl GpuContext {
                 label: Some("inverso-gpu"),
                 // The largest limits of the adapter, so a full frame fits in one buffer.
                 required_limits: adapter.limits(),
+                // Only for the GPU time of each pass in the debug log.
+                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
                 ..Default::default()
             })
             .await?;
@@ -114,7 +116,7 @@ impl GpuContext {
         device.on_uncaptured_error(Arc::new(|error| {
             tracing::error!("uncaptured GPU error: {error}");
         }));
-        let pixels = Arc::new(PixelPipeline::new(&device)?);
+        let pixels = Arc::new(PixelPipeline::new(&device, &queue)?);
         let context = Self {
             device,
             queue,
