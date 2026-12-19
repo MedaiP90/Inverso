@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
+<!-- The release job replaces the empty releases element with the list from CHANGELOG.md (metainfo_releases.py). -->
 <component type="desktop-application">
   <id>io.github.MedaiP90.Inverso</id>
   <metadata_license>CC0-1.0</metadata_license>
@@ -6,12 +7,71 @@
   <name>Inverso</name>
   <summary>Convert scanned film negatives to positive images</summary>
   <description>
-    <p>Inverso converts scanned film negatives and slides to positive images.</p>
+    <p>
+      Inverso converts film negatives and slides that you scan with a digital camera
+      to positive images. It processes the full roll in one step.
+    </p>
+    <p>For each frame of the roll, Inverso does these steps automatically:</p>
+    <ul>
+      <li>It finds the frame, straightens it, and crops the film borders.</li>
+      <li>It converts the negative to a positive with the film base of the roll.</li>
+      <li>It finds dust spots and scratches and removes them.</li>
+    </ul>
+    <p>
+      Inverso compares each frame with the full roll, so all frames get consistent colors.
+      Frames that look different get a "Check" mark, so you review only these frames.
+      You can correct the crop, the film base, the levels, the tone curve, the exposure,
+      and the white balance.
+    </p>
+    <p>
+      Inverso supports C-41 color negatives, black-and-white negatives, and E-6 slides.
+      It exports TIFF, PNG, and JPEG files with the roll metadata (camera, lens, film, ISO)
+      and a color profile. An optional GPU mode makes the processing faster.
+    </p>
   </description>
-  <developer id="io.github.MedaiP90">
+  <developer id="io.github.medaip90">
     <name>MedaiP90</name>
   </developer>
   <url type="homepage">https://github.com/MedaiP90/Inverso</url>
+  <url type="bugtracker">https://github.com/MedaiP90/Inverso/issues</url>
+  <url type="vcs-browser">https://github.com/MedaiP90/Inverso</url>
   <launchable type="desktop-id">io.github.MedaiP90.Inverso.desktop</launchable>
+  <provides>
+    <binary>inverso</binary>
+    <mediatype>application/x-inverso-roll</mediatype>
+  </provides>
+  <categories>
+    <category>Graphics</category>
+    <category>Photography</category>
+  </categories>
+  <keywords>
+    <keyword>film</keyword>
+    <keyword>negative</keyword>
+    <keyword>scan</keyword>
+    <keyword>inversion</keyword>
+  </keywords>
+  <screenshots>
+    <screenshot type="default">
+      <caption>All frames of a roll on the light table</caption>
+      <image>https://raw.githubusercontent.com/MedaiP90/Inverso/main/docs/screenshots/roll-grid.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Corrections of one frame</caption>
+      <image>https://raw.githubusercontent.com/MedaiP90/Inverso/main/docs/screenshots/frame-view.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Dust and scratch removal</caption>
+      <image>https://raw.githubusercontent.com/MedaiP90/Inverso/main/docs/screenshots/dust.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Export of the roll</caption>
+      <image>https://raw.githubusercontent.com/MedaiP90/Inverso/main/docs/screenshots/export.png</image>
+    </screenshot>
+  </screenshots>
   <content_rating type="oars-1.1"/>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <releases/>
 </component>

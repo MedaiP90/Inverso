@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Project file type. The release job installs it as usr/share/mime/packages/io.github.MedaiP90.Inverso.xml. -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-inverso-roll">
+    <comment>Inverso roll</comment>
+    <sub-class-of type="application/toml"/>
+    <icon name="io.github.MedaiP90.Inverso"/>
+    <!-- Longer than "*.toml", so it wins over the plain TOML type. -->
+    <glob pattern="*.inverso.toml"/>
+  </mime-type>
+</mime-info>

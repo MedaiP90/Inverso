@@ -52,21 +52,62 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - run: cargo build --release --locked -p inverso-app -p inverso-cli
+      - name: Check the glibc requirement
+        shell: bash
+        run: |
+          # The minimum supported Linux has glibc 2.35.
+          for binary in target/release/inverso target/release/inverso-cli; do
+            needed=$(objdump -T "$binary" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
+            echo "$binary needs glibc $needed"
+            if [ "$(printf '%s\n' "$needed" 2.35 | sort -V | tail -n 1)" != 2.35 ]; then
+              echo "::error::$binary needs glibc $needed, more than 2.35"
+              exit 1
+            fi
+          done
+      - name: Make and validate the desktop files
+        shell: bash
+        run: |
+          python3 packaging/linux/metainfo_releases.py CHANGELOG.md \
+            packaging/linux/io.github.MedaiP90.Inverso.metainfo.xml > io.github.MedaiP90.Inverso.metainfo.xml
+          if ! grep -q "<release version=\"$VERSION\"" io.github.MedaiP90.Inverso.metainfo.xml; then
+            echo "::error file=CHANGELOG.md::No changelog entry for version $VERSION"
+            exit 1
+          fi
+          xmllint --noout packaging/linux/io.github.MedaiP90.Inverso.mime.xml
+          # Ubuntu 22.04 has AppStream 0.15, which does not know the current metainfo format.
+          # The screenshots are checked by the user, so the validation does not use the network.
+          docker run --rm -v "$PWD:/work:ro" -w /work ubuntu:24.04 sh -ec '
+            apt-get update -qq
+            apt-get install -y -qq appstream desktop-file-utils > /dev/null
+            appstreamcli validate --no-net --explain io.github.MedaiP90.Inverso.metainfo.xml
+            desktop-file-validate packaging/linux/io.github.MedaiP90.Inverso.desktop
+          '
       - name: Build the AppImage
         shell: bash
         run: |
+          # appimagetool makes the .zsync file with zsyncmake.
+          sudo apt-get install -y -qq zsync
           curl -fsSLO https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           curl -fsSLO https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage appimagetool-x86_64.AppImage
-          install -Dm644 packaging/linux/io.github.MedaiP90.Inverso.metainfo.xml \
+          install -Dm644 io.github.MedaiP90.Inverso.metainfo.xml \
             AppDir/usr/share/metainfo/io.github.MedaiP90.Inverso.metainfo.xml
+          install -Dm644 packaging/linux/io.github.MedaiP90.Inverso.mime.xml \
+            AppDir/usr/share/mime/packages/io.github.MedaiP90.Inverso.xml
+          install -Dm644 icon/io.github.MedaiP90.Inverso-symbolic.svg \
+            AppDir/usr/share/icons/hicolor/symbolic/apps/io.github.MedaiP90.Inverso-symbolic.svg
+          mkdir -p AppDir/usr/share/icons
+          cp -r packaging/linux/icons/hicolor AppDir/usr/share/icons/
           ./linuxdeploy-x86_64.AppImage --appdir AppDir \
             --executable target/release/inverso \
             --desktop-file packaging/linux/io.github.MedaiP90.Inverso.desktop \
             --icon-file icon/io.github.MedaiP90.Inverso.svg
           # appimagetool makes .DirIcon only from a PNG or XPM in the top level of the AppDir.
           cp icon/io.github.MedaiP90.Inverso.png AppDir/
-          ./appimagetool-x86_64.AppImage AppDir "Inverso-$VERSION-x86_64.AppImage"
+          ./appimagetool-x86_64.AppImage \
+            -u "gh-releases-zsync|MedaiP90|Inverso|latest|Inverso-*x86_64.AppImage.zsync" \
+            AppDir "Inverso-$VERSION-x86_64.AppImage"
+          test -f "Inverso-$VERSION-x86_64.AppImage.zsync"
       - name: Archive the CLI
         shell: bash
         run: tar -czf "inverso-cli-$VERSION-linux-x86_64.tar.gz" -C target/release inverso-cli
@@ -75,6 +116,7 @@ jobs:
           name: linux
           path: |
             Inverso-*.AppImage
+            Inverso-*.AppImage.zsync
             inverso-cli-*.tar.gz
           if-no-files-found: error
 
