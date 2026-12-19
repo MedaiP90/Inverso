@@ -9016,7 +9016,7 @@ THIS SOFTWARE.
 ISC License
 
 Used by:
-  lucide-icons 1.89.0 (https://github.com/WhySoBad/lucide-icons-rs)
+  lucide-icons 1.94.0 (https://github.com/WhySoBad/lucide-icons-rs)
 
 ISC License
 
@@ -9623,11 +9623,11 @@ SOFTWARE.
 MIT License
 
 Used by:
-  tracing-attributes 0.1.31 (https://github.com/tokio-rs/tracing)
+  tracing-attributes 0.1.32 (https://github.com/tokio-rs/tracing)
   tracing-core 0.1.36 (https://github.com/tokio-rs/tracing)
   tracing-log 0.2.0 (https://github.com/tokio-rs/tracing)
-  tracing-subscriber 0.3.23 (https://github.com/tokio-rs/tracing)
-  tracing 0.1.44 (https://github.com/tokio-rs/tracing)
+  tracing-subscriber 0.3.24 (https://github.com/tokio-rs/tracing)
+  tracing 0.1.45 (https://github.com/tokio-rs/tracing)
 
 Copyright (c) 2019 Tokio Contributors
 
@@ -10300,7 +10300,7 @@ Used by:
   iced_widget 0.14.2 (https://github.com/iced-rs/iced)
   iced_winit 0.14.1 (https://github.com/iced-rs/iced)
   libm 0.2.16 (https://github.com/rust-lang/compiler-builtins)
-  lucide-icons 1.89.0 (https://github.com/WhySoBad/lucide-icons-rs)
+  lucide-icons 1.94.0 (https://github.com/WhySoBad/lucide-icons-rs)
   malloc_buf 0.0.6 (https://github.com/SSheldon/malloc_buf)
   objc-sys 0.3.5 (https://github.com/madsmtm/objc2)
   objc2-app-kit 0.2.2 (https://github.com/madsmtm/objc2)
