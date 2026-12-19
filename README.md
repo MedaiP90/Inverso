@@ -86,7 +86,23 @@ Exit codes: `0` all frames converted, `1` some frames failed or were cancelled (
 
 - Linux (x86_64, glibc 2.35 or later): AppImage
 - Windows 10 22H2 or Windows 11 (x86_64): MSI installer. It installs for your user only, with no admin rights. The MSI is not signed: if SmartScreen shows "Windows protected your PC", click "More info", then "Run anyway".
-- macOS 13 or later (x86_64 and Apple Silicon): DMG
+- macOS 13 or later (x86_64 and Apple Silicon): DMG with one universal app. See [Install on macOS](#install-on-macos).
+
+### Install on macOS
+
+The app has an ad-hoc signature only. It is not signed with an Apple Developer ID and it is not notarized, so macOS blocks it the first time you open it.
+
+1. Open the DMG and drag `Inverso` to `Applications`.
+2. In `Applications`, right-click (or Control-click) `Inverso` and choose **Open**. Then click **Open** in the dialog. You do this only once.
+3. If macOS shows only **Move to Trash** or **Done** (macOS 15 and later), open **System Settings → Privacy & Security**. Scroll down to "Inverso was blocked" and click **Open Anyway**. Then open the app again and confirm.
+
+You can also remove the quarantine flag in Terminal:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Inverso.app
+```
+
+Inverso shows in **Open With** for `.toml` files. On macOS this starts the app but does not open the project yet: open projects from inside the app.
 
 ## Technology
 

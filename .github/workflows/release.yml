@@ -161,6 +161,8 @@ jobs:
     runs-on: macos-latest
     env:
       VERSION: ${{ needs.check.outputs.version }}
+      # Same as LSMinimumSystemVersion in packaging/macos/Info.plist, for both architectures.
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
@@ -179,6 +181,8 @@ jobs:
             lipo -create -output "universal/$bin" \
               "target/aarch64-apple-darwin/release/$bin" \
               "target/x86_64-apple-darwin/release/$bin"
+            lipo "universal/$bin" -verify_arch x86_64 arm64
+            lipo -info "universal/$bin"
           done
       - name: Make and sign Inverso.app
         shell: bash
@@ -188,6 +192,7 @@ jobs:
           cp universal/inverso "$app/MacOS/inverso"
           # Bundle versions must be numbers only, so drop the pre-release suffix.
           sed "s/@VERSION@/${VERSION%%-*}/g" packaging/macos/Info.plist > "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
           iconset=Inverso.iconset
           mkdir "$iconset"
           for size in 16 32 128 256; do
@@ -198,8 +203,10 @@ jobs:
           cp icon/io.github.MedaiP90.Inverso.png "$iconset/icon_512x512.png"
           iconutil -c icns "$iconset" -o "$app/Resources/Inverso.icns"
           # Ad-hoc signature: no Developer ID, but arm64 binaries do not run without a signature.
+          # There is no hardened runtime and no notarization (no paid Apple Developer account),
+          # so Gatekeeper blocks the first start; README.md tells users how to open the app.
           codesign --force --deep -s - Inverso.app
-          codesign --verify --deep --strict Inverso.app
+          codesign --verify --deep --strict --verbose=2 Inverso.app
           codesign --force -s - universal/inverso-cli
       - name: Make the DMG
         shell: bash
@@ -248,6 +255,10 @@ jobs:
             echo "Your system can show a warning when you open them."
             echo
             echo "Windows: if SmartScreen shows \"Windows protected your PC\", click \"More info\", then \"Run anyway\"."
+            echo
+            echo "macOS: the app is not notarized. Drag Inverso to Applications, then right-click it and choose \"Open\"."
+            echo "If macOS shows only \"Move to Trash\", open System Settings → Privacy & Security and click \"Open Anyway\"."
+            echo "Or run: xattr -dr com.apple.quarantine /Applications/Inverso.app"
           } > notes.md
       - uses: softprops/action-gh-release@v3
         with:
