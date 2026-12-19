@@ -321,6 +321,12 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 - [x] [M8-05 Export pipeline: file name templates, resize, presets](prompts/m8-metadata-export/05-export-pipeline-templates-presets.md) — D-191. Open: the user can choose the color space of a 16-bit TIFF in the export UI (M8-06); `{date}` is empty without a capture date; tests ran on Linux only.
 - [x] [M8-06 Export UI](prompts/m8-metadata-export/06-export-ui.md) — D-192. Open: the manual check (full roll export with progress and cancel) is for the user; tests ran on Linux only; the stored output folder is absolute, so it does not follow a moved roll folder. `cargo deny` was not needed (no new dependency).
 
+### M8b — Code cleanup
+
+- [x] [M8b-01 Remove dead code](prompts/m8b-cleanup/01-dead-code.md) — `menu_separator()` and the read-only mode of `CropOverlay` removed; `unused_workspace_dependencies` is back at `"warn"` (no unused dependency). Clippy found no more dead code. Tests ran on Linux only.
+- [ ] [M8b-02 One loader for the TOML config files](prompts/m8b-cleanup/02-shared-config-loader.md)
+- [ ] [M8b-03 Remove copies of small math helpers](prompts/m8b-cleanup/03-small-helper-duplicates.md)
+
 ### M9 — Distribution
 
 - [ ] [M9-01 Linux AppImage, complete](prompts/m9-distribution/01-linux-appimage.md)

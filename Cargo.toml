@@ -62,8 +62,7 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 
 [workspace.lints.cargo]
-# shortcut: some pinned versions have no user yet; set back to "warn" when every workspace dependency is used.
-unused_workspace_dependencies = "allow"
+unused_workspace_dependencies = "warn"
 
 # Debug builds of the image code are too slow to use the app (a RAW decode
 # takes about 10 s instead of 1 s). Dependencies are built once, so full

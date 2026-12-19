@@ -85,8 +85,6 @@ pub struct CropOverlay {
     lock_aspect: bool,
     /// Zoom and pan, and the full image size; `None` if the image fills the canvas.
     placement: Option<(Viewport, Size)>,
-    /// Shows the crop without handles and ignores the mouse.
-    read_only: bool,
     /// Shows rule-of-thirds lines in the crop.
     grid: bool,
     cache: Cache,
@@ -106,11 +104,6 @@ impl CropOverlay {
     /// with `viewport`.
     pub fn set_viewport(&mut self, viewport: Viewport, image_size: Size) {
         self.placement = Some((viewport, image_size));
-        self.cache.clear();
-    }
-
-    pub fn set_read_only(&mut self, read_only: bool) {
-        self.read_only = read_only;
         self.cache.clear();
     }
 
@@ -208,10 +201,6 @@ impl CropOverlay {
                 Stroke::default().with_color(Color::WHITE.scale_alpha(0.6)),
             );
         }
-        if self.read_only {
-            return;
-        }
-
         let center = center(self.crop, size);
         let rotation = rotation_handle(self.crop, size);
         frame.stroke(
@@ -271,9 +260,6 @@ impl canvas::Program<CropEvent> for CropOverlay {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<CropEvent>> {
-        if self.read_only {
-            return None;
-        }
         if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
             state.modifiers = *modifiers;
             return None;
@@ -352,9 +338,6 @@ impl canvas::Program<CropEvent> for CropOverlay {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> mouse::Interaction {
-        if self.read_only {
-            return mouse::Interaction::default();
-        }
         if state.drag.is_some() {
             return mouse::Interaction::Grabbing;
         }
