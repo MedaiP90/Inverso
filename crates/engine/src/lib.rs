@@ -16,7 +16,7 @@ mod view;
 use std::path::Path;
 
 pub use backend::{Backend, GpuMode, GpuNotice};
-pub use config::{config_file, write_config_file};
+pub use config::{config_file, read_config_file, write_config_file};
 pub use defects::film_axis;
 pub use dust::{DetectedSpot, DustSpots, PixelRect};
 pub use engine::{

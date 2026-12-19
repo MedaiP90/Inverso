@@ -2,7 +2,6 @@
 //! entered before. The metadata form suggests them. Saved as TOML in the
 //! config folder of the operating system.
 
-use std::io::ErrorKind;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +9,7 @@ use anyhow::Context;
 use inverso_project::RollMetadata;
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{config_file, write_file};
+use crate::settings::{config_file, read_file, write_file};
 
 const FILE_NAME: &str = "presets.toml";
 
@@ -99,28 +98,9 @@ impl Presets {
     /// A bad file gives an empty library, because it must not stop the app;
     /// a copy of it is kept next to it, so the next save does not lose it.
     pub fn load(path: &Path) -> Self {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                tracing::info!(path = %path.display(), "no preset library, using the seed films");
-                return Self::seeded();
-            }
-            Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "cannot read the preset library, using an empty one");
-                return Self::default();
-            }
-        };
-        toml::from_str(&text).unwrap_or_else(|error| {
-            let backup = path.with_extension("toml.bad");
-            let copied = std::fs::copy(path, &backup).is_ok();
-            tracing::warn!(
-                path = %path.display(),
-                backup = %backup.display(),
-                copied,
-                %error,
-                "invalid preset library, using an empty one"
-            );
-            Self::default()
+        read_file(path, "preset library").unwrap_or_else(|| {
+            tracing::info!(path = %path.display(), "no preset library, using the seed films");
+            Self::seeded()
         })
     }
 

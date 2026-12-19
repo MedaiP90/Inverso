@@ -1,6 +1,5 @@
 //! App settings: saved as TOML in the config folder of the operating system.
 
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -82,21 +81,11 @@ impl Settings {
     }
 
     /// Reads the settings from `path`. Gives the defaults if the file is
-    /// missing or invalid, because bad settings must not stop the app.
+    /// missing or invalid, because bad settings must not stop the app; a
+    /// copy of an invalid file is kept next to it.
     pub fn load(path: &Path) -> Self {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                tracing::info!(path = %path.display(), "no settings file, using defaults");
-                return Self::default();
-            }
-            Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "cannot read settings, using defaults");
-                return Self::default();
-            }
-        };
-        toml::from_str(&text).unwrap_or_else(|error| {
-            tracing::warn!(path = %path.display(), %error, "invalid settings, using defaults");
+        read_file(path, "settings").unwrap_or_else(|| {
+            tracing::info!(path = %path.display(), "no settings file, using defaults");
             Self::default()
         })
     }
@@ -113,7 +102,9 @@ impl Settings {
     }
 }
 
-pub(crate) use inverso_engine::{config_file, write_config_file as write_file};
+pub(crate) use inverso_engine::{
+    config_file, read_config_file as read_file, write_config_file as write_file,
+};
 
 #[cfg(test)]
 mod tests {

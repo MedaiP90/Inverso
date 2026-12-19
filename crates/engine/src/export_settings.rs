@@ -1,6 +1,5 @@
 //! Export settings and the named export presets in the config folder.
 
-use std::io::ErrorKind;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -8,7 +7,7 @@ use inverso_core::OutputColorSpace;
 use inverso_io::{BitDepth, DEFAULT_JPEG_QUALITY, ExportFormat, ExportOptions, TiffCompression};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{config_file, write_config_file};
+use crate::config::{config_file, read_config_file, write_config_file};
 use crate::file_name::FileNameTemplate;
 
 /// Name of the preset file in the config folder.
@@ -147,26 +146,7 @@ impl ExportPresets {
     /// the app; a copy of it is kept next to it, so the next save does not
     /// lose it.
     pub fn load(path: &Path) -> Self {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Self::default(),
-            Err(error) => {
-                tracing::warn!(path = %path.display(), %error, "cannot read the export presets");
-                return Self::default();
-            }
-        };
-        toml::from_str(&text).unwrap_or_else(|error| {
-            let backup = path.with_extension("toml.bad");
-            let copied = std::fs::copy(path, &backup).is_ok();
-            tracing::warn!(
-                path = %path.display(),
-                backup = %backup.display(),
-                copied,
-                %error,
-                "invalid export presets, using none"
-            );
-            Self::default()
-        })
+        read_config_file(path, "export presets").unwrap_or_default()
     }
 
     /// Writes the presets of the user to `path` and makes the folder if
