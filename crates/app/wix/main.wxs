@@ -60,6 +60,25 @@
                             <RemoveFolder Id='RemoveApplicationFolder' On='uninstall'/>
                             <RemoveFolder Id='RemoveUserProgramsFolder' Directory='UserProgramsFolder' On='uninstall'/>
                         </Component>
+                        <Component Id='LicenseFiles' Guid='72BB27E9-F362-44D6-A5DF-7D6FD98C7F88'>
+                            <File
+                                Id='License'
+                                Name='LICENSE.txt'
+                                DiskId='1'
+                                Source='$(sys.SOURCEFILEDIR)..\..\..\LICENSE'/>
+                            <File
+                                Id='ThirdPartyNotices'
+                                Name='THIRD-PARTY-NOTICES.txt'
+                                DiskId='1'
+                                Source='$(sys.SOURCEFILEDIR)..\..\..\THIRD-PARTY-NOTICES.txt'/>
+                            <RegistryValue
+                                Root='HKCU'
+                                Key='Software\io.github.MedaiP90.Inverso'
+                                Name='licenses'
+                                Type='integer'
+                                Value='1'
+                                KeyPath='yes'/>
+                        </Component>
                         <!-- Windows reads only the last extension, so "*.inverso.toml" cannot have
                              its own default app. Inverso is added to "Open with" for .toml files. -->
                         <Component Id='OpenWithToml' Guid='553C1178-2726-45C2-A587-7D6AD204C02C'>
@@ -110,6 +129,7 @@
 
         <Feature Id='Binaries' Title='Application' Level='1' AllowAdvertise='no' Absent='disallow'>
             <ComponentRef Id='binary0'/>
+            <ComponentRef Id='LicenseFiles'/>
             <ComponentRef Id='OpenWithToml'/>
             <ComponentRef Id='StartMenuShortcut'/>
         </Feature>

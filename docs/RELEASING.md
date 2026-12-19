@@ -45,6 +45,17 @@ Inverso uses [Semantic Versioning](https://semver.org/). Only these forms are va
 
 A manual run of the workflow ("Run workflow" in the Actions tab) builds all packages but does not publish a release. Use it to test the builds before you tag.
 
+## Third-party notices
+
+`THIRD-PARTY-NOTICES.txt` lists the licenses of all crates and fonts in the binaries. The app shows it in Settings → About and every package contains it. After a change of `Cargo.lock`, make it again and commit it:
+
+```sh
+cargo install cargo-about --version 0.9.3 --locked --features cli   # one time
+scripts/third_party_notices.sh
+```
+
+The `licenses` CI job fails if the committed file is not up to date.
+
 ## What the workflow checks
 
 The first job stops the release before the long builds if:

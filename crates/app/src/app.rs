@@ -19,8 +19,8 @@ use crate::edit::{Command, History, Turn};
 use crate::presets::Presets;
 use crate::preview::orient_handle;
 use crate::screens::{
-    Action, BuildCommand, Destination, Project, analysis, error_text, export, frame_view, presets,
-    roll_grid, roll_settings, settings, welcome,
+    Action, BuildCommand, Destination, Project, about, analysis, error_text, export, frame_view,
+    presets, roll_grid, roll_settings, settings, welcome,
 };
 use crate::settings::{Settings, WindowSize};
 use crate::theme::{self, amber};
@@ -37,6 +37,17 @@ enum Screen {
     FrameView(Box<frame_view::State>),
 }
 
+/// The page that the settings dialog shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SettingsPage {
+    #[default]
+    Settings,
+    /// "Manage presets".
+    Presets,
+    /// "About Inverso".
+    About,
+}
+
 /// State of the app window.
 #[derive(Debug)]
 pub struct State {
@@ -50,8 +61,8 @@ pub struct State {
     presets: Presets,
     /// `None` if the system has no config folder: then the library is not saved.
     presets_path: Option<PathBuf>,
-    /// The "Manage presets" dialog shows in place of the settings dialog.
-    presets_open: bool,
+    /// The page of the settings dialog while it is open.
+    settings_page: SettingsPage,
     /// The export dialog over the roll grid; `None` while it is closed.
     export: Option<export::State>,
     /// The export presets of the user.
@@ -109,6 +120,7 @@ pub enum Message {
     FrameView(frame_view::Message),
     Settings(settings::Message),
     Presets(presets::Message),
+    About(about::Message),
     Export(export::Message),
     FileDropped(PathBuf),
     WindowResized(Size),
@@ -214,7 +226,7 @@ impl State {
             settings_path,
             presets: Presets::default(),
             presets_path: None,
-            presets_open: false,
+            settings_page: SettingsPage::default(),
             export: None,
             export_presets: ExportPresets::default(),
             export_presets_path: None,
@@ -305,6 +317,7 @@ impl State {
                 presets::update(message, &mut self.presets);
                 Action::None
             }
+            (_, Message::About(message)) => about::update(message).map(Message::About),
             (_, Message::Export(message)) => match &mut self.export {
                 Some(dialog) => dialog.update(message).map(Message::Export),
                 None => Action::None,
@@ -422,33 +435,43 @@ impl State {
         if !self.settings_open {
             return screen;
         }
-        if self.presets_open {
-            return theme::modal(
+        match self.settings_page {
+            SettingsPage::Settings => {
+                let dialog = settings::view(
+                    &self.settings,
+                    self.settings_path.as_deref(),
+                    self.gpu_status(),
+                );
+                theme::modal(
+                    screen,
+                    dialog.map(Message::Settings),
+                    Some(Message::Settings(settings::Message::Close)),
+                )
+            }
+            SettingsPage::Presets => theme::modal(
                 screen,
                 presets::view(&self.presets).map(Message::Presets),
                 Some(Message::Presets(presets::Message::Close)),
-            );
+            ),
+            SettingsPage::About => theme::modal(
+                screen,
+                about::view().map(Message::About),
+                Some(Message::About(about::Message::Close)),
+            ),
         }
-        let dialog = settings::view(
-            &self.settings,
-            self.settings_path.as_deref(),
-            self.gpu_status(),
-        );
-        theme::modal(
-            screen,
-            dialog.map(Message::Settings),
-            Some(Message::Settings(settings::Message::Close)),
-        )
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
         // The dialog takes the keys: the screen behind it gets none.
         let (screen_keys, edit_keys) = if self.export.is_some() {
             (event::listen_with(export_key), Subscription::none())
-        } else if self.presets_open {
-            (event::listen_with(presets_key), Subscription::none())
         } else if self.settings_open {
-            (event::listen_with(dialog_key), Subscription::none())
+            let keys = match self.settings_page {
+                SettingsPage::Settings => dialog_key,
+                SettingsPage::Presets => presets_key,
+                SettingsPage::About => about_key,
+            };
+            (event::listen_with(keys), Subscription::none())
         } else {
             (self.screen_keys(), self.edit_keys())
         };
@@ -892,10 +915,15 @@ impl State {
             }
             Destination::Settings => {
                 self.settings_open = true;
+                self.settings_page = SettingsPage::Settings;
                 return;
             }
             Destination::Presets => {
-                self.presets_open = true;
+                self.settings_page = SettingsPage::Presets;
+                return;
+            }
+            Destination::About => {
+                self.settings_page = SettingsPage::About;
                 return;
             }
             Destination::Export => {
@@ -1073,7 +1101,7 @@ impl State {
     /// Goes back from the "Manage presets" dialog to the settings dialog
     /// and keeps the edits.
     fn close_presets(&mut self) {
-        self.presets_open = false;
+        self.settings_page = SettingsPage::Settings;
         // An added entry that the user left empty is not kept.
         self.presets.drop_empty();
         self.presets_changed();
@@ -1267,6 +1295,11 @@ fn export_key(event: Event, _status: event::Status, _window: window::Id) -> Opti
 /// Esc in the "Manage presets" dialog goes back to the settings dialog.
 fn presets_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
     is_escape(&event).then_some(Message::Presets(presets::Message::Close))
+}
+
+/// Esc in the "About Inverso" dialog goes back to the settings dialog.
+fn about_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    is_escape(&event).then_some(Message::About(about::Message::Close))
 }
 
 fn is_escape(event: &Event) -> bool {

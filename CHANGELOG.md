@@ -7,8 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- "About Inverso" dialog (Settings → About): the version, the license, the
+  repository link, and the licenses of the third-party software and fonts.
+- All packages contain `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
+- Linux: the AppImage has the full icon set, the project file type, and
+  update information for AppImageUpdate.
+- macOS: one universal app for Intel and Apple Silicon. Inverso shows in
+  "Open With" for `.toml` files.
+- Right click and drag pans the frame view in the dust repair mode.
+- The release notes contain the install notes and the checksums of all files.
+
 ### Changed
 
+- `README.md`: install steps for each system, a quick start, the file
+  locations, the known limitations, and how to report a bug.
 - Windows: the MSI installs Inverso for your user only, with no admin
   rights. It shows the license, adds a Start Menu shortcut, and adds
   Inverso to "Open with" for `.toml` project files. A newer test version

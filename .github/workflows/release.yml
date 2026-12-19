@@ -103,6 +103,7 @@ jobs:
             AppDir/usr/share/mime/packages/io.github.MedaiP90.Inverso.xml
           install -Dm644 icon/io.github.MedaiP90.Inverso-symbolic.svg \
             AppDir/usr/share/icons/hicolor/symbolic/apps/io.github.MedaiP90.Inverso-symbolic.svg
+          install -Dm644 -t AppDir/usr/share/doc/inverso LICENSE THIRD-PARTY-NOTICES.txt
           mkdir -p AppDir/usr/share/icons
           cp -r packaging/linux/icons/hicolor AppDir/usr/share/icons/
           ./linuxdeploy-x86_64.AppImage --appdir AppDir \
@@ -117,7 +118,7 @@ jobs:
           test -f "Inverso-$VERSION-x86_64.AppImage.zsync"
       - name: Archive the CLI
         shell: bash
-        run: tar -czf "inverso-cli-$VERSION-linux-x86_64.tar.gz" -C target/release inverso-cli
+        run: tar -czf "inverso-cli-$VERSION-linux-x86_64.tar.gz" -C target/release inverso-cli -C ../.. LICENSE THIRD-PARTY-NOTICES.txt
       - uses: actions/upload-artifact@v7
         with:
           name: linux
@@ -154,7 +155,7 @@ jobs:
             --output "Inverso-$VERSION-x86_64.msi"
       - name: Archive the CLI
         shell: pwsh
-        run: Compress-Archive -Path target/release/inverso-cli.exe -DestinationPath "inverso-cli-$env:VERSION-windows-x86_64.zip"
+        run: Compress-Archive -Path target/release/inverso-cli.exe, LICENSE, THIRD-PARTY-NOTICES.txt -DestinationPath "inverso-cli-$env:VERSION-windows-x86_64.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: windows
@@ -197,6 +198,7 @@ jobs:
           app=Inverso.app/Contents
           mkdir -p "$app/MacOS" "$app/Resources"
           cp universal/inverso "$app/MacOS/inverso"
+          cp LICENSE THIRD-PARTY-NOTICES.txt "$app/Resources/"
           # Bundle versions must be numbers only, so drop the pre-release suffix.
           sed "s/@VERSION@/${VERSION%%-*}/g" packaging/macos/Info.plist > "$app/Info.plist"
           plutil -lint "$app/Info.plist"
@@ -224,7 +226,7 @@ jobs:
           hdiutil create -volname Inverso -srcfolder dmg -format UDZO -ov "Inverso-$VERSION-universal.dmg"
       - name: Archive the CLI
         shell: bash
-        run: tar -czf "inverso-cli-$VERSION-macos-universal.tar.gz" -C universal inverso-cli
+        run: tar -czf "inverso-cli-$VERSION-macos-universal.tar.gz" -C universal inverso-cli -C .. LICENSE THIRD-PARTY-NOTICES.txt
       - uses: actions/upload-artifact@v7
         with:
           name: macos

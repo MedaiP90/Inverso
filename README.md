@@ -8,7 +8,10 @@
 
 Inverso converts film negatives to positives. You scan the film with a DSLR or mirrorless camera. Then Inverso processes the full roll automatically.
 
-> **Status:** early development. The app is not ready for use yet. See the [development plan](docs/inverso-development-plan.md).
+<p align="center">
+  <img src="docs/screenshots/roll-grid.png" alt="Roll grid with the frames of one roll" width="49%">
+  <img src="docs/screenshots/frame-view.png" alt="Frame view with the corrections" width="49%">
+</p>
 
 ## What Inverso does
 
@@ -54,39 +57,25 @@ You enter the data of the roll one time: camera, lens, film stock, ISO, lab, and
 - **Command-line interface** (`inverso-cli`) for batch processing without the GUI.
 - **Undo / redo** for all changes.
 
-## Command-line usage
+## Install
 
-`inverso-cli convert` converts a full roll to 16-bit TIFF files (sRGB) without the GUI. Today it supports C-41 only.
+Download the package for your system from the [latest release](https://github.com/MedaiP90/Inverso/releases/latest). The file `SHA256SUMS` in the release has the checksums of all files.
 
-```sh
-# All supported files of a folder, sorted by name:
-inverso-cli convert ./roll --type c41 --out ./positives
-
-# With a flat-field photo, a film base area, and a manual crop for all frames.
-# Rectangles are x,y,w,h in normalized coordinates (0.0–1.0) of the scan.
-inverso-cli convert ./roll --type c41 --out ./positives \
-    --flat-field ./flat.raf --base-rect 0.01,0.02,0.03,0.2 \
-    --crop 0.05,0.08,0.9,0.84 --rotate -0.4 --save-project ./roll/roll.inverso.toml
-
-# Convert a saved project again. Roll options given here replace the
-# project values (and start a new analysis).
-inverso-cli convert --project ./roll/roll.inverso.toml --out ./positives
-```
-
-| Option | Meaning |
+| System | Package |
 |---|---|
-| `--jobs <n>` | Number of worker threads (default: all cores) |
-| `-v`, `-vv` / `-q`, `-qq` | More or fewer log messages. `RUST_LOG` overrides them. |
+| Linux (x86_64, glibc 2.35 or later) | `Inverso-<version>-x86_64.AppImage` |
+| Windows 10 22H2 or Windows 11 (x86_64) | `Inverso-<version>-x86_64.msi` |
+| macOS 13 or later (x86_64 and Apple Silicon) | `Inverso-<version>-universal.dmg` |
+| Command line only | `inverso-cli-<version>-<system>` archive |
 
-The output folder must not be a folder with input scans. Press Ctrl-C one time to stop after the frames in work, two times to quit at once.
+The packages are not signed. Windows and macOS show a warning the first time you open the app. Do the steps below for your system.
 
-Exit codes: `0` all frames converted, `1` some frames failed or were cancelled (the command lists them), `2` invalid arguments or a fatal error.
+### Install on Linux
 
-## Platforms
+1. Make the AppImage executable: `chmod +x Inverso-*-x86_64.AppImage`.
+2. Start it. You do not have to install it.
 
-- Linux (x86_64, glibc 2.35 or later): AppImage
-- Windows 10 22H2 or Windows 11 (x86_64): MSI installer. See [Install on Windows](#install-on-windows).
-- macOS 13 or later (x86_64 and Apple Silicon): DMG with one universal app. See [Install on macOS](#install-on-macos).
+To get new versions, use [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate). It finds releases only, not pre-releases.
 
 ### Install on Windows
 
@@ -110,7 +99,78 @@ You can also remove the quarantine flag in Terminal:
 xattr -dr com.apple.quarantine /Applications/Inverso.app
 ```
 
-Inverso shows in **Open With** for `.toml` files. On macOS this starts the app but does not open the project yet: open projects from inside the app.
+## Quick start
+
+1. **Import.** On the start screen, click **New roll**. Add the scans of one roll with **Add folder…** or **Add files…**. Set the film type and the format. You can also add a flat-field photo. Click **Analyze**.
+2. **Review.** The roll grid shows all frames. Frames with a **Check** badge need a look. Double-click a frame to open it. Correct the crop, the colors, the tone curve, or the dust. **Apply to roll** gives a value to all frames. Ctrl+Z (Cmd+Z on macOS) undoes a change.
+3. **Export.** In the roll grid, click **Export**. Choose the folder, the format, and the file names. Then start the export.
+
+The app saves the roll automatically. You can turn this off in **Settings**. To continue later, use **Open project…** on the start screen.
+
+## Files
+
+- **Project file:** `roll.inverso.toml` in the folder of the scans. If the scans come from more than one folder, you choose the folder. The file keeps all settings and corrections of the roll. Your scans do not change.
+- **App settings and presets:** `settings.toml`, `presets.toml`, and `export-presets.toml` in the config folder:
+  - Linux: `~/.config/inverso/`
+  - Windows: `%APPDATA%\MedaiP90\Inverso\config\`
+  - macOS: `~/Library/Application Support/io.github.MedaiP90.Inverso/`
+
+## Command-line usage
+
+`inverso-cli` processes a roll without the GUI. It has three commands:
+
+- `convert`: converts a roll (C-41, B&W, or E-6) to TIFF, PNG, or JPEG files. The default is 16-bit sRGB TIFF.
+- `detect`: finds the rotation and the crop of each frame, without a conversion.
+- `defects`: writes the debug images of the dust and scratch detection of a project.
+
+```sh
+# All supported files of a folder, sorted by name:
+inverso-cli convert ./roll --type c41 --out ./positives
+
+# A B&W roll on 120 film, as JPEG files for the web:
+inverso-cli convert ./roll --type bw --format 6x6 --preset "Web JPEG" --out ./web
+
+# With a flat-field photo, a film base area, and a manual crop for all frames.
+# Rectangles are x,y,w,h in normalized coordinates (0.0–1.0) of the scan.
+inverso-cli convert ./roll --type c41 --out ./positives \
+    --flat-field ./flat.raf --base-rect 0.01,0.02,0.03,0.2 \
+    --crop 0.05,0.08,0.9,0.84 --rotate -0.4 --save-project ./roll/roll.inverso.toml
+
+# Convert a saved project again. Roll options given here replace the
+# project values (and start a new analysis).
+inverso-cli convert --project ./roll/roll.inverso.toml --out ./positives
+```
+
+| Option | Meaning |
+|---|---|
+| `--preset <name>` | Export preset: "Archive TIFF", "Hi-res JPEG", "Web JPEG", or a preset saved in the app |
+| `--defects <low\|medium\|high>` | Detect and repair dust, hairs, and scratches on all frames |
+| `--metadata <file>` | Roll metadata (camera, lens, film, ISO, author) for the exported files |
+| `--gpu <off\|auto\|on>` | GPU processing (default: auto) |
+| `--jobs <n>` | Number of worker threads (default: all cores) |
+| `-v`, `-vv` / `-q`, `-qq` | More or fewer log messages. `RUST_LOG` overrides them. |
+
+The output folder must not be a folder with input scans. Press Ctrl-C one time to stop after the frames in work, two times to quit at once.
+
+Exit codes: `0` all frames converted, `1` some frames failed or were cancelled (the command lists them), `2` invalid arguments or a fatal error.
+
+`inverso-cli <command> --help` shows all options.
+
+## Known limitations
+
+- On Linux with native Wayland, you cannot drop files on the window. Use **Add folder…** or **Add files…**. Drag and drop works on X11, Windows, and macOS.
+- You can change the roll settings (film type, format, detection) only when you make a new roll.
+- Frame detection is tested on real 35mm C-41 and B&W scans. 120 film and E-6 slides are tested only with synthetic frames, so check their crops.
+- On macOS, **Open With** starts the app but does not open the project. Open projects from inside the app.
+
+## Report a bug
+
+Open an [issue on GitHub](https://github.com/MedaiP90/Inverso/issues). Include:
+
+- The version (**Settings → About**) and your operating system.
+- The steps that cause the problem, and the result that you expected.
+- The log, if possible: start the app or `inverso-cli` from a terminal with `RUST_LOG=debug` and copy the output.
+- The film type and the camera of the scans. A sample scan helps a lot.
 
 ## Technology
 
@@ -118,6 +178,8 @@ Inverso is written in Rust. The UI uses [iced](https://iced.rs). The processing 
 
 ## License
 
-Inverso is free software under the [GNU General Public License v3.0](LICENSE).
+Inverso is free software under the [GNU General Public License v3.0 or later](LICENSE).
+
+The licenses of the third-party software and fonts in Inverso are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). The app shows them in **Settings → About**, and each package contains the file.
 
 The JPEG export uses the [`jpeg-encoder`](https://crates.io/crates/jpeg-encoder) crate. This software is based in part on the work of the Independent JPEG Group.
