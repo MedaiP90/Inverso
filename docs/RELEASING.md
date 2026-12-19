@@ -68,11 +68,15 @@ The first job stops the release before the long builds if:
 
 ## Repository settings (one time)
 
-Apply these in the GitHub settings of the repository (plan section 7.5).
+These settings are applied in the GitHub settings of the repository (plan section 7.5). Status: all applied on 2026-12-19. Use this list to check them or to set them again, for example on a fork.
 
-- [ ] **Branch protection for `main`** (Settings → Branches → Add rule, or Rules → Rulesets):
-  - [ ] Require status checks to pass (a fast-forward merge of `develop` passes when CI passed on `develop`): `fmt`, `clippy`, `test (ubuntu-22.04)`, `test (windows-latest)`, `test (macos-latest)`, `licenses`.
-- [ ] **Environment `release`** (Settings → Environments → New environment, name `release`):
-  - [ ] Deployment branches and tags: "Selected branches and tags", add the tag rule `v*`. Then only tag workflows can use the environment.
-  - [ ] No secrets now: the packages are not signed. Signing secrets of a later version go here.
-- [ ] **Actions permissions** (Settings → Actions → General → Workflow permissions): "Read repository contents and packages permissions". The publish job asks for `contents: write` itself.
+- [x] **Actions permissions** (Settings → Actions → General → Workflow permissions): "Read repository contents and packages permissions". "Allow GitHub Actions to create and approve pull requests" is off. The publish job asks for `contents: write` itself.
+- [x] **Environment `release`** (Settings → Environments):
+  - [x] Deployment branches and tags: "Selected branches and tags", with the tag rule `v*`. Only tag workflows can use the environment.
+  - [x] No secrets and no required reviewers: the packages are not signed. Signing secrets of a later version go here.
+- [x] **Ruleset `main`** (Settings → Rules → Rulesets), active, target: the default branch:
+  - [x] Restrict deletions and block force pushes.
+  - [x] Require status checks to pass: `fmt`, `clippy`, `test (ubuntu-22.04)`, `test (windows-latest)`, `test (macos-latest)`, `licenses`. A fast-forward merge of `develop` passes when CI passed on `develop`, because the commit is the same.
+  - Not required: a pull request before merging, and `dataset-metrics` (it runs only after a push to `main`, so it would always block).
+
+If a check is renamed in `.github/workflows/ci.yml`, update the ruleset too. If you do not, `main` waits for a check that never runs.
