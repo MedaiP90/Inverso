@@ -7,8 +7,9 @@
 //! Positions and radii are in pixels of the frame at full resolution, the
 //! size that the image view shows. The image area is the image rectangle of
 //! the [`Viewport`], as for the crop overlay. While the tool is on, the
-//! overlay hides the pointer and gets the mouse wheel before the image view
-//! under it, so it does the zoom itself.
+//! overlay hides the pointer, so the image view under it gets no pointer
+//! position. Thus the overlay does the zoom (mouse wheel) and the pan
+//! (right drag) itself.
 
 use iced::mouse::{self, Cursor};
 use iced::widget::canvas::{self, Action, Cache, Event, Geometry, Path, Stroke};
@@ -41,8 +42,8 @@ pub enum DustEvent {
     Painted(Vec<Point>),
     /// Two opposite corners of a drawn area.
     AreaDrawn(Point, Point),
-    /// The mouse wheel changed the zoom.
-    Zoomed(Viewport),
+    /// The mouse wheel changed the zoom, or a right drag moved the image.
+    ViewportChanged(Viewport),
 }
 
 /// The origin of a dust spot that the app repairs.
@@ -117,6 +118,8 @@ pub struct DustOverlay {
 pub struct StrokeState {
     points: Vec<Point>,
     area_start: Option<Point>,
+    /// The last pointer position of a right drag that moves the image.
+    pan_from: Option<Point>,
 }
 
 impl DustOverlay {
@@ -214,7 +217,21 @@ impl canvas::Program<DustEvent> for DustOverlay {
                 let (viewport, image) = self.placement?;
                 let pixel = cursor.position_in(bounds)?;
                 let zoomed = viewport.wheel_zoomed(*delta, pixel, bounds.size(), image);
-                Some(Action::publish(DustEvent::Zoomed(zoomed)).and_capture())
+                Some(Action::publish(DustEvent::ViewportChanged(zoomed)).and_capture())
+            }
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
+                state.pan_from = Some(cursor.position_in(bounds)?);
+                Some(Action::capture())
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right)) => {
+                state.pan_from.take().map(|_| Action::capture())
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.pan_from.is_some() => {
+                let (viewport, image) = self.placement?;
+                let pixel = cursor.position_from(bounds.position())?;
+                let from = state.pan_from.replace(pixel)?;
+                let panned = viewport.panned(pixel - from, bounds.size(), image);
+                Some(Action::publish(DustEvent::ViewportChanged(panned)).and_capture())
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let pixel = cursor.position_in(bounds)?;

@@ -11,6 +11,8 @@ use iced::{Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
 
 /// Largest zoom: screen pixels per image pixel.
 const MAX_SCALE: f32 = 8.0;
+/// Smallest zoom, as a share of the zoom that fits the image.
+const MIN_FIT_SHARE: f32 = 0.25;
 /// Zoom factor of one wheel line.
 const WHEEL_STEP: f32 = 1.25;
 /// Pixels of a touchpad scroll that count as one wheel line.
@@ -85,15 +87,17 @@ impl Viewport {
     }
 
     /// Changes the zoom by `factor`. The image point under `cursor` (canvas
-    /// coordinates) stays in place. The zoom stays between the fit and
-    /// [`MAX_SCALE`].
+    /// coordinates) stays in place. The zoom stays between
+    /// [`MIN_FIT_SHARE`] of the fit and [`MAX_SCALE`]. A zoom that goes past
+    /// the fit stops at the fit, so the fit is easy to get back to.
     pub fn zoomed(self, factor: f32, cursor: Point, bounds: Size, image: Size) -> Self {
         let fit = fit_scale(bounds, image);
-        let scale = self.scale(bounds, image) * factor;
-        if scale <= fit {
+        let current = self.scale(bounds, image);
+        let scale = current * factor;
+        if (current - fit) * (scale - fit) < 0.0 || scale == fit {
             return Self::fit();
         }
-        let scale = scale.min(MAX_SCALE.max(fit));
+        let scale = scale.clamp(fit * MIN_FIT_SHARE, MAX_SCALE.max(fit));
         let rect = self.image_rect(bounds, image);
         let under_cursor = Point::new(
             (cursor.x - rect.x) / rect.width,
@@ -106,7 +110,7 @@ impl Viewport {
         );
         Self {
             scale: Some(scale),
-            center: clamp_center(center),
+            center: clamp_center(center, size, bounds),
         }
     }
 
@@ -121,7 +125,7 @@ impl Viewport {
             self.center.y - delta.y / size.height,
         );
         Self {
-            center: clamp_center(center),
+            center: clamp_center(center, size, bounds),
             ..self
         }
     }
@@ -133,8 +137,20 @@ fn fit_scale(bounds: Size, image: Size) -> f32 {
 }
 
 /// Keeps the center on the image, so the image never leaves the canvas.
-fn clamp_center(center: Point) -> Point {
-    Point::new(center.x.clamp(0.0, 1.0), center.y.clamp(0.0, 1.0))
+/// On an axis where the image of `size` is not larger than `bounds`, the
+/// image stays centered: there is nothing to pan to.
+fn clamp_center(center: Point, size: Size, bounds: Size) -> Point {
+    let clamp = |value: f32, length: f32, room: f32| {
+        if length <= room {
+            0.5
+        } else {
+            value.clamp(0.0, 1.0)
+        }
+    };
+    Point::new(
+        clamp(center.x, size.width, bounds.width),
+        clamp(center.y, size.height, bounds.height),
+    )
 }
 
 /// Canvas that draws an image with a [`Viewport`]. It publishes the new
@@ -211,12 +227,14 @@ impl canvas::Program<Viewport> for ImageView<'_> {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> mouse::Interaction {
-        pan_cursor(self.viewport, state, bounds, cursor)
+        pan_cursor(self.viewport, self.size, state, bounds, cursor)
     }
 }
 
-/// Zooms with the mouse wheel and pans with a left drag over an image of
+/// Zooms with the mouse wheel and pans with a left or right drag over an
+/// image of
 /// `image` size in `bounds`: the shared event handler of the image views.
+/// A tool layer on top keeps the left button, so the right drag still pans.
 /// Each step publishes the new viewport through `publish`.
 pub(crate) fn pan_zoom<M>(
     viewport: Viewport,
@@ -234,7 +252,7 @@ pub(crate) fn pan_zoom<M>(
             let viewport = viewport.wheel_zoomed(*delta, position, size, image);
             Some(Action::publish(publish(viewport)).and_capture())
         }
-        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left | mouse::Button::Right)) => {
             state.drag_from = Some(cursor.position_in(bounds)?);
             Some(Action::capture())
         }
@@ -245,24 +263,28 @@ pub(crate) fn pan_zoom<M>(
             let viewport = viewport.panned(position - from, size, image);
             Some(Action::publish(publish(viewport)).and_capture())
         }
-        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left | mouse::Button::Right)) => {
             state.drag_from.take().map(|_| Action::capture())
         }
         _ => None,
     }
 }
 
-/// The pointer of the image views: a hand while the image can move.
+/// The pointer of the image views: a hand while the image of `image` size
+/// can move.
 pub(crate) fn pan_cursor(
     viewport: Viewport,
+    image: Size,
     state: &PanState,
     bounds: Rectangle,
     cursor: Cursor,
 ) -> mouse::Interaction {
-    match (state.drag_from, viewport.scale) {
-        (Some(_), _) => mouse::Interaction::Grabbing,
-        (None, Some(_)) if cursor.is_over(bounds) => mouse::Interaction::Grab,
-        _ => mouse::Interaction::default(),
+    let shown = viewport.image_rect(bounds.size(), image).size();
+    let movable = shown.width > bounds.width || shown.height > bounds.height;
+    match state.drag_from {
+        Some(_) => mouse::Interaction::Grabbing,
+        None if movable && cursor.is_over(bounds) => mouse::Interaction::Grab,
+        None => mouse::Interaction::default(),
     }
 }
 
@@ -329,14 +351,30 @@ mod tests {
     }
 
     #[test]
-    fn zoom_stays_between_fit_and_the_maximum() {
+    fn zoom_stays_between_the_minimum_and_the_maximum() {
         let center = Point::new(200.0, 100.0);
-        assert_eq!(
-            Viewport::fit().zoomed(0.5, center, BOUNDS, IMAGE),
-            Viewport::fit()
-        );
+        let smallest = Viewport::fit().zoomed(0.001, center, BOUNDS, IMAGE);
+        assert_eq!(smallest.chosen_scale(), Some(0.1 * MIN_FIT_SHARE));
         let zoomed = Viewport::fit().zoomed(1000.0, center, BOUNDS, IMAGE);
         assert_eq!(zoomed.chosen_scale(), Some(MAX_SCALE));
+    }
+
+    #[test]
+    fn zoom_past_the_fit_stops_at_the_fit() {
+        let center = Point::new(200.0, 100.0);
+        let large = Viewport::fit().zoomed(2.0, center, BOUNDS, IMAGE);
+        assert_eq!(large.zoomed(0.25, center, BOUNDS, IMAGE), Viewport::fit());
+        let small = Viewport::fit().zoomed(0.5, center, BOUNDS, IMAGE);
+        assert_eq!(small.zoomed(4.0, center, BOUNDS, IMAGE), Viewport::fit());
+    }
+
+    #[test]
+    fn a_small_image_stays_centered() {
+        let corner = Point::new(10.0, 10.0);
+        let small = Viewport::fit().zoomed(0.5, corner, BOUNDS, IMAGE);
+        let rect = small.image_rect(BOUNDS, IMAGE);
+        assert_near(rect.center(), Point::new(200.0, 100.0));
+        assert_eq!(small.panned(Vector::new(50.0, 50.0), BOUNDS, IMAGE), small);
     }
 
     #[test]

@@ -214,7 +214,7 @@ impl shader::Program<GpuViewEvent> for GpuView<'_> {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> mouse::Interaction {
-        pan_cursor(self.viewport, &state.pan, bounds, cursor)
+        pan_cursor(self.viewport, self.size, &state.pan, bounds, cursor)
     }
 }
 

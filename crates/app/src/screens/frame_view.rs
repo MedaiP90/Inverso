@@ -798,7 +798,8 @@ impl State {
                         self.dust_overlay.view().map(|event| match event {
                             DustEvent::Painted(points) => Message::Painted(points),
                             DustEvent::AreaDrawn(from, to) => Message::AreaDrawn(from, to),
-                            DustEvent::Zoomed(viewport) => Message::ViewportChanged(viewport),
+                            DustEvent::ViewportChanged(viewport) =>
+                                Message::ViewportChanged(viewport),
                         })
                     ]
                     .into()
