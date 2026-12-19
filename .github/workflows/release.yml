@@ -139,10 +139,11 @@ jobs:
       - name: Build the MSI
         shell: bash
         run: |
-          # MSI versions must be numbers only, so drop the pre-release suffix.
+          # MSI versions are numbers only: the script puts the pre-release stage into the build field.
+          msi_version=$(python packaging/windows/msi_version.py "$VERSION")
           cargo wix -p inverso-app --no-build --nocapture \
             --bin-path wix-bin \
-            --install-version "${VERSION%%-*}" \
+            --install-version "$msi_version" \
             --output "Inverso-$VERSION-x86_64.msi"
       - name: Archive the CLI
         shell: pwsh
@@ -236,16 +237,18 @@ jobs:
       - name: Write the release notes
         shell: bash
         run: |
-          if [ "${{ needs.check.outputs.prerelease }}" = "true" ]; then
-            {
+          {
+            if [ "${{ needs.check.outputs.prerelease }}" = "true" ]; then
               echo "This is a test version. Do not use it for important work."
-              echo
-              echo "The packages are not signed: the macOS app has an ad-hoc signature only, and the Windows MSI has no signature."
-              echo "Your system can show a warning when you open them."
-            } > notes.md
-          else
-            echo "Inverso ${{ needs.check.outputs.version }}" > notes.md
-          fi
+            else
+              echo "Inverso ${{ needs.check.outputs.version }}"
+            fi
+            echo
+            echo "The packages are not signed: the macOS app has an ad-hoc signature only, and the Windows MSI has no signature."
+            echo "Your system can show a warning when you open them."
+            echo
+            echo "Windows: if SmartScreen shows \"Windows protected your PC\", click \"More info\", then \"Run anyway\"."
+          } > notes.md
       - uses: softprops/action-gh-release@v3
         with:
           prerelease: ${{ needs.check.outputs.prerelease }}

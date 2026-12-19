@@ -3,6 +3,9 @@
 //! Renderer fallback: iced uses `wgpu` and falls back to `tiny-skia` if `wgpu`
 //! fails. To force the software renderer, set `ICED_BACKEND=tiny-skia`.
 
+// No console window behind the app in Windows release builds. Debug builds keep it for the logs.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use inverso_app::app::{DEFAULT_WINDOW_SIZE, State};
 use inverso_app::theme::{APP_ICON_PNG, ICON_FONT_BYTES, SANS, TEXT_FONT_BYTES};
 

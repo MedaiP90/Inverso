@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Windows: the MSI installs Inverso for your user only, with no admin
+  rights. It shows the license, adds a Start Menu shortcut, and adds
+  Inverso to "Open with" for `.toml` project files. A newer test version
+  now replaces an older one.
+
 ## [0.5.0-beta.1] - 2026-12-19
 
 Optional GPU processing, analog roll metadata in the exported files, and

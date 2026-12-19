@@ -85,7 +85,7 @@ Exit codes: `0` all frames converted, `1` some frames failed or were cancelled (
 ## Platforms
 
 - Linux (x86_64, glibc 2.35 or later): AppImage
-- Windows 10 22H2 or Windows 11 (x86_64): MSI installer
+- Windows 10 22H2 or Windows 11 (x86_64): MSI installer. It installs for your user only, with no admin rights. The MSI is not signed: if SmartScreen shows "Windows protected your PC", click "More info", then "Run anyway".
 - macOS 13 or later (x86_64 and Apple Silicon): DMG
 
 ## Technology
