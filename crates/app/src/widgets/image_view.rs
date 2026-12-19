@@ -180,31 +180,15 @@ impl canvas::Program<Viewport> for ImageView<'_> {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> Option<Action<Viewport>> {
-        let size = bounds.size();
-        match event {
-            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
-                let position = cursor.position_in(bounds)?;
-                let viewport = self
-                    .viewport
-                    .wheel_zoomed(*delta, position, size, self.size);
-                Some(Action::publish(viewport).and_capture())
-            }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                state.drag_from = Some(cursor.position_in(bounds)?);
-                Some(Action::capture())
-            }
-            Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let from = state.drag_from?;
-                let position = cursor.position_from(bounds.position())?;
-                state.drag_from = Some(position);
-                let viewport = self.viewport.panned(position - from, size, self.size);
-                Some(Action::publish(viewport).and_capture())
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.drag_from.take().map(|_| Action::capture())
-            }
-            _ => None,
-        }
+        pan_zoom(
+            self.viewport,
+            self.size,
+            state,
+            event,
+            bounds,
+            cursor,
+            |viewport| viewport,
+        )
     }
 
     fn draw(
@@ -227,11 +211,58 @@ impl canvas::Program<Viewport> for ImageView<'_> {
         bounds: Rectangle,
         cursor: Cursor,
     ) -> mouse::Interaction {
-        match (state.drag_from, self.viewport.scale) {
-            (Some(_), _) => mouse::Interaction::Grabbing,
-            (None, Some(_)) if cursor.is_over(bounds) => mouse::Interaction::Grab,
-            _ => mouse::Interaction::default(),
+        pan_cursor(self.viewport, state, bounds, cursor)
+    }
+}
+
+/// Zooms with the mouse wheel and pans with a left drag over an image of
+/// `image` size in `bounds`: the shared event handler of the image views.
+/// Each step publishes the new viewport through `publish`.
+pub(crate) fn pan_zoom<M>(
+    viewport: Viewport,
+    image: Size,
+    state: &mut PanState,
+    event: &Event,
+    bounds: Rectangle,
+    cursor: Cursor,
+    publish: impl Fn(Viewport) -> M,
+) -> Option<Action<M>> {
+    let size = bounds.size();
+    match event {
+        Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+            let position = cursor.position_in(bounds)?;
+            let viewport = viewport.wheel_zoomed(*delta, position, size, image);
+            Some(Action::publish(publish(viewport)).and_capture())
         }
+        Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+            state.drag_from = Some(cursor.position_in(bounds)?);
+            Some(Action::capture())
+        }
+        Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+            let from = state.drag_from?;
+            let position = cursor.position_from(bounds.position())?;
+            state.drag_from = Some(position);
+            let viewport = viewport.panned(position - from, size, image);
+            Some(Action::publish(publish(viewport)).and_capture())
+        }
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            state.drag_from.take().map(|_| Action::capture())
+        }
+        _ => None,
+    }
+}
+
+/// The pointer of the image views: a hand while the image can move.
+pub(crate) fn pan_cursor(
+    viewport: Viewport,
+    state: &PanState,
+    bounds: Rectangle,
+    cursor: Cursor,
+) -> mouse::Interaction {
+    match (state.drag_from, viewport.scale) {
+        (Some(_), _) => mouse::Interaction::Grabbing,
+        (None, Some(_)) if cursor.is_over(bounds) => mouse::Interaction::Grab,
+        _ => mouse::Interaction::default(),
     }
 }
 

@@ -4,7 +4,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use directories::ProjectDirs;
+use inverso_engine::GpuMode;
 use serde::{Deserialize, Serialize};
 
 /// Format version of the settings file.
@@ -35,6 +35,8 @@ pub struct Settings {
     /// project" start; `None` lets the system choose.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_folder: Option<PathBuf>,
+    /// GPU processing: off, auto, or on.
+    pub gpu: GpuMode,
 }
 
 /// Size of the window in logical pixels.
@@ -59,6 +61,7 @@ impl Default for Settings {
             frames_to_check_first: false,
             window_size: None,
             default_folder: None,
+            gpu: GpuMode::Auto,
         }
     }
 }
@@ -75,8 +78,7 @@ impl Settings {
     /// Path of the settings file in the config folder of the app ID
     /// `io.github.MedaiP90.Inverso`. `None` if the system has no home folder.
     pub fn default_path() -> Option<PathBuf> {
-        ProjectDirs::from("io.github", "MedaiP90", "Inverso")
-            .map(|dirs| dirs.config_dir().join(FILE_NAME))
+        config_file(FILE_NAME)
     }
 
     /// Reads the settings from `path`. Gives the defaults if the file is
@@ -105,18 +107,13 @@ impl Settings {
     ///
     /// Returns an error if the folder or the file cannot be written.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("cannot create the folder {}", dir.display()))?;
-        }
         let text = toml::to_string(self).context("cannot encode the settings")?;
-        // Write a temporary file first, so a crash cannot leave a half-written file.
-        let temporary = path.with_extension("toml.tmp");
-        std::fs::write(&temporary, text)
-            .and_then(|()| std::fs::rename(&temporary, path))
+        write_file(path, &text)
             .with_context(|| format!("cannot write the settings file {}", path.display()))
     }
 }
+
+pub(crate) use inverso_engine::{config_file, write_config_file as write_file};
 
 #[cfg(test)]
 mod tests {
@@ -193,6 +190,7 @@ mod tests {
                 height: 900,
             }),
             default_folder: Some(PathBuf::from("/scans")),
+            gpu: GpuMode::Off,
         };
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path), settings);

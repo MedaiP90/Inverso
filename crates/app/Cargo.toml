@@ -17,7 +17,6 @@ inverso-core = { path = "../core" }
 inverso-engine = { path = "../engine" }
 inverso-project = { path = "../project" }
 anyhow.workspace = true
-directories.workspace = true
 iced.workspace = true
 image.workspace = true
 lucide-icons.workspace = true
@@ -26,11 +25,12 @@ serde.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# The frame view draws its GPU textures on the iced device: the same wgpu as iced.
+wgpu.workspace = true
 
 [dev-dependencies]
 inverso-engine = { path = "../engine", features = ["test-utils"] }
 inverso-io = { path = "../io" }
-wgpu.workspace = true
 
 [lints]
 workspace = true

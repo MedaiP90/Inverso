@@ -7,8 +7,8 @@ use assert_cmd::Command;
 use assert_cmd::cargo::cargo_bin_cmd;
 use inverso_core::color::srgb_encode;
 use inverso_core::test_utils::{gradient_positive, synthetic_negative};
-use inverso_core::{DensityRange, FilmBase, LinearImage, OutputColorSpace};
-use inverso_io::TiffOptions;
+use inverso_core::{DensityRange, FilmBase, LinearImage};
+use inverso_io::ExportOptions;
 
 const FRAME_COUNT: usize = 3;
 
@@ -39,12 +39,12 @@ fn write_roll(dir: &Path) -> PathBuf {
         let positive = gradient_positive(60, 40);
         let positive = map(&positive, |v| v * exposure);
         let negative = synthetic_negative(&positive, &base, &ranges);
-        inverso_io::export_tiff16(
+        inverso_io::export(
             &map(&negative, srgb_encode),
-            OutputColorSpace::Srgb,
+            &ExportOptions::default(),
+            None,
             &scans.join(format!("neg-{i}.tif")),
             &[],
-            TiffOptions::default(),
         )
         .unwrap();
     }
@@ -102,6 +102,15 @@ fn help_lists_the_convert_options() {
         "--bw-output",
         "--bw-channel",
         "--gray-world",
+        "--metadata",
+        "--preset",
+        "--file-format",
+        "--bits",
+        "--color-space",
+        "--quality",
+        "--template",
+        "--resize",
+        "--frames",
     ] {
         assert!(text.contains(option), "{option} missing in:\n{text}");
     }
@@ -127,12 +136,16 @@ fn folder_of_negatives_converts_all_frames() {
     let scans = write_roll(&dir);
     let out = dir.join("positives");
     let project = dir.join("roll.inverso.toml");
+    let metadata = dir.join("metadata.toml");
+    fs::write(&metadata, "camera_make = \"Nikon\"\niso = 400\n").unwrap();
 
     let output = cli()
         .arg("convert")
         .arg(&scans)
         .args(["--type", "c41", "--jobs", "2", "--out"])
         .arg(&out)
+        .arg("--metadata")
+        .arg(&metadata)
         .arg("--save-project")
         .arg(&project)
         .assert()
@@ -143,6 +156,7 @@ fn folder_of_negatives_converts_all_frames() {
     assert!(text.contains("[negative]"), "{text}");
     assert!(text.contains("[frames.geometry]"), "{text}");
     assert!(text.contains("[detect_params]"), "{text}");
+    assert!(text.contains("camera_make = \"Nikon\""), "{text}");
     // Weak sides alone give no "Check" badge, and a roll of 3 frames is too
     // short for the roll consensus, so no frame is listed.
     let stderr = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
@@ -158,6 +172,66 @@ fn folder_of_negatives_converts_all_frames() {
         .assert()
         .code(0);
     assert_eq!(tif_count(&again), FRAME_COUNT);
+}
+
+#[test]
+fn export_options_select_frames_names_and_format() {
+    let dir = test_dir("export-options");
+    let scans = write_roll(&dir);
+    let out = dir.join("web");
+
+    cli()
+        .arg("convert")
+        .arg(&scans)
+        .args([
+            "--type",
+            "c41",
+            "--preset",
+            "web jpeg",
+            "--template",
+            "{roll}-{number:02}",
+            "--resize",
+            "16",
+            "--frames",
+            "1,3",
+            "--out",
+        ])
+        .arg(&out)
+        .assert()
+        .code(0);
+
+    let mut names: Vec<String> = fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["scans-01.jpg", "scans-03.jpg"]);
+    let image = inverso_io::decode(&out.join("scans-01.jpg"))
+        .unwrap()
+        .camera_image
+        .image;
+    assert_eq!(image.width().max(image.height()), 16);
+}
+
+#[test]
+fn unknown_preset_template_or_frame_is_refused() {
+    let dir = test_dir("export-errors");
+    let scans = write_roll(&dir);
+    let out = dir.join("out");
+    let run = |args: &[&str]| {
+        cli()
+            .arg("convert")
+            .arg(&scans)
+            .args(["--type", "c41", "--out"])
+            .arg(&out)
+            .args(args)
+            .assert()
+    };
+    run(&["--template", "{lens}"]).code(2);
+    run(&["--frames", "3-1"]).code(2);
+    run(&["--preset", "no such preset"]).failure();
+    run(&["--frames", "9"]).failure();
+    assert!(!out.exists());
 }
 
 #[test]

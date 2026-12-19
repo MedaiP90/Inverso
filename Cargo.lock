@@ -456,6 +456,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "brotli"
+version = "8.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5cc91aac060a7a1e25823bdccbfb6af1875b88f17c6daac97894eed8207166b3"
+dependencies = [
+ "alloc-no-stdlib",
+ "alloc-stdlib",
+ "brotli-decompressor",
+]
+
+[[package]]
 name = "brotli-decompressor"
 version = "5.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -827,6 +838,21 @@ dependencies = [
  "unicode-script",
  "unicode-segmentation",
 ]
+
+[[package]]
+name = "crc"
+version = "3.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5eb8a2a1cd12ab0d987a5d5e825195d372001a4094a0376319d5a0ad71c1ba0d"
+dependencies = [
+ "crc-catalog",
+]
+
+[[package]]
+name = "crc-catalog"
+version = "2.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "217698eaf96b4a3f0bc4f3662aaa55bdf913cd54d7204591faa790070c6d0853"
 
 [[package]]
 name = "crc32fast"
@@ -1799,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-annotate"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1812,10 +1838,9 @@ dependencies = [
 
 [[package]]
 name = "inverso-app"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
- "directories",
  "iced",
  "image",
  "inverso-core",
@@ -1833,7 +1858,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-cli"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1852,7 +1877,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-core"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "rayon",
  "serde",
@@ -1862,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-detect"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "image",
  "inverso-core",
@@ -1873,31 +1898,51 @@ dependencies = [
 
 [[package]]
 name = "inverso-engine"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
+ "directories",
  "inverso-core",
  "inverso-detect",
+ "inverso-gpu",
  "inverso-io",
  "inverso-project",
  "inverso-retouch",
  "rayon",
+ "serde",
  "thiserror 2.0.21",
  "tiff",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "inverso-gpu"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
+dependencies = [
+ "bytemuck",
+ "inverso-core",
+ "naga",
+ "pollster",
+ "thiserror 2.0.21",
+ "tracing",
+ "wgpu",
+]
 
 [[package]]
 name = "inverso-io"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "image",
  "inverso-core",
+ "inverso-project",
+ "jpeg-encoder",
+ "kamadak-exif",
  "lcms2",
+ "little_exif",
+ "png",
  "rawler",
+ "serde",
  "thiserror 2.0.21",
  "tiff",
  "tracing",
@@ -1905,7 +1950,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-make-proxies"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1920,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-metrics"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1937,7 +1982,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-project"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "inverso-core",
  "inverso-detect",
@@ -1948,7 +1993,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-retouch"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "inverso-core",
  "rayon",
@@ -1956,12 +2001,14 @@ dependencies = [
 
 [[package]]
 name = "inverso-testdata"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "image",
  "inverso-core",
  "inverso-detect",
  "inverso-engine",
+ "inverso-project",
+ "inverso-retouch",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2056,6 +2103,12 @@ dependencies = [
  "getrandom",
  "libc",
 ]
+
+[[package]]
+name = "jpeg-encoder"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
 
 [[package]]
 name = "js-sys"
@@ -2401,6 +2454,20 @@ name = "litrs"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
+
+[[package]]
+name = "little_exif"
+version = "0.6.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21eeb58b22d31be8dc5c625004fcd4b9b385cd3c05df575f523bcca382c51122"
+dependencies = [
+ "brotli",
+ "crc",
+ "log",
+ "miniz_oxide 0.8.9",
+ "paste",
+ "quick-xml 0.37.5",
+]
 
 [[package]]
 name = "lock_api"
@@ -3449,6 +3516,15 @@ name = "quick-error"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
+
+[[package]]
+name = "quick-xml"
+version = "0.37.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "331e97a1af0bf59823e6eadffe373d7b27f485be8748f71471c662c1f269b7fb"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "quick-xml"
@@ -4716,7 +4792,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "338e30461b3a2b67d70eb30a6d89f8e0c93a833e07d2ae89085cd070c4a00ac0"
 dependencies = [
  "proc-macro2",
- "quick-xml",
+ "quick-xml 0.41.0",
  "quote",
 ]
 

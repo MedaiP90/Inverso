@@ -10,18 +10,21 @@ use std::time::Duration;
 
 use iced::futures::channel::oneshot;
 use iced::keyboard::Key;
-use iced::widget::{button, column, container, image, row, text};
+use iced::widget::{button, column, container, image, row, stack, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
-use inverso_project::{FrameOverrides, Roll};
+use inverso_engine::{Backend, Engine, ExportPresets, GpuMode, GpuNotice};
+use inverso_project::{FrameOverrides, Roll, RollMetadata};
 
 use crate::edit::{Command, History, Turn};
+use crate::presets::Presets;
 use crate::preview::orient_handle;
 use crate::screens::{
-    Action, BuildCommand, Destination, Project, analysis, error_text, frame_view, roll_grid,
-    roll_settings, settings, welcome,
+    Action, BuildCommand, Destination, Project, analysis, error_text, export, frame_view, presets,
+    roll_grid, roll_settings, settings, welcome,
 };
 use crate::settings::{Settings, WindowSize};
 use crate::theme::{self, amber};
+use crate::widgets::renderer_probe;
 
 /// The screen that the window shows, with its state.
 #[derive(Debug)]
@@ -43,6 +46,18 @@ pub struct State {
     settings: Settings,
     /// `None` if the system has no config folder: then settings are not saved.
     settings_path: Option<PathBuf>,
+    /// The cameras, lenses, films, and labs that the metadata form suggests.
+    presets: Presets,
+    /// `None` if the system has no config folder: then the library is not saved.
+    presets_path: Option<PathBuf>,
+    /// The "Manage presets" dialog shows in place of the settings dialog.
+    presets_open: bool,
+    /// The export dialog over the roll grid; `None` while it is closed.
+    export: Option<export::State>,
+    /// The export presets of the user.
+    export_presets: ExportPresets,
+    /// `None` if the system has no config folder: then the presets are not saved.
+    export_presets_path: Option<PathBuf>,
     /// Last non-fatal error, shown in a banner until the user dismisses it.
     error: Option<String>,
     /// The open roll; `None` until the user makes or opens one.
@@ -76,6 +91,12 @@ pub struct State {
     /// Increases with each change of the roll. Only the auto-save of the
     /// last change writes the file, so a series of changes gives one save.
     save_generation: u64,
+    /// The backend for the GPU setting and its message; `None` while the
+    /// app looks for the GPU.
+    gpu: Option<(Backend, Option<GpuNotice>)>,
+    /// The window renderer is `wgpu`, so the frame view can draw on the GPU.
+    /// `false` until the renderer probe reports, and for `tiny-skia`.
+    wgpu_renderer: bool,
 }
 
 /// Events of the app.
@@ -87,6 +108,8 @@ pub enum Message {
     RollGrid(roll_grid::Message),
     FrameView(frame_view::Message),
     Settings(settings::Message),
+    Presets(presets::Message),
+    Export(export::Message),
     FileDropped(PathBuf),
     WindowResized(Size),
     ErrorDismissed,
@@ -116,6 +139,11 @@ pub enum Message {
     /// The render delay after the edit with this generation ended.
     RenderStale(u64),
     ThumbnailRendered(analysis::Rerendered),
+    /// The backend selection for this GPU mode ended.
+    GpuSelected(GpuMode, Backend, Option<GpuNotice>),
+    /// The window renderer is known: `true` for `wgpu`, `false` for the
+    /// software renderer.
+    RendererDetected(bool),
 }
 
 /// A step that closes the open roll: its unsaved changes are lost after it.
@@ -158,8 +186,22 @@ impl State {
         file: Option<PathBuf>,
     ) -> (Self, Task<Message>) {
         let mut state = Self::new(settings, settings_path);
+        state.presets_path = Presets::default_path();
+        state.presets = state
+            .presets_path
+            .as_deref()
+            .map(Presets::load)
+            .unwrap_or_default();
+        state.apply_presets();
+        state.export_presets_path = ExportPresets::default_path();
+        state.export_presets = state
+            .export_presets_path
+            .as_deref()
+            .map(ExportPresets::load)
+            .unwrap_or_default();
         let task = file.map_or_else(Task::none, |file| state.import_dropped(file));
-        (state, task)
+        let gpu = state.select_gpu();
+        (state, Task::batch([task, gpu]))
     }
 
     /// Makes the state on the welcome screen.
@@ -170,6 +212,12 @@ impl State {
             settings_open: false,
             settings,
             settings_path,
+            presets: Presets::default(),
+            presets_path: None,
+            presets_open: false,
+            export: None,
+            export_presets: ExportPresets::default(),
+            export_presets_path: None,
             error: None,
             project: None,
             before_analysis: None,
@@ -184,6 +232,8 @@ impl State {
             window_size,
             unsaved: false,
             save_generation: 0,
+            gpu: None,
+            wgpu_renderer: false,
         };
         state.apply_default_folder();
         state
@@ -247,11 +297,35 @@ impl State {
             (_, Message::Settings(message)) => {
                 settings::update(message, &self.settings).map(Message::Settings)
             }
+            (_, Message::Presets(presets::Message::Close)) => {
+                self.close_presets();
+                Action::None
+            }
+            (_, Message::Presets(message)) => {
+                presets::update(message, &mut self.presets);
+                Action::None
+            }
+            (_, Message::Export(message)) => match &mut self.export {
+                Some(dialog) => dialog.update(message).map(Message::Export),
+                None => Action::None,
+            },
             (_, Message::FileDropped(path)) => return self.import_dropped(path),
             (screen, Message::WindowResized(size)) => {
                 self.window_size = size;
                 if let Screen::RollGrid(grid) = screen {
                     let _ = grid.update(roll_grid::Message::Resized(size.width));
+                }
+                Action::None
+            }
+            (_, Message::GpuSelected(mode, backend, notice)) => {
+                self.gpu_selected(mode, backend, notice);
+                Action::None
+            }
+            (screen, Message::RendererDetected(wgpu)) => {
+                tracing::info!(wgpu, "window renderer detected");
+                self.wgpu_renderer = wgpu;
+                if let Screen::FrameView(view) = screen {
+                    view.set_wgpu_renderer(wgpu);
                 }
                 Action::None
             }
@@ -290,7 +364,7 @@ impl State {
                 }
                 return self.edit(|history, roll| {
                     let command = build(roll, frame)?;
-                    Some(history.apply(roll, command))
+                    history.apply(roll, command)
                 });
             }
             (_, Message::RenderStale(generation)) => {
@@ -321,6 +395,10 @@ impl State {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        stack![self.content(), renderer_probe(Message::RendererDetected)].into()
+    }
+
+    fn content(&self) -> Element<'_, Message> {
         let screen = match &self.screen {
             Screen::Welcome(screen) => screen.view().map(Message::Welcome),
             // A click outside does not close the dialog, so the imported scans stay.
@@ -337,10 +415,25 @@ impl State {
             None => screen,
             Some(error) => column![error_banner(error), screen].into(),
         };
+        // A click outside does not close the export dialog, so its typed values stay.
+        if let Some(dialog) = &self.export {
+            return theme::modal(screen, dialog.view().map(Message::Export), None);
+        }
         if !self.settings_open {
             return screen;
         }
-        let dialog = settings::view(&self.settings, self.settings_path.as_deref());
+        if self.presets_open {
+            return theme::modal(
+                screen,
+                presets::view(&self.presets).map(Message::Presets),
+                Some(Message::Presets(presets::Message::Close)),
+            );
+        }
+        let dialog = settings::view(
+            &self.settings,
+            self.settings_path.as_deref(),
+            self.gpu_status(),
+        );
         theme::modal(
             screen,
             dialog.map(Message::Settings),
@@ -350,7 +443,11 @@ impl State {
 
     pub fn subscription(&self) -> Subscription<Message> {
         // The dialog takes the keys: the screen behind it gets none.
-        let (screen_keys, edit_keys) = if self.settings_open {
+        let (screen_keys, edit_keys) = if self.export.is_some() {
+            (event::listen_with(export_key), Subscription::none())
+        } else if self.presets_open {
+            (event::listen_with(presets_key), Subscription::none())
+        } else if self.settings_open {
             (event::listen_with(dialog_key), Subscription::none())
         } else {
             (self.screen_keys(), self.edit_keys())
@@ -396,6 +493,8 @@ impl State {
     /// The edit shortcuts, on the screens that edit the roll.
     fn edit_keys(&self) -> Subscription<Message> {
         match self.screen {
+            // The metadata dialog of the grid takes the keys for its text fields.
+            Screen::RollGrid(ref grid) if grid.is_editing_metadata() => Subscription::none(),
             Screen::RollGrid(_) | Screen::FrameView(_) => event::listen_with(edit_key),
             _ => Subscription::none(),
         }
@@ -405,16 +504,28 @@ impl State {
         match action {
             Action::None => {}
             Action::Navigate(destination) => self.navigate(destination),
-            Action::Back => self.settings_open = false,
+            Action::Back => {
+                self.settings_open = false;
+                self.export = None;
+            }
             Action::Run(task) => return task,
             Action::Error(error) => self.error = Some(error),
-            Action::SaveSettings(settings) => self.save_settings(settings),
+            Action::SaveSettings(settings) => {
+                let gpu_changed = settings.gpu != self.settings.gpu;
+                self.save_settings(settings);
+                if gpu_changed {
+                    return self.select_gpu();
+                }
+            }
             Action::ForgetRecentProject(file) => {
                 let mut settings = self.settings.clone();
                 settings.recent_projects.retain(|recent| *recent != file);
                 self.save_settings(settings);
             }
-            Action::Analyze(project) => return self.leave(Leave::Analyze(project)),
+            Action::Analyze(project) => {
+                self.remember_metadata(&project.roll.metadata);
+                return self.leave(Leave::Analyze(project));
+            }
             Action::CloseRoll => return self.leave(Leave::CloseRoll),
             Action::Analyzed(analyzed) => {
                 let save = self.finish_analysis(*analyzed);
@@ -424,11 +535,15 @@ impl State {
             Action::OpenFrame(frame) => return self.open_frame(frame),
             Action::OpenProject(file) => return self.leave(Leave::OpenProject(file)),
             Action::SaveProject => self.save_project(),
+            Action::StartExport(last, task) => {
+                return Task::batch([task, self.remember_export(last)]);
+            }
+            Action::SaveExportPresets(presets) => self.save_export_presets(presets),
             Action::Edit(command) => {
-                return self.edit(|history, roll| Some(history.apply(roll, command)));
+                return self.edit(|history, roll| history.apply(roll, command));
             }
             Action::Drag(command) => {
-                return self.edit(|history, roll| Some(history.drag(roll, command)));
+                return self.edit(|history, roll| history.drag(roll, command));
             }
             Action::DragEnd => self.history.end_drag(),
             Action::CopySettings(frame) => {
@@ -444,19 +559,19 @@ impl State {
                 };
                 return self.edit(|history, roll| {
                     let command = Command::paste(roll, frames, &copied);
-                    Some(history.apply(roll, command))
+                    history.apply(roll, command)
                 });
             }
             Action::ResetFrames(frames) => {
                 return self.edit(|history, roll| {
                     let command = Command::reset(roll, frames);
-                    Some(history.apply(roll, command))
+                    history.apply(roll, command)
                 });
             }
             Action::Orient(frames, turn) => {
                 let edit = self.edit(|history, roll| {
                     let command = Command::orient(roll, frames.iter().copied(), turn);
-                    Some(history.apply(roll, command))
+                    history.apply(roll, command)
                 });
                 self.turn_previews(&frames, turn);
                 return edit;
@@ -477,7 +592,7 @@ impl State {
     /// Keeps `project` and runs its analysis. The roll settings form is kept
     /// for a cancel.
     fn start_analysis(&mut self, project: Project) -> Task<Message> {
-        let (screen, task) = analysis::State::start(project.roll.clone());
+        let (screen, task) = analysis::State::start(project.roll.clone(), self.engine());
         self.project = Some(project);
         self.history.clear();
         self.unsaved = false;
@@ -526,7 +641,7 @@ impl State {
         if project.roll.negative.is_none() {
             return self.start_analysis(project);
         }
-        let (screen, task) = analysis::State::open(project.roll.clone());
+        let (screen, task) = analysis::State::open(project.roll.clone(), self.engine());
         self.project = Some(project);
         self.history.clear();
         self.unsaved = false;
@@ -546,11 +661,21 @@ impl State {
         let Some(project) = &mut self.project else {
             return Task::none();
         };
-        let changed = change(&mut self.history, &mut project.roll);
-        let affected = match changed {
-            Some(affected) if !affected.is_empty() => affected,
-            _ => return Task::none(),
+        let Some(affected) = change(&mut self.history, &mut project.roll) else {
+            return Task::none();
         };
+        if let Screen::RollGrid(grid) = &mut self.screen {
+            grid.set_metadata(&project.roll.metadata);
+        }
+        if let Some(grid) = &mut self.before_frame_view {
+            grid.set_metadata(&project.roll.metadata);
+        }
+        // A metadata change has no affected frames: save it, render nothing.
+        if affected.is_empty() {
+            let metadata = project.roll.metadata.clone();
+            self.remember_metadata(&metadata);
+            return self.roll_changed();
+        }
         for &index in &affected {
             let Some(frame) = project.roll.frames.get(index) else {
                 continue;
@@ -602,6 +727,7 @@ impl State {
         let stream = analysis::rerender_thumbnails(
             project.roll.clone(),
             frames,
+            self.engine(),
             Arc::clone(&self.rerender_cancel),
         );
         Task::run(stream, Message::ThumbnailRendered)
@@ -768,9 +894,18 @@ impl State {
                 self.settings_open = true;
                 return;
             }
+            Destination::Presets => {
+                self.presets_open = true;
+                return;
+            }
+            Destination::Export => {
+                self.open_export();
+                return;
+            }
         };
         self.screen = next;
         self.apply_default_folder();
+        self.apply_presets();
         if destination == Destination::Welcome {
             self.before_frame_view = None;
         }
@@ -830,8 +965,13 @@ impl State {
             tracing::warn!(frame, "no open roll: the frame view does not open");
             return Task::none();
         };
-        let (mut screen, task) =
-            frame_view::State::open(project.roll.clone(), frame, self.thumbnails.clone());
+        let (mut screen, task) = frame_view::State::open(
+            project.roll.clone(),
+            frame,
+            self.thumbnails.clone(),
+            self.engine(),
+            self.wgpu_renderer,
+        );
         if let Screen::RollGrid(grid) = &self.screen {
             screen.set_selection(grid.selection().iter().copied().collect());
         }
@@ -866,6 +1006,137 @@ impl State {
                 welcome.set_default_folder(folder.clone());
             }
             Screen::Analysis(_) | Screen::RollGrid(_) | Screen::FrameView(_) => {}
+        }
+    }
+
+    /// Gives the preset library to the screens with a metadata form.
+    fn apply_presets(&mut self) {
+        match &mut self.screen {
+            Screen::RollSettings(form, _) => form.set_presets(&self.presets),
+            Screen::RollGrid(grid) => grid.set_presets(&self.presets),
+            Screen::Welcome(_) | Screen::Analysis(_) | Screen::FrameView(_) => {}
+        }
+    }
+
+    /// Opens the export dialog for the open roll and the frames selected in
+    /// the roll grid.
+    fn open_export(&mut self) {
+        let Some(project) = &self.project else {
+            tracing::warn!("the export opens only with an open roll");
+            return;
+        };
+        let selection = match &self.screen {
+            Screen::RollGrid(grid) => grid.selection().iter().copied().collect(),
+            _ => Vec::new(),
+        };
+        self.export = Some(export::State::new(
+            project,
+            selection,
+            self.export_presets.clone(),
+            self.engine(),
+        ));
+    }
+
+    /// Keeps `last` as the last export of the open roll. It is not an undo
+    /// step. Returns the auto-save task if it changed.
+    fn remember_export(&mut self, last: toml::Table) -> Task<Message> {
+        let Some(project) = &mut self.project else {
+            return Task::none();
+        };
+        if project.roll.last_export.as_ref() == Some(&last) {
+            return Task::none();
+        }
+        project.roll.last_export = Some(last);
+        self.roll_changed()
+    }
+
+    /// Keeps and saves the export presets. An error shows in the banner.
+    fn save_export_presets(&mut self, presets: ExportPresets) {
+        self.export_presets = presets;
+        let Some(path) = &self.export_presets_path else {
+            return;
+        };
+        if let Err(error) = self.export_presets.save(path) {
+            let message = error_text(error);
+            tracing::error!("{message}");
+            self.error = Some(message);
+        }
+    }
+
+    /// Adds the entries of `metadata` that are new to the preset library.
+    fn remember_metadata(&mut self, metadata: &RollMetadata) {
+        if self.presets.add_roll(metadata) {
+            self.presets_changed();
+        }
+    }
+
+    /// Goes back from the "Manage presets" dialog to the settings dialog
+    /// and keeps the edits.
+    fn close_presets(&mut self) {
+        self.presets_open = false;
+        // An added entry that the user left empty is not kept.
+        self.presets.drop_empty();
+        self.presets_changed();
+    }
+
+    /// Saves the preset library and gives it to the screens.
+    fn presets_changed(&mut self) {
+        self.apply_presets();
+        let Some(path) = &self.presets_path else {
+            return;
+        };
+        if let Err(error) = self.presets.save(path) {
+            let message = format!("{error:#}");
+            tracing::error!("{message}");
+            self.error = Some(message);
+        }
+    }
+
+    /// Starts the backend selection for the GPU setting on its own thread,
+    /// because opening a GPU can take about a second.
+    fn select_gpu(&mut self) -> Task<Message> {
+        self.gpu = None;
+        let mode = self.settings.gpu;
+        let (sender, receiver) = oneshot::channel();
+        thread::spawn(move || {
+            _ = sender.send(Backend::select(mode));
+        });
+        Task::perform(receiver, move |selection| {
+            let (backend, notice) = selection.unwrap_or_default();
+            Message::GpuSelected(mode, backend, notice)
+        })
+    }
+
+    /// Keeps the selected backend. A failed "On" also shows its error in
+    /// the banner. A result for an older setting is dropped.
+    fn gpu_selected(&mut self, mode: GpuMode, backend: Backend, notice: Option<GpuNotice>) {
+        if mode != self.settings.gpu {
+            return;
+        }
+        if let Some(GpuNotice::Error(text)) = &notice {
+            self.error = Some(text.clone());
+        }
+        if let Screen::FrameView(screen) = &mut self.screen {
+            screen.set_backend(backend.clone());
+        }
+        self.gpu = Some((backend, notice));
+    }
+
+    /// A new engine on the selected backend: the CPU until the selection
+    /// ends. The screens keep their engine, so it stays the same while
+    /// they run.
+    fn engine(&self) -> Engine {
+        let backend = self.gpu.as_ref().map(|(backend, _)| backend.clone());
+        Engine::default().with_backend(backend.unwrap_or_default())
+    }
+
+    /// The GPU line of the settings dialog.
+    fn gpu_status(&self) -> String {
+        match &self.gpu {
+            None => "Looking for a GPU…".to_owned(),
+            Some((Backend::Gpu(context), _)) => format!("Uses {}.", context.info()),
+            Some((Backend::Cpu, Some(notice))) => notice.text().to_owned(),
+            Some((Backend::Cpu, None)) => "The CPU processes the images.".to_owned(),
         }
     }
 
@@ -986,6 +1257,16 @@ fn edit_key(event: Event, status: event::Status, _window: window::Id) -> Option<
 /// Escape closes the settings dialog.
 fn dialog_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
     is_escape(&event).then_some(Message::Settings(settings::Message::Close))
+}
+
+/// Esc closes the export dialog; the dialog ignores it while the export runs.
+fn export_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    is_escape(&event).then_some(Message::Export(export::Message::Close))
+}
+
+/// Esc in the "Manage presets" dialog goes back to the settings dialog.
+fn presets_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    is_escape(&event).then_some(Message::Presets(presets::Message::Close))
 }
 
 fn is_escape(event: &Event) -> bool {
@@ -1364,6 +1645,33 @@ mod tests {
         assert_eq!(state.destination(), Destination::Welcome);
         let _ = state.update(Message::Settings(settings::Message::Close));
         assert!(!state.settings_open);
+    }
+
+    #[test]
+    fn gpu_selection_shows_its_message_and_drops_an_old_result() {
+        let mut state = state();
+        assert_eq!(state.gpu_status(), "Looking for a GPU…");
+
+        let failed = GpuNotice::Error("GPU failed".to_owned());
+        let _ = state.update(Message::GpuSelected(
+            GpuMode::On,
+            Backend::Cpu,
+            Some(failed),
+        ));
+        assert!(
+            state.gpu.is_none(),
+            "a result for an old mode must be dropped"
+        );
+
+        state.settings.gpu = GpuMode::On;
+        let failed = GpuNotice::Error("GPU failed".to_owned());
+        let _ = state.update(Message::GpuSelected(
+            GpuMode::On,
+            Backend::Cpu,
+            Some(failed),
+        ));
+        assert_eq!(state.gpu_status(), "GPU failed");
+        assert_eq!(state.error(), Some("GPU failed"));
     }
 
     #[test]

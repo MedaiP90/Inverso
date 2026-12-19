@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tools/*"]
 
 [workspace.package]
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
@@ -29,6 +29,10 @@ tiff = { version = "0.11.3", default-features = false, features = ["deflate", "l
 rawler = "0.8.0"
 # Input ICC profiles (and later output profiles). Used only in `inverso-io`.
 lcms2 = "6.3.0"
+# EXIF block of the exported files. Used only in `inverso-io`.
+little_exif = "0.6.23"
+# Reads EXIF back in tests. Same version as iced uses, so only one copy is built.
+kamadak-exif = "0.6.2"
 # Native file dialogs of the app (xdg-desktop-portal on Linux, so it works on Wayland).
 rfd = "0.18.0"
 # Only the icon enum and the font bytes: its `iced` feature asks for any iced 0.x.
@@ -36,10 +40,20 @@ lucide-icons = "1.89.0"
 # Config folder of the app settings.
 directories = "6.0.0"
 image = { version = "0.25.10", default-features = false, features = ["tiff", "png", "jpeg"] }
+# PNG export with iCCP, eXIf, and iTXt chunks. Same crate version as `image` uses, so only one copy is built.
+png = "0.18.1"
+# JPEG export: the `image` encoder cannot add the XMP APP1 segment.
+jpeg-encoder = "0.7.1"
 # iced and wgpu must change together, by hand: keep the exact pin.
 iced = { version = "=0.14.0", features = ["wgpu", "tiny-skia", "canvas", "image-without-codecs", "advanced"] }
 # Same crate version as iced_wgpu uses (`cargo tree -i wgpu`), so the types match the renderer.
 wgpu = { version = "=27.0.1", default-features = false, features = ["std", "wgsl"] }
+# Waits for the wgpu futures (adapter, device, buffer map) without an async runtime.
+pollster = "1.0.3"
+# Byte views of the GPU buffers and uniforms, without unsafe code. wgpu uses it too.
+bytemuck = { version = "1.25.2", features = ["derive"] }
+# Only to validate the WGSL shaders in tests: the same version as wgpu uses.
+naga = { version = "=27.0.3", features = ["wgsl-in"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

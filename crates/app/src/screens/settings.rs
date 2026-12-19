@@ -4,15 +4,19 @@
 
 use std::path::{Path, PathBuf};
 
-use iced::widget::{button, column, row, space, text, toggler};
+use iced::widget::{Row, button, column, row, space, text, toggler};
 use iced::{Element, Fill, Task};
 
-use super::{Action, file_dialog};
+use inverso_engine::GpuMode;
+
+use super::{Action, Destination, file_dialog};
 use crate::settings::Settings;
 use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, section_label};
 
 /// Width of the dialog.
 const WIDTH: f32 = 560.0;
+/// Width of the Off / Auto / On control.
+const GPU_MODE_WIDTH: f32 = 180.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -25,6 +29,9 @@ pub enum Message {
     FolderChosen(Option<PathBuf>),
     /// The file dialogs start where the system chooses.
     FolderCleared,
+    GpuModeChosen(GpuMode),
+    /// Opens the dialog that edits the preset library.
+    ManagePresets,
 }
 
 /// Applies `message` to a copy of `settings`. A change asks the app to save
@@ -44,12 +51,19 @@ pub fn update(message: Message, settings: &Settings) -> Action<Message> {
         Message::FolderChosen(None) => return Action::None,
         Message::FolderChosen(Some(folder)) => changed.default_folder = Some(folder),
         Message::FolderCleared => changed.default_folder = None,
+        Message::GpuModeChosen(mode) => changed.gpu = mode,
+        Message::ManagePresets => return Action::Navigate(Destination::Presets),
     }
     Action::SaveSettings(changed)
 }
 
-/// The dialog for `settings`, stored at `path`.
-pub fn view<'a>(settings: &'a Settings, path: Option<&'a Path>) -> Element<'a, Message> {
+/// The dialog for `settings`, stored at `path`. `gpu_status` tells which
+/// GPU the app uses, or why it uses the CPU.
+pub fn view<'a>(
+    settings: &'a Settings,
+    path: Option<&'a Path>,
+    gpu_status: String,
+) -> Element<'a, Message> {
     let order = if settings.frames_to_check_first {
         "Frames to check first, then the other frames."
     } else {
@@ -72,6 +86,12 @@ pub fn view<'a>(settings: &'a Settings, path: Option<&'a Path>) -> Element<'a, M
             settings.frames_to_check_first,
             Message::CheckFirstToggled,
         ),
+        space().height(14),
+        section_label("Processing"),
+        gpu_mode(settings.gpu, gpu_status),
+        space().height(14),
+        section_label("Metadata"),
+        manage_presets(),
     ];
 
     let file = path.map_or_else(
@@ -118,6 +138,57 @@ fn default_folder(folder: Option<&Path>) -> Element<'_, Message> {
             Some(Message::ChooseFolder)
         ))
         .spacing(8)
+        .align_y(iced::Center)
+        .padding([12, 0]),
+        theme::rule(),
+    ]
+    .into()
+}
+
+/// The button that opens the preset library.
+fn manage_presets<'a>() -> Element<'a, Message> {
+    row![
+        column![
+            text("Presets").size(14),
+            text("The cameras, lenses, films, and labs that the metadata form suggests.")
+                .size(12)
+                .color(MUTED),
+        ]
+        .spacing(2)
+        .width(Fill),
+        icon_button(
+            Icon::BookMarked,
+            "Manage presets",
+            Some(Message::ManagePresets)
+        ),
+    ]
+    .spacing(16)
+    .align_y(iced::Center)
+    .padding([12, 0])
+    .into()
+}
+
+/// The GPU processing choice, with the GPU in use or the reason for the CPU.
+fn gpu_mode<'a>(mode: GpuMode, status: String) -> Element<'a, Message> {
+    let choices = GpuMode::ALL.map(|choice| {
+        let label = match choice {
+            GpuMode::Off => "Off",
+            GpuMode::Auto => "Auto",
+            GpuMode::On => "On",
+        };
+        theme::segment(label, choice == mode, Message::GpuModeChosen(choice))
+    });
+    column![
+        row![
+            column![
+                text("GPU processing").size(14),
+                text(status).size(12).color(MUTED),
+            ]
+            .spacing(2)
+            .width(Fill),
+            Row::with_children(choices).spacing(4).width(GPU_MODE_WIDTH),
+        ]
+        .spacing(16)
         .align_y(iced::Center)
         .padding([12, 0]),
         theme::rule(),
@@ -183,5 +254,15 @@ mod tests {
             panic!("clear must save the settings");
         };
         assert_eq!(cleared.default_folder, None);
+    }
+
+    #[test]
+    fn a_chosen_gpu_mode_is_saved() {
+        let Action::SaveSettings(changed) =
+            update(Message::GpuModeChosen(GpuMode::Off), &Settings::default())
+        else {
+            panic!("a GPU mode must save the settings");
+        };
+        assert_eq!(changed.gpu, GpuMode::Off);
     }
 }

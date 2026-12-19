@@ -2,18 +2,25 @@
 //! a dark holder, the film rebate, and a negative image area.
 
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use inverso_core::color::srgb_encode;
-use inverso_core::test_utils::{gradient_positive, synthetic_negative};
+use inverso_core::test_utils::{ChannelDifference, gradient_positive, synthetic_negative};
 use inverso_core::{
-    DensityRange, EndPoints, FilmBase, FilmicCurve, LinearImage, NormRect, OutputColorSpace,
-    ToneCurve, crop_rotate,
+    CHANNELS, DensityRange, EndPoints, FilmBase, FilmicCurve, LinearImage, NormRect,
+    OutputColorSpace, ToneCurve, crop_rotate,
 };
-use inverso_engine::{Engine, EngineError, EngineOptions, FrameError, RenderSize, Step};
-use inverso_io::TiffOptions;
+use inverso_engine::{
+    Backend, Engine, EngineError, EngineOptions, ExportJob, ExportReport, ExportSettings,
+    FileFormat, FrameError, Progress, RenderSize, Step, ViewPipeline,
+};
+use inverso_io::ExportOptions;
 use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, Orientation, Roll};
+
+mod common;
 
 const EXPOSURES: [f32; 3] = [1.0, 0.8, 0.6];
 /// Scan size, and the size of the holder opening and of the image area
@@ -26,6 +33,14 @@ const HOLDER: f32 = 0.0006;
 
 fn no_cancel() -> AtomicBool {
     AtomicBool::new(false)
+}
+
+/// An export with the default settings to `folder`.
+fn job(folder: &Path) -> ExportJob {
+    ExportJob {
+        folder: folder.to_owned(),
+        ..ExportJob::default()
+    }
 }
 
 fn test_dir(name: &str) -> PathBuf {
@@ -84,12 +99,12 @@ fn roll_of(dir: &Path, film: FilmType, ranges: [DensityRange; 3]) -> Roll {
         .map(|(i, &exposure)| {
             let negative = synthetic_negative(&positive(exposure), &base, &ranges);
             let path = dir.join(format!("neg-{i}.tif"));
-            inverso_io::export_tiff16(
+            inverso_io::export(
                 &map(&scan(&negative, &base), srgb_encode),
-                OutputColorSpace::Srgb,
+                &ExportOptions::default(),
+                None,
                 &path,
                 &[],
-                TiffOptions::default(),
             )
             .unwrap();
             Frame::new(i as u32 + 1, path)
@@ -162,7 +177,13 @@ fn analyze_then_export_restores_the_positives_without_a_manual_crop() {
     roll.end_points = Some(roll.negative.unwrap().end_points);
     let out_dir = dir.join("out");
     let report = engine
-        .export(&roll, &[0, 1, 2], &out_dir, |_| {}, &AtomicBool::new(false))
+        .export(
+            &roll,
+            &[0, 1, 2],
+            &job(&out_dir),
+            |_| {},
+            &AtomicBool::new(false),
+        )
         .unwrap();
 
     assert!(failures.is_empty(), "{failures:?}");
@@ -201,11 +222,17 @@ fn bw_roll_exports_gray_files_that_restore_the_positives() {
     assert!(params.film_base.is_gray() && params.end_points.is_gray());
     roll.end_points = Some(params.end_points);
     let gray = engine
-        .export(&roll, &[0, 1, 2], &dir.join("gray"), |_| {}, &no_cancel())
+        .export(
+            &roll,
+            &[0, 1, 2],
+            &job(&dir.join("gray")),
+            |_| {},
+            &no_cancel(),
+        )
         .unwrap();
     roll.bw_output = BwOutput::Rgb;
     let rgb = engine
-        .export(&roll, &[0], &dir.join("rgb"), |_| {}, &no_cancel())
+        .export(&roll, &[0], &job(&dir.join("rgb")), |_| {}, &no_cancel())
         .unwrap();
 
     for (path, &exposure) in gray.written.iter().zip(&EXPOSURES) {
@@ -252,12 +279,12 @@ fn slide_roll(dir: &Path) -> Roll {
             })
             .collect();
         let slide = LinearImage::try_new(image.width(), image.height(), data).unwrap();
-        inverso_io::export_tiff16(
+        inverso_io::export(
             &map(&scan(&slide, &black), srgb_encode),
-            OutputColorSpace::Srgb,
+            &ExportOptions::default(),
+            None,
             &frame.source,
             &[],
-            TiffOptions::default(),
         )
         .unwrap();
     }
@@ -306,13 +333,25 @@ fn e6_roll_exports_the_slides_back() {
     }
     roll.end_points = Some(params.end_points);
     let plain = engine
-        .export(&roll, &[0, 1, 2], &dir.join("plain"), |_| {}, &no_cancel())
+        .export(
+            &roll,
+            &[0, 1, 2],
+            &job(&dir.join("plain")),
+            |_| {},
+            &no_cancel(),
+        )
         .unwrap();
     for frame in &mut roll.frames {
         frame.overrides.gray_world = Some(true);
     }
     let balanced = engine
-        .export(&roll, &[0], &dir.join("gray-world"), |_| {}, &no_cancel())
+        .export(
+            &roll,
+            &[0],
+            &job(&dir.join("gray-world")),
+            |_| {},
+            &no_cancel(),
+        )
         .unwrap();
 
     for (path, &exposure) in plain.written.iter().zip(&EXPOSURES) {
@@ -494,12 +533,12 @@ fn the_engine_decodes_the_flat_field_photo_once() {
     let flat_path = dir.join("flat.tif");
     // An even flat field (same aspect ratio as the scans) changes nothing.
     let flat = LinearImage::try_new(SCAN.0, SCAN.1, vec![0.5; SCAN.0 * SCAN.1 * 3]).unwrap();
-    inverso_io::export_tiff16(
+    inverso_io::export(
         &map(&flat, srgb_encode),
-        OutputColorSpace::Srgb,
+        &ExportOptions::default(),
+        None,
         &flat_path,
         &[],
-        TiffOptions::default(),
     )
     .unwrap();
     roll.flat_field = Some(flat_path.clone());
@@ -601,6 +640,109 @@ fn a_missing_frame_does_not_stop_the_analysis() {
 }
 
 #[test]
+fn template_export_writes_the_expected_file_names() {
+    let dir = test_dir("template");
+    let mut roll = negative_roll(&dir);
+    roll.metadata.film_stock = "Portra 400".into();
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    let settings = ExportSettings {
+        format: FileFormat::Jpeg,
+        template: "{roll}_{number:02}_{film}".parse().unwrap(),
+        long_side: NonZeroU32::new(120),
+        ..ExportSettings::default()
+    };
+    let mut export_job = ExportJob {
+        settings,
+        folder: dir.join("out"),
+        roll_name: "Trieste".into(),
+    };
+
+    let named = engine
+        .export(&roll, &[0, 1, 2], &export_job, |_| {}, &no_cancel())
+        .unwrap();
+    export_job.settings.template = "{film}".parse().unwrap();
+    let same = engine
+        .export(&roll, &[0, 1, 2], &export_job, |_| {}, &no_cancel())
+        .unwrap();
+
+    let names = |report: &ExportReport| -> Vec<String> {
+        report
+            .written
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    assert!(named.failures.is_empty(), "{named:?}");
+    assert_eq!(
+        names(&named),
+        [
+            "Trieste_01_Portra 400.jpg",
+            "Trieste_02_Portra 400.jpg",
+            "Trieste_03_Portra 400.jpg"
+        ]
+    );
+    assert_eq!(
+        names(&same),
+        ["Portra 400.jpg", "Portra 400_2.jpg", "Portra 400_3.jpg"]
+    );
+    let image = inverso_io::decode(&named.written[0])
+        .unwrap()
+        .camera_image
+        .image;
+    assert_eq!(image.width().max(image.height()), 120);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn prophoto_export_matches_its_embedded_profile() {
+    let dir = test_dir("prophoto");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    roll.end_points = Some(roll.negative.unwrap().end_points);
+    let mut export_job = job(&dir.join("out"));
+    export_job.settings.color_space = OutputColorSpace::ProPhoto;
+
+    let report = engine
+        .export(&roll, &[0], &export_job, |_| {}, &no_cancel())
+        .unwrap();
+
+    // The decoder reads the embedded profile, so a wrong encoding shows as
+    // a color error.
+    let exported = inverso_io::decode(&report.written[0])
+        .unwrap()
+        .camera_image
+        .image;
+    let error = mean_error(&exported, &positive(EXPOSURES[0]));
+    assert!(error < 0.02, "mean error {error}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn settings_that_cannot_make_a_file_stop_the_export() {
+    let dir = test_dir("bad-settings");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    let mut export_job = job(&dir.join("out"));
+    export_job.settings.format = FileFormat::Jpeg;
+    export_job.settings.color_space = OutputColorSpace::ProPhoto;
+
+    let result = engine.export(&roll, &[0], &export_job, |_| {}, &no_cancel());
+
+    assert!(matches!(result, Err(EngineError::ExportSettings(_))));
+    assert!(!dir.join("out").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn cancel_stops_the_export_before_all_frames() {
     let dir = test_dir("cancel");
     let mut roll = negative_roll(&dir);
@@ -618,7 +760,7 @@ fn cancel_stops_the_export_before_all_frames() {
         .export(
             &roll,
             &[0, 1, 2],
-            &out_dir,
+            &job(&out_dir),
             |_| cancel.store(true, Ordering::Relaxed),
             &cancel,
         )
@@ -659,5 +801,228 @@ fn cancel_stops_the_analysis_after_the_current_frame() {
             .iter()
             .all(|frame| frame.auto_end_points.is_none())
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The result of a thumbnail render and the result of each frame by index.
+type Thumbnails = (
+    Result<(), EngineError>,
+    Vec<(usize, Result<LinearImage, EngineError>)>,
+);
+
+/// Renders the thumbnails of `frames` and gives the result of each frame by index.
+fn thumbnails(
+    engine: &Engine,
+    roll: &Roll,
+    frames: &[usize],
+    cancel: &AtomicBool,
+    progress: impl Fn(Progress) + Sync,
+) -> Thumbnails {
+    let results = Mutex::new(Vec::new());
+    let outcome = engine.render_thumbnails(roll, frames, 64, progress, cancel, |index, result| {
+        results.lock().unwrap().push((index, result));
+    });
+    let mut results = results.into_inner().unwrap();
+    results.sort_by_key(|(index, _)| *index);
+    (outcome, results)
+}
+
+#[test]
+fn parallel_thumbnails_match_single_renders() {
+    let dir = test_dir("thumbnails");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+
+    let (outcome, results) = thumbnails(&engine, &roll, &[0, 1, 2], &no_cancel(), |_| {});
+
+    outcome.unwrap();
+    assert_eq!(results.len(), 3);
+    for (index, result) in results {
+        let single = engine
+            .render(&roll, index, RenderSize::LongSide(64), |_| {})
+            .unwrap();
+        assert_eq!(result.unwrap(), single.image, "frame {index}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cancel_stops_the_thumbnails_before_all_frames() {
+    let dir = test_dir("thumbnails-cancel");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::new(EngineOptions {
+        max_parallel_frames: 1,
+        ..EngineOptions::default()
+    });
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    let cancel = AtomicBool::new(false);
+
+    let (outcome, results) = thumbnails(&engine, &roll, &[0, 1, 2], &cancel, |_| {
+        cancel.store(true, Ordering::Relaxed);
+    });
+
+    assert!(
+        matches!(outcome, Err(EngineError::Cancelled)),
+        "{outcome:?}"
+    );
+    assert_eq!(results.len(), 1);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_missing_scan_fails_only_its_thumbnail() {
+    let dir = test_dir("thumbnails-missing");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    roll.frames[1].source = dir.join("missing.tif");
+
+    let (outcome, results) = thumbnails(&engine, &roll, &[0, 1, 2], &no_cancel(), |_| {});
+
+    outcome.unwrap();
+    let failed: Vec<usize> = results
+        .iter()
+        .filter(|(_, result)| result.is_err())
+        .map(|(index, _)| *index)
+        .collect();
+    assert_eq!(failed, [1]);
+    assert!(matches!(
+        results[1].1,
+        Err(EngineError::Frame(FrameError::Decode(_)))
+    ));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Largest and mean difference per channel that a GPU render may have
+/// against the CPU render, on encoded output values in 0–1.
+const GPU_MAX_DIFFERENCE: f32 = 1.0 / 4096.0;
+const GPU_MEAN_DIFFERENCE: f32 = 1.0 / 65536.0;
+
+/// Largest difference per channel of the frame view display against the
+/// CPU render: the display textures hold `f16` values, which are 1/2048
+/// apart near 1.0 (measured: at most 4.9e-4); this leaves room for the GPU
+/// math.
+const VIEW_MAX_DIFFERENCE: f32 = 1.0 / 1024.0;
+
+/// The frame view conversion on a GPU device (display textures, here in
+/// small tiles) shows the CPU render of a viewer, and its CPU preview is
+/// that render. Without a usable GPU the test skips itself.
+#[test]
+fn gpu_view_matches_the_cpu_render_for_every_film_type() {
+    let Some(gpu) = common::usable_gpu() else {
+        return;
+    };
+    let engine = Engine::default();
+    let mut view = ViewPipeline::new(gpu.device()).unwrap().with_tile_side(64);
+    let dir = test_dir("gpu-view");
+    let film_dir = |name: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let rolls = [
+        negative_roll(&film_dir("c41")),
+        roll_of(
+            &film_dir("bw"),
+            FilmType::Bw,
+            [DensityRange::new(0.1, 1.9); 3],
+        ),
+        slide_roll(&film_dir("e6")),
+    ];
+    let size = RenderSize::LongSide(320);
+    for mut roll in rolls {
+        engine
+            .analyze(&mut roll, None, |_| {}, &no_cancel())
+            .unwrap();
+        for index in 0..roll.frames.len() {
+            let name = format!("{:?} frame {index}", roll.film);
+            let (cpu, _) = engine
+                .render_with_histogram(&roll, index, size, |_| {})
+                .unwrap();
+            let (frame, _) = engine.view(&roll, index, size, |_| {}).unwrap();
+            assert_eq!(frame.preview, cpu.image, "{name}");
+            view.upload(gpu.device(), gpu.queue(), frame.input.image())
+                .unwrap();
+            assert!(view.tiles().len() > 1, "{name}: one tile only");
+            view.convert(gpu.device(), gpu.queue(), &frame.conversion)
+                .unwrap();
+            let shown = view.read_display(gpu.device(), gpu.queue()).unwrap();
+            let difference = ChannelDifference::between(&cpu.image, &shown);
+            println!("{name}: {difference:?}");
+            for channel in 0..CHANNELS {
+                assert!(
+                    difference.max[channel] <= VIEW_MAX_DIFFERENCE,
+                    "{name}: {difference:?}"
+                );
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The GPU and the CPU renders of every frame of a C-41, a B&W and an E-6
+/// roll are the same within a small tolerance: the full size (one GPU
+/// chain) and the preview of a viewer (GPU crop and GPU conversion of the
+/// kept input). Without a usable GPU the test skips itself.
+#[test]
+fn gpu_renders_match_the_cpu_for_every_film_type() {
+    let Some(gpu) = common::usable_gpu() else {
+        return;
+    };
+    let cpu_engine = Engine::default();
+    let gpu_engine = Engine::default().with_backend(Backend::Gpu(gpu));
+    let dir = test_dir("gpu-compare");
+    let film_dir = |name: &str| {
+        let path = dir.join(name);
+        fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let rolls = [
+        negative_roll(&film_dir("c41")),
+        roll_of(
+            &film_dir("bw"),
+            FilmType::Bw,
+            [DensityRange::new(0.1, 1.9); 3],
+        ),
+        slide_roll(&film_dir("e6")),
+    ];
+    for mut roll in rolls {
+        cpu_engine
+            .analyze(&mut roll, None, |_| {}, &no_cancel())
+            .unwrap();
+        for index in 0..roll.frames.len() {
+            for size in [RenderSize::Full, RenderSize::LongSide(320)] {
+                let render = |engine: &Engine| match size {
+                    RenderSize::Full => engine.render(&roll, index, size, |_| {}).unwrap(),
+                    RenderSize::LongSide(_) => {
+                        engine
+                            .render_with_histogram(&roll, index, size, |_| {})
+                            .unwrap()
+                            .0
+                    }
+                };
+                let cpu = render(&cpu_engine);
+                let gpu = render(&gpu_engine);
+                let name = format!("{:?} frame {index} {size:?}", roll.film);
+                assert!(gpu.gpu_notice.is_none(), "{name}: {:?}", gpu.gpu_notice);
+                let difference = ChannelDifference::between(&cpu.image, &gpu.image);
+                println!("{name}: {difference:?}");
+                for channel in 0..CHANNELS {
+                    assert!(
+                        difference.max[channel] <= GPU_MAX_DIFFERENCE
+                            && difference.mean[channel] <= GPU_MEAN_DIFFERENCE,
+                        "{name}: {difference:?}"
+                    );
+                }
+            }
+        }
+    }
     fs::remove_dir_all(dir).unwrap();
 }

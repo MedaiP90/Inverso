@@ -1,6 +1,7 @@
 //! Line candidates (hairs and scratches): Hessian ridge filter, hysteresis
 //! and skeleton.
 
+use inverso_core::gaussian_weights;
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 use rayon::slice::ParallelSliceMut;
 
@@ -14,8 +15,6 @@ use crate::components::{BoundingBox, Component, Run};
 
 /// Frangi parameter of the blob ratio `λ1 / λ2`.
 const FRANGI_BETA: f32 = 0.5;
-/// The Gaussian kernel reaches 3 `σ`.
-const KERNEL_REACH: f32 = 3.0;
 /// Percentile of the line `z` of a component that gives its contrast: the
 /// center of the line, not the weak pixels at its sides.
 const LINE_Z_PERCENTILE: f32 = 0.75;
@@ -50,14 +49,9 @@ impl LineCandidate {
     }
 }
 
-/// Finds the line candidates of both polarities in `d_w`.
-///
-/// The filter runs at half resolution (full resolution with
-/// `line_full_res`). The ridge strength at each scale is divided by its own
-/// noise, measured on the flat noise blocks, and the best scale wins. As
-/// for the spots, a pixel also needs the residual of the z-map
-/// (`z_maps`). This also removes the side lobes of the opposite polarity
-/// that the Hessian gives next to a strong line.
+/// Finds the line candidates of both polarities in `d_w`: the
+/// [`line_z`] response with hysteresis and skeleton measures.
+#[cfg(test)]
 pub(crate) fn line_candidates(
     d_w: &Plane,
     sigma: &Plane,
@@ -67,25 +61,36 @@ pub(crate) fn line_candidates(
     params: &DetectParams,
     scale: f32,
 ) -> PerPolarity<Vec<LineCandidate>> {
-    let factor = if params.line_full_res { 1 } else { 2 };
+    let z = line_z(d_w, sigma, z_maps, noise, film_axis, params, scale);
+    line_components(&z, d_w.width(), d_w.height(), params)
+}
+
+/// The line response of both polarities in `d_w`, at the work resolution.
+///
+/// The filter runs at half resolution (full resolution with
+/// `line_full_res`). The ridge strength at each scale is divided by its own
+/// noise, measured on the flat noise blocks, and the best scale wins. As
+/// for the spots, a pixel also needs the residual of the z-map
+/// (`z_maps`). This also removes the side lobes of the opposite polarity
+/// that the Hessian gives next to a strong line.
+pub(crate) fn line_z(
+    d_w: &Plane,
+    sigma: &Plane,
+    z_maps: &PerPolarity<Plane>,
+    noise: &NoiseModel,
+    film_axis: FilmAxis,
+    params: &DetectParams,
+    scale: f32,
+) -> PerPolarity<Plane> {
+    let factor = line_factor(params);
     let work = d_w.downscale(factor);
     let sigma = sigma.downscale(factor);
-    let samples: Vec<(usize, usize)> = noise
-        .flat_blocks()
-        .iter()
-        .flat_map(|block| block.pixels(2 * factor))
-        .map(|(x, y)| {
-            (
-                (x / factor).min(work.width() - 1),
-                (y / factor).min(work.height() - 1),
-            )
-        })
-        .collect();
+    let samples = work_samples(noise, factor, work.width(), work.height());
 
     let zero = || Plane::from_fn(work.width(), work.height(), |_, _| 0.0);
     let mut best = PerPolarity::from_fn(|_| zero());
-    for &scale_half_px in &params.line_scales_half_px {
-        let ridge = Ridge::at_scale(&work, scale_half_px * scale * 2.0 / factor as f32);
+    for ridge_scale in work_scales(params, scale) {
+        let ridge = Ridge::at_scale(&work, ridge_scale);
         let noise_level = ridge.noise_level(&sigma, &samples);
         best = PerPolarity::from_fn(|polarity| {
             let previous = best.get(polarity);
@@ -97,23 +102,74 @@ pub(crate) fn line_candidates(
     }
 
     let z_maps = PerPolarity::from_fn(|polarity| z_maps.get(polarity).downscale(factor));
-    let length = params.oriented_length_px * scale / factor as f32;
+    let length = oriented_length(params, scale);
     let oriented = oriented_line_z_both(&z_maps, film_axis, &samples, params, length);
     PerPolarity::from_fn(|polarity| {
         let z_map = z_maps.get(polarity);
         let ridge_z = best.get(polarity);
         let oriented = oriented.get(polarity);
-        let z = Plane::from_fn(work.width(), work.height(), |x, y| {
+        Plane::from_fn(work.width(), work.height(), |x, y| {
             ridge_z
                 .get(x, y)
                 .min(z_map.get(x, y))
                 .max(oriented.get(x, y))
-        });
+        })
+    })
+}
+
+/// The line candidates of the [`line_z`] response `z`: hysteresis, and the
+/// skeleton measures of each component at full resolution (`width` ×
+/// `height`).
+pub(crate) fn line_components(
+    z: &PerPolarity<Plane>,
+    width: usize,
+    height: usize,
+    params: &DetectParams,
+) -> PerPolarity<Vec<LineCandidate>> {
+    let factor = line_factor(params);
+    PerPolarity::from_fn(|polarity| {
+        let z = z.get(polarity);
         z.hysteresis(params.line_z_high, params.line_z_low)
             .iter()
-            .map(|component| measure(component, &z, factor, d_w.width(), d_w.height()))
+            .map(|component| measure(component, z, factor, width, height))
             .collect()
     })
+}
+
+/// Downscale factor of the line filters.
+pub(crate) fn line_factor(params: &DetectParams) -> usize {
+    if params.line_full_res { 1 } else { 2 }
+}
+
+/// Pixels of the flat noise blocks at the work resolution of the line
+/// filters, a plane of `width` × `height`.
+pub(crate) fn work_samples(
+    noise: &NoiseModel,
+    factor: usize,
+    width: usize,
+    height: usize,
+) -> Vec<(usize, usize)> {
+    noise
+        .flat_blocks()
+        .iter()
+        .flat_map(|block| block.pixels(2 * factor))
+        .map(|(x, y)| ((x / factor).min(width - 1), (y / factor).min(height - 1)))
+        .collect()
+}
+
+/// Gaussian `σ` of each Hessian scale, in pixels of the work resolution.
+pub(crate) fn work_scales(params: &DetectParams, scale: f32) -> Vec<f32> {
+    let factor = line_factor(params) as f32;
+    params
+        .line_scales_half_px
+        .iter()
+        .map(|scale_half_px| scale_half_px * scale * 2.0 / factor)
+        .collect()
+}
+
+/// Length of the oriented line segments, in pixels of the work resolution.
+pub(crate) fn oriented_length(params: &DetectParams, scale: f32) -> f32 {
+    params.oriented_length_px * scale / line_factor(params) as f32
 }
 
 /// Scale-normalized Hessian eigenvalues of one scale.
@@ -193,12 +249,8 @@ impl Ridge {
 
 /// Separable Gaussian blur; the edges repeat the outer pixels.
 fn gaussian_blur(plane: &Plane, sigma: f32) -> Plane {
-    let radius = (KERNEL_REACH * sigma).ceil() as isize;
-    let weights: Vec<f32> = (-radius..=radius)
-        .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
-        .collect();
-    let total: f32 = weights.iter().sum();
-    let weights: Vec<f32> = weights.iter().map(|w| w / total).collect();
+    let weights = gaussian_weights(sigma);
+    let radius = (weights.len() / 2) as isize;
     let (width, height) = (plane.width(), plane.height());
     let clamp = |i: isize, size: usize| i.clamp(0, size as isize - 1) as usize;
 

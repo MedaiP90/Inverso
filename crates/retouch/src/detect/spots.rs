@@ -5,6 +5,7 @@ use super::morph::{Octagon, erode, white_top_hat};
 use super::noise::{Block, NoiseModel, median_of};
 use super::params::{DetectParams, scaled_px};
 use super::plane::Plane;
+#[cfg(test)]
 use crate::components::Component;
 
 /// Finds the spots of `polarity` in `d_w`: the top-hat response in units
@@ -16,6 +17,7 @@ use crate::components::Component;
 ///
 /// A pixel also needs the residual of the z-map (`z_map`): the estimators
 /// must agree, as for the residual itself.
+#[cfg(test)]
 pub(crate) fn spot_candidates(
     d_w: &Plane,
     sigma: &Plane,
@@ -25,19 +27,34 @@ pub(crate) fn spot_candidates(
     params: &DetectParams,
     scale: f32,
 ) -> Vec<Component> {
-    let radius = params.spot_radii_px.iter().copied().fold(0.0, f32::max);
+    spot_z(d_w, sigma, z_map, noise, polarity, params, scale)
+        .hysteresis(params.spot_z_high, params.spot_z_low)
+}
+
+/// The spot response of `polarity` in units of the local noise, before
+/// the hysteresis of [`spot_candidates`].
+pub(crate) fn spot_z(
+    d_w: &Plane,
+    sigma: &Plane,
+    z_map: &Plane,
+    noise: &NoiseModel,
+    polarity: Polarity,
+    params: &DetectParams,
+    scale: f32,
+) -> Plane {
     let sign = polarity.sign();
     let signed = Plane::from_fn(d_w.width(), d_w.height(), |x, y| sign * d_w.get(x, y));
-    let response = lifted_top_hat(
-        &signed,
-        Octagon::new(scaled_px(radius, scale)),
-        sigma,
-        noise.flat_blocks(),
-    );
-    let z = Plane::from_fn(d_w.width(), d_w.height(), |x, y| {
+    let octagon = spot_octagon(params, scale);
+    let response = lifted_top_hat(&signed, octagon, sigma, noise.flat_blocks());
+    Plane::from_fn(d_w.width(), d_w.height(), |x, y| {
         (response.get(x, y) / sigma.get(x, y)).min(z_map.get(x, y))
-    });
-    z.hysteresis(params.spot_z_high, params.spot_z_low)
+    })
+}
+
+/// The octagon of the spot top-hat: the largest spot radius.
+pub(crate) fn spot_octagon(params: &DetectParams, scale: f32) -> Octagon {
+    let radius = params.spot_radii_px.iter().copied().fold(0.0, f32::max);
+    Octagon::new(scaled_px(radius, scale))
 }
 
 /// White top-hat by reconstruction from a lifted erosion.
@@ -56,9 +73,7 @@ fn lifted_top_hat(plane: &Plane, octagon: Octagon, sigma: &Plane, blocks: &[Bloc
     let marker = Plane::from_fn(plane.width(), plane.height(), |x, y| {
         (eroded.get(x, y) + lift * sigma.get(x, y)).min(plane.get(x, y))
     });
-    // A shape that holds the octagon floods back from its eroded core,
-    // which is at most two octagon sizes away.
-    white_top_hat(plane, &marker, 2 * octagon.extent())
+    white_top_hat(plane, &marker)
 }
 
 /// Median of `value` on the blocks (every second pixel); 0 without blocks.

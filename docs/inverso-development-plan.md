@@ -200,6 +200,11 @@ The app does not guess the orientation of the picture content. Only the user kno
 - The `gpu` crate has the same pipeline steps as `wgpu` compute shaders: linearization, flat-field, film base, density, curves, color conversion, and the filter steps of the defect detection.
 - In **Auto** mode, the app uses the GPU only if a compatible GPU is available. If the GPU fails, the app uses the CPU and shows a message.
 - The GPU makes previews faster at full resolution and makes the export of a full roll faster.
+- The GPU is used only where it is faster than the CPU. The data transfer to and from the GPU costs time, so:
+  - The GPU buffers are reused from frame to frame (no new buffer and no zero clear for each frame).
+  - While the user edits a frame, the input of the conversion (the frame after the flat field, the crop, and the dust fill) stays in memory: on the GPU for the GPU backend. A slider change (exposure, white balance, curve, end points, film base) runs only the conversion again, not the decode and the steps before it.
+  - The filter steps of the defect detection run on the GPU: they are the slowest per-pixel step on the CPU (seconds per frame).
+  - Frame detection, the dust fill, and the statistics on proxies stay on the CPU: they are cheap or do not fit the GPU.
 - The `gpu` crate uses the same wgpu version as iced. The app shows the output texture with the iced `Shader` widget, without a copy to memory. If iced uses the `tiny-skia` software renderer, the app copies the result to memory and shows it with the `image` widget.
 - **Automatic tests** compare the GPU output with the CPU output. The difference must be less than a small tolerance.
 
@@ -424,6 +429,7 @@ Each milestone gives a result that you can use.
 - `gpu` crate with `wgpu` compute shaders for all pipeline steps.
 - Same wgpu version as iced: the UI shows the GPU output texture directly with the `Shader` widget.
 - Off / Auto / On setting and automatic CPU fallback.
+- Reused GPU buffers, and a frame cache so that a slider change runs only the conversion.
 - Tests that compare GPU output with CPU output on all three platforms.
 
 ### M8 — Metadata and full export

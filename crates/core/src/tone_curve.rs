@@ -125,6 +125,11 @@ pub struct ToneLut {
 }
 
 impl ToneLut {
+    /// The sampled values, for the GPU copy of the curve.
+    pub fn table(&self) -> &[f32] {
+        &self.table
+    }
+
     /// Evaluates the curve. Inputs outside 0.0–1.0 (and NaN) are clamped.
     pub fn apply(&self, x: f32) -> f32 {
         let position = clamp_unit(x) * (self.table.len() - 1) as f32;

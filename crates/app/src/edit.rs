@@ -10,7 +10,7 @@ use std::mem;
 
 use inverso_core::{EndPoints, FilmBase, ToneCurve};
 use inverso_engine::{crop_offset, effective_params, frame_curve};
-use inverso_project::{CropOffset, FrameOverrides, NormRect, Orientation, Roll};
+use inverso_project::{CropOffset, FrameOverrides, NormRect, Orientation, Roll, RollMetadata};
 
 /// Largest number of commands that undo can go back.
 pub const MAX_HISTORY: usize = 100;
@@ -50,6 +50,8 @@ impl RollValues {
 enum Target {
     Roll,
     Frame(usize),
+    /// The roll metadata, which changes no image.
+    Metadata,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +66,7 @@ enum Change {
         index: usize,
         reviewed: bool,
     },
+    Metadata(RollMetadata),
 }
 
 impl Change {
@@ -71,6 +74,7 @@ impl Change {
         match self {
             Self::Roll(_) => Target::Roll,
             Self::Frame { index, .. } | Self::Reviewed { index, .. } => Target::Frame(*index),
+            Self::Metadata(_) => Target::Metadata,
         }
     }
 
@@ -87,6 +91,7 @@ impl Change {
                     mem::swap(reviewed, &mut frame.reviewed);
                 }
             }
+            Self::Metadata(metadata) => mem::swap(metadata, &mut roll.metadata),
         }
     }
 }
@@ -240,6 +245,13 @@ impl Command {
             })
             .collect();
         Self { changes }
+    }
+
+    /// Sets the roll metadata. It changes no image.
+    pub fn set_metadata(metadata: RollMetadata) -> Self {
+        Self {
+            changes: vec![Change::Metadata(metadata)],
+        }
     }
 
     /// Marks the detected crop of the frame at `index` as accepted, so the
@@ -555,7 +567,7 @@ impl Command {
         self.targets()
             .filter_map(|target| match target {
                 Target::Frame(index) => Some(index),
-                Target::Roll => None,
+                Target::Roll | Target::Metadata => None,
             })
             .collect()
     }
@@ -580,22 +592,23 @@ pub struct History {
 
 impl History {
     /// Applies `command` to `roll` as a new undo step. Returns the affected
-    /// frames.
-    pub fn apply(&mut self, roll: &mut Roll, command: Command) -> Vec<usize> {
+    /// frames, or `None` if the command is empty and changes nothing.
+    pub fn apply(&mut self, roll: &mut Roll, command: Command) -> Option<Vec<usize>> {
         self.dragging = false;
         self.push(roll, command)
     }
 
     /// Applies one step of a continuous drag (a slider or a handle). All
     /// steps until [`Self::end_drag`] become one undo step, which goes back
-    /// to the values from before the drag. Returns the affected frames.
-    pub fn drag(&mut self, roll: &mut Roll, mut command: Command) -> Vec<usize> {
+    /// to the values from before the drag. Returns the affected frames, or
+    /// `None` if the command is empty.
+    pub fn drag(&mut self, roll: &mut Roll, mut command: Command) -> Option<Vec<usize>> {
         match self.undo.back() {
             Some(last) if self.dragging && last.has_targets_of(&command) => {
                 // The undo step keeps the values from before the drag; the
                 // values between the steps are not needed.
                 command.apply(roll);
-                command.affected_frames(roll)
+                Some(command.affected_frames(roll))
             }
             _ => {
                 self.dragging = true;
@@ -636,10 +649,10 @@ impl History {
         *self = Self::default();
     }
 
-    fn push(&mut self, roll: &mut Roll, mut command: Command) -> Vec<usize> {
+    fn push(&mut self, roll: &mut Roll, mut command: Command) -> Option<Vec<usize>> {
         // An empty command, for example a reset of no frames, is no undo step.
         if command.changes.is_empty() {
-            return Vec::new();
+            return None;
         }
         command.apply(roll);
         let affected = command.affected_frames(roll);
@@ -648,7 +661,7 @@ impl History {
         if self.undo.len() > MAX_HISTORY {
             self.undo.pop_front();
         }
-        affected
+        Some(affected)
     }
 }
 
@@ -711,7 +724,7 @@ mod tests {
         let overrides = roll.frames[1].overrides.clone();
 
         let affected = history.apply(&mut roll, Command::accept_detection(1));
-        assert_eq!(affected, vec![1]);
+        assert_eq!(affected, Some(vec![1]));
         assert!(roll.frames[1].reviewed);
         assert!(!roll.frames[0].reviewed);
         assert_eq!(roll.frames[1].overrides, overrides);
@@ -793,7 +806,7 @@ mod tests {
 
         let affected = history.apply(&mut roll, Command::set_overrides([3, 1, 2], &copied));
 
-        assert_eq!(affected, [1, 2, 3]);
+        assert_eq!(affected, Some(vec![1, 2, 3]));
         assert!(
             roll.frames[1..]
                 .iter()
@@ -810,7 +823,7 @@ mod tests {
 
         let empty = Command::reset(&roll, []);
 
-        assert!(history.apply(&mut roll, empty).is_empty());
+        assert!(history.apply(&mut roll, empty).is_none());
         assert_eq!(history.undo(&mut roll), None);
     }
 
@@ -854,14 +867,14 @@ mod tests {
         roll.frames[1].overrides.end_points =
             Some(EndPoints::Rgb([DensityRange::new(0.2, 1.5); 3]));
         let command = Command::set_film_base(&roll, 1, Some(base));
-        assert_eq!(history.apply(&mut roll, command), [1]);
+        assert_eq!(history.apply(&mut roll, command), Some(vec![1]));
         assert_eq!(roll.frames[1].overrides.exposure, Some(0.5));
         // The end points found with the picked base replace the manual ones.
         assert_eq!(roll.frames[1].overrides.end_points, None);
         let before = roll.clone();
 
         let command = Command::apply_film_base_to_roll(&roll, 1).unwrap();
-        assert_eq!(history.apply(&mut roll, command), [0, 2]);
+        assert_eq!(history.apply(&mut roll, command), Some(vec![0, 2]));
         assert!(
             roll.frames
                 .iter()
@@ -890,7 +903,7 @@ mod tests {
         for end in [1.8, 1.7, 1.6] {
             let command = Command::set_end_points(&roll, Some(1), points(end));
             let affected = history.drag(&mut roll, command);
-            assert_eq!(affected, [1]);
+            assert_eq!(affected, Some(vec![1]));
         }
         history.end_drag();
         assert_eq!(roll.frames[1].overrides.end_points, points(1.6));
@@ -947,7 +960,7 @@ mod tests {
         let command = Command::apply_curve_to_roll(&roll, 1).unwrap();
         let affected = history.apply(&mut roll, command);
 
-        assert_eq!(affected, vec![0, 1, 2]);
+        assert_eq!(affected, Some(vec![0, 1, 2]));
         assert_eq!(roll.curve, contrast_curve(3.0));
         assert!(
             roll.frames
@@ -972,7 +985,7 @@ mod tests {
         let command = Command::apply_to_roll(&roll, 0).unwrap();
         let affected = history.apply(&mut roll, command);
 
-        assert_eq!(affected, [0, 1, 2]);
+        assert_eq!(affected, Some(vec![0, 1, 2]));
         assert!(
             roll.frames
                 .iter()
@@ -1022,7 +1035,7 @@ mod tests {
         let command = Command::apply_corrections_to(&roll, 0, [0, 2, 3]).unwrap();
         let affected = history.apply(&mut roll, command);
 
-        assert_eq!(affected, [2, 3]);
+        assert_eq!(affected, Some(vec![2, 3]));
         assert_eq!(roll.frames[3].overrides.temperature, Some(0.4));
         assert!(roll.frames[1].overrides.is_empty());
         history.undo(&mut roll);
@@ -1132,5 +1145,22 @@ mod tests {
             (reset.orientation, reset.mirror),
             (Some(Orientation::Cw270), true)
         );
+    }
+
+    #[test]
+    fn metadata_edit_undoes_and_changes_no_frame() {
+        let mut roll = roll(2);
+        let mut history = History::default();
+        let metadata = RollMetadata {
+            author: "A. Photographer".into(),
+            ..RollMetadata::default()
+        };
+
+        let affected = history.apply(&mut roll, Command::set_metadata(metadata.clone()));
+
+        assert_eq!(affected, Some(Vec::new()));
+        assert_eq!(roll.metadata, metadata);
+        assert_eq!(history.undo(&mut roll), Some(Vec::new()));
+        assert_eq!(roll.metadata, RollMetadata::default());
     }
 }

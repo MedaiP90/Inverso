@@ -17,13 +17,15 @@ use iced::widget::{
 };
 use iced::{ContentFit, Element, Fill, Subscription, window};
 use inverso_engine::{DetectionFlag, FrameGeometry};
-use inverso_project::{FilmFormat, FilmType, Frame, FrameOverrides};
+use inverso_project::{FilmFormat, FilmType, Frame, FrameOverrides, RollMetadata};
 
+use super::metadata_form::{self, MetadataForm};
 use super::{Action, Destination, Project, open_folder};
-use crate::edit::Turn;
+use crate::edit::{Command, Turn};
+use crate::presets::Presets;
 use crate::theme::{
     self, AMBER, EDGE_PRINT, Icon, LIGHT_TABLE_TEXT, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE,
-    icon, icon_button, icon_only_button, menu_item, readout, section_label,
+    icon, icon_button, icon_only_button, menu_item, readout, section_label, wide_icon_button,
 };
 use crate::widgets::sprocket_band;
 
@@ -57,6 +59,8 @@ const NOTE_HEIGHT: f32 = 200.0;
 const NOTE_GAP: f32 = 6.0;
 /// Smallest width of the field note: room for its buttons.
 const NOTE_MIN_WIDTH: f32 = 340.0;
+/// Width of the metadata dialog.
+const METADATA_DIALOG_WIDTH: f32 = 560.0;
 const GRID_ID: &str = "roll-grid";
 
 /// One frame in the grid.
@@ -137,6 +141,12 @@ pub struct State {
     menu_open: bool,
     film: FilmType,
     format: FilmFormat,
+    /// Copy of the roll metadata, for the side panel.
+    metadata: RollMetadata,
+    /// The metadata dialog with its texts; `None` while it is closed.
+    metadata_form: Option<MetadataForm>,
+    /// Copy of the preset library, for the suggestions of the dialog.
+    presets: Presets,
     /// The light table switches on when the grid opens: the panel and the
     /// frames fade in from black.
     light: Animation<bool>,
@@ -175,6 +185,13 @@ pub enum Message {
     /// Opens the folder of the roll in the file manager.
     OpenFolder,
     OpenAppSettings,
+    /// Opens the export dialog.
+    Export,
+    /// Opens the metadata dialog.
+    EditMetadata,
+    Metadata(metadata_form::Message),
+    SaveMetadata,
+    CloseMetadata,
 }
 
 impl State {
@@ -204,6 +221,9 @@ impl State {
             menu_open: false,
             film: project.roll.film,
             format: project.roll.format,
+            metadata: project.roll.metadata.clone(),
+            metadata_form: None,
+            presets: Presets::default(),
             light: switch_on(now),
             now,
             viewport: None,
@@ -234,6 +254,21 @@ impl State {
             tile.edits = edit_list(&frame.overrides, self.film);
         }
         sort_tiles(&mut self.tiles, self.check_first);
+    }
+
+    /// Shows `metadata` in the side panel after a change of the roll.
+    pub fn set_metadata(&mut self, metadata: &RollMetadata) {
+        self.metadata.clone_from(metadata);
+    }
+
+    /// Takes the preset library that the metadata dialog suggests.
+    pub fn set_presets(&mut self, presets: &Presets) {
+        self.presets.clone_from(presets);
+    }
+
+    /// The metadata dialog is open.
+    pub fn is_editing_metadata(&self) -> bool {
+        self.metadata_form.is_some()
     }
 
     /// Animation frames while the light table switches on.
@@ -308,6 +343,27 @@ impl State {
             Message::Orient(turn) => {
                 return Action::Orient(self.selection.iter().copied().collect(), turn);
             }
+            Message::Export => return Action::Navigate(Destination::Export),
+            Message::EditMetadata => {
+                let mut form = MetadataForm::new(&self.metadata);
+                form.set_presets(&self.presets);
+                self.metadata_form = Some(form);
+            }
+            Message::Metadata(message) => {
+                if let Some(form) = &mut self.metadata_form {
+                    form.update(message);
+                }
+            }
+            Message::SaveMetadata => {
+                let metadata = self.metadata_form.as_ref().and_then(MetadataForm::metadata);
+                if let Some(metadata) = metadata {
+                    self.metadata_form = None;
+                    if metadata != self.metadata {
+                        return Action::Edit(Command::set_metadata(metadata));
+                    }
+                }
+            }
+            Message::CloseMetadata => self.metadata_form = None,
         }
         Action::None
     }
@@ -323,6 +379,13 @@ impl State {
         ]
         .height(Fill);
         let screen = column![self.header(), body, self.status_bar()];
+        if let Some(form) = &self.metadata_form {
+            return theme::modal(
+                screen.into(),
+                metadata_dialog(form),
+                Some(Message::CloseMetadata),
+            );
+        }
         if !self.menu_open {
             return screen.into();
         }
@@ -344,6 +407,7 @@ impl State {
             text(&self.name).font(SANS_SEMIBOLD),
             space().width(Fill),
             icon_button(Icon::Save, "Save", Some(Message::Save)),
+            icon_button(Icon::Download, "Export", Some(Message::Export)),
             theme::menu_button(Message::MenuToggled(!self.menu_open)),
         ]
         .spacing(10)
@@ -541,6 +605,10 @@ impl State {
             toggler(self.only_to_check)
                 .label("Show only frames to check")
                 .on_toggle(Message::OnlyToCheckToggled),
+            theme::rule(),
+            section_label("Metadata"),
+            self.metadata_summary(),
+            wide_icon_button(Icon::Pencil, "Edit metadata", Some(Message::EditMetadata)),
         ]
         .spacing(12);
         container(scrollable(content))
@@ -548,6 +616,59 @@ impl State {
             .width(PANEL_WIDTH)
             .height(Fill)
             .into()
+    }
+
+    /// The set metadata values, one line each.
+    fn metadata_summary(&self) -> Element<'_, Message> {
+        let metadata = &self.metadata;
+        let join = |parts: &[&str]| {
+            parts
+                .iter()
+                .filter(|part| !part.is_empty())
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let iso = metadata
+            .iso
+            .map(|iso| format!("ISO {iso}"))
+            .unwrap_or_default();
+        let date = metadata
+            .capture_date
+            .map(|date| date.to_string())
+            .unwrap_or_default();
+        let lines = [
+            (
+                "Camera",
+                join(&[&metadata.camera_make, &metadata.camera_model]),
+            ),
+            ("Lens", join(&[&metadata.lens_make, &metadata.lens_model])),
+            ("Film", join(&[&metadata.film_stock, &iso])),
+            ("Lab", metadata.lab.clone()),
+            ("Author", metadata.author.clone()),
+            ("Captured", date),
+            (
+                "Scanning device",
+                metadata.scanning_device.clone().unwrap_or_default(),
+            ),
+        ];
+        let set: Vec<Element<'_, Message>> = lines
+            .into_iter()
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(label, value)| {
+                row![
+                    text(label).size(13).color(MUTED),
+                    space().width(Fill),
+                    text(value).font(MONO).size(13),
+                ]
+                .spacing(8)
+                .into()
+            })
+            .collect();
+        if set.is_empty() {
+            return text("No metadata yet").size(13).color(MUTED).into();
+        }
+        column(set).spacing(12).into()
     }
 
     fn status_bar(&self) -> Element<'_, Message> {
@@ -636,6 +757,20 @@ impl State {
     }
 
     fn key(&mut self, event: keyboard::Event) -> Action<Message> {
+        if self.is_editing_metadata() {
+            let escape = matches!(
+                event,
+                keyboard::Event::KeyPressed {
+                    key: Key::Named(Named::Escape),
+                    ..
+                }
+            );
+            return if escape {
+                self.update(Message::CloseMetadata)
+            } else {
+                Action::None
+            };
+        }
         match event {
             keyboard::Event::ModifiersChanged(modifiers) => self.modifiers = modifiers,
             keyboard::Event::KeyPressed {
@@ -961,6 +1096,32 @@ fn flag_text(flag: &DetectionFlag) -> String {
     }
 }
 
+/// The metadata dialog: the form, and Cancel and Save. Save is off while
+/// a field is not valid.
+fn metadata_dialog(form: &MetadataForm) -> Element<'_, Message> {
+    let footer = row![
+        text("All frames of the roll get this metadata.")
+            .size(12)
+            .color(MUTED),
+        space().width(Fill),
+        button(text("Cancel")).on_press(Message::CloseMetadata),
+        icon_button(
+            Icon::Save,
+            "Save",
+            form.metadata().is_some().then_some(Message::SaveMetadata),
+        ),
+    ]
+    .spacing(8)
+    .align_y(iced::Center);
+    theme::dialog(
+        Icon::Pencil,
+        "Roll metadata",
+        METADATA_DIALOG_WIDTH,
+        form.view().map(Message::Metadata),
+        footer,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use iced::keyboard::{Location, key::Physical};
@@ -1046,6 +1207,52 @@ mod tests {
             text: None,
             repeat: false,
         }))
+    }
+
+    fn type_metadata(state: &mut State, field: metadata_form::Field, value: &str) {
+        let _ = state.update(Message::Metadata(metadata_form::Message::Typed(
+            field,
+            value.to_owned(),
+        )));
+    }
+
+    #[test]
+    fn saved_metadata_becomes_an_edit() {
+        let mut state = grid();
+        let _ = state.update(Message::EditMetadata);
+        type_metadata(&mut state, metadata_form::Field::Lab, "Local lab");
+
+        let Action::Edit(command) = state.update(Message::SaveMetadata) else {
+            panic!("Save must send an edit");
+        };
+
+        let mut roll = project().roll;
+        command.clone().apply(&mut roll);
+        assert_eq!(roll.metadata.lab, "Local lab");
+        assert!(!state.is_editing_metadata());
+    }
+
+    #[test]
+    fn invalid_metadata_keeps_the_dialog_open() {
+        let mut state = grid();
+        let _ = state.update(Message::EditMetadata);
+        type_metadata(&mut state, metadata_form::Field::Iso, "0");
+
+        assert!(matches!(state.update(Message::SaveMetadata), Action::None));
+        assert!(state.is_editing_metadata());
+    }
+
+    #[test]
+    fn keys_close_only_the_metadata_dialog() {
+        let mut state = grid();
+        click(&mut state, 1, Modifiers::empty());
+        let _ = state.update(Message::EditMetadata);
+
+        let _ = press(&mut state, Named::ArrowRight, Modifiers::empty());
+        let _ = press(&mut state, Named::Escape, Modifiers::empty());
+
+        assert!(!state.is_editing_metadata());
+        assert_eq!(selected(&state), vec![1]);
     }
 
     fn selected(state: &State) -> Vec<usize> {

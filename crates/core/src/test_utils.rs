@@ -81,3 +81,34 @@ pub fn speckled_negative(
     }
     LinearImage::try_new(width, height, data).expect("the data has the size of the image")
 }
+
+/// Largest and mean absolute difference of each channel between two images.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChannelDifference {
+    pub max: [f32; CHANNELS],
+    pub mean: [f32; CHANNELS],
+}
+
+impl ChannelDifference {
+    /// Compares `a` and `b`, which must have the same size.
+    pub fn between(a: &LinearImage, b: &LinearImage) -> Self {
+        assert_eq!(
+            (a.width(), a.height()),
+            (b.width(), b.height()),
+            "the images have the same size"
+        );
+        let mut max = [0.0f32; CHANNELS];
+        let mut sum = [0.0f64; CHANNELS];
+        for (index, (x, y)) in a.data().iter().zip(b.data()).enumerate() {
+            let channel = index % CHANNELS;
+            let difference = (x - y).abs();
+            max[channel] = max[channel].max(difference);
+            sum[channel] += f64::from(difference);
+        }
+        let pixels = (a.width() * a.height()).max(1) as f64;
+        Self {
+            max,
+            mean: sum.map(|total| (total / pixels) as f32),
+        }
+    }
+}

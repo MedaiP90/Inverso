@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    button, column, container, responsive, row, scrollable, space, stack, text, tooltip,
+    button, column, container, image, responsive, row, scrollable, space, stack, text, tooltip,
 };
 use iced::{Background, Border, Center, Color, Element, Fill, Task, Theme, color};
 use inverso_project::{FilmType, PROJECT_FILE_NAME, Roll};
@@ -16,6 +16,8 @@ use crate::theme::{
 };
 use crate::widgets::{album, canister};
 
+/// Size of the app icon in the top bar, in logical pixels.
+const LOGO_SIZE: f32 = 35.0;
 /// Number of recent rolls in one row of cards.
 const CARDS_PER_ROW: usize = 3;
 /// The paper of a box-end card.
@@ -43,7 +45,7 @@ struct RecentRoll {
 #[derive(Debug)]
 struct RollDetails {
     film: FilmType,
-    /// Film and format.
+    /// Film, format, and the film stock if the user entered it.
     film_format: String,
     frames: String,
 }
@@ -74,7 +76,7 @@ impl RollDetails {
     fn of(roll: &Roll) -> Self {
         Self {
             film: roll.film,
-            film_format: format!("{} · {}", roll.film, roll.format),
+            film_format: film_format(roll),
             frames: format!("{} frames", roll.frames.len()),
         }
     }
@@ -142,10 +144,12 @@ impl State {
     pub fn view(&self) -> Element<'_, Message> {
         let header = container(
             row![
+                theme::app_icon().map(|logo| image(logo).width(LOGO_SIZE).height(LOGO_SIZE)),
                 text("Inverso").font(SANS_SEMIBOLD).size(18),
                 space().width(Fill),
                 icon_button(Icon::Settings, "Settings", Some(Message::OpenSettings)),
             ]
+            .spacing(10)
             .align_y(Center),
         )
         .padding([10, 24])
@@ -234,6 +238,15 @@ fn section<'a>(
 /// A canister with the box-end card of a recent roll. A click opens it. In
 /// the corner, a roll that loads has a button that opens its folder; a roll
 /// that does not load has a button that removes it from the list.
+/// "Film · format", then "· film stock" when the metadata has one.
+fn film_format(roll: &Roll) -> String {
+    let film_format = format!("{} · {}", roll.film, roll.format);
+    match roll.metadata.film_stock.as_str() {
+        "" => film_format,
+        stock => format!("{film_format} · {stock}"),
+    }
+}
+
 fn recent_card(recent: &RecentRoll) -> Element<'_, Message> {
     let label = recent
         .details
@@ -380,6 +393,8 @@ fn card(theme: &Theme, status: button::Status) -> button::Style {
 mod tests {
     use std::path::Path;
 
+    use inverso_project::FilmFormat;
+
     use super::*;
 
     #[test]
@@ -402,6 +417,16 @@ mod tests {
         let action = state.update(Message::Forget(file.clone()));
         assert!(matches!(action, Action::ForgetRecentProject(forgotten) if forgotten == file));
         assert!(state.recent.is_empty());
+    }
+
+    #[test]
+    fn card_shows_the_film_stock_only_when_set() {
+        let mut roll = Roll::new(FilmType::C41, FilmFormat::Mm35, Vec::new());
+        let plain = film_format(&roll);
+        roll.metadata.film_stock = "Kodak Portra 400".into();
+
+        assert_eq!(film_format(&roll), format!("{plain} · Kodak Portra 400"));
+        assert!(!plain.contains("Portra"));
     }
 
     #[test]

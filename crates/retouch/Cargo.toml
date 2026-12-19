@@ -12,5 +12,9 @@ publish = false
 inverso-core = { path = "../core" }
 rayon.workspace = true
 
+[features]
+# Exposes the candidate masks to the GPU comparison tests of other crates.
+test-utils = []
+
 [lints]
 workspace = true

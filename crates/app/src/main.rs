@@ -4,7 +4,7 @@
 //! fails. To force the software renderer, set `ICED_BACKEND=tiny-skia`.
 
 use inverso_app::app::{DEFAULT_WINDOW_SIZE, State};
-use inverso_app::theme::{ICON_FONT_BYTES, SANS, TEXT_FONT_BYTES};
+use inverso_app::theme::{APP_ICON_PNG, ICON_FONT_BYTES, SANS, TEXT_FONT_BYTES};
 
 fn main() -> iced::Result {
     tracing_subscriber::fmt::init();
@@ -46,8 +46,6 @@ fn main() -> iced::Result {
 #[cfg(target_os = "linux")]
 const APP_ID: &str = "io.github.MedaiP90.Inverso";
 
-const ICON_PNG: &[u8] = include_bytes!("../../../icon/io.github.MedaiP90.Inverso.png");
-
 /// Window settings that identify the app to the desktop: the application id
 /// and the window icon (X11 shows it when no desktop entry is installed).
 fn window_settings() -> iced::window::Settings {
@@ -64,7 +62,7 @@ fn window_settings() -> iced::window::Settings {
 
 /// Decodes the embedded app icon. A bad icon only loses the window icon.
 fn window_icon() -> Option<iced::window::Icon> {
-    let decoded = image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png)
+    let decoded = image::load_from_memory_with_format(APP_ICON_PNG, image::ImageFormat::Png)
         .map_err(|error| tracing::warn!("cannot decode the window icon: {error}"))
         .ok()?
         .into_rgba8();

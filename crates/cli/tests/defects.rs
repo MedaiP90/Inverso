@@ -8,8 +8,8 @@ use assert_cmd::Command;
 use assert_cmd::cargo::cargo_bin_cmd;
 use inverso_core::color::srgb_encode;
 use inverso_core::test_utils::speckled_negative;
-use inverso_core::{FilmBase, LinearImage, OutputColorSpace};
-use inverso_io::TiffOptions;
+use inverso_core::{FilmBase, LinearImage};
+use inverso_io::ExportOptions;
 
 const SCAN: (usize, usize) = (1200, 800);
 const SPECK: (f32, f32) = (300.5, 300.5);
@@ -33,12 +33,12 @@ fn write_scan(dir: &Path) -> PathBuf {
     let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
     let negative = speckled_negative(SCAN.0, SCAN.1, &base, &[SPECK], 2.0, 1.0);
     let data = negative.rows().flatten().map(|&v| srgb_encode(v)).collect();
-    inverso_io::export_tiff16(
+    inverso_io::export(
         &LinearImage::try_new(SCAN.0, SCAN.1, data).unwrap(),
-        OutputColorSpace::Srgb,
+        &ExportOptions::default(),
+        None,
         &scans.join("speck.tif"),
         &[],
-        TiffOptions::default(),
     )
     .unwrap();
     scans

@@ -8,5 +8,17 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dependencies]
+bytemuck.workspace = true
+inverso-core = { path = "../core" }
+pollster.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# The command line has no iced, so this crate enables the native backends itself.
+wgpu = { workspace = true, features = ["vulkan", "metal", "dx12"] }
+
+[dev-dependencies]
+naga.workspace = true
+
 [lints]
 workspace = true

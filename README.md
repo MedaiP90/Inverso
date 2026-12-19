@@ -95,3 +95,5 @@ Inverso is written in Rust. The UI uses [iced](https://iced.rs). The processing 
 ## License
 
 Inverso is free software under the [GNU General Public License v3.0](LICENSE).
+
+The JPEG export uses the [`jpeg-encoder`](https://crates.io/crates/jpeg-encoder) crate. This software is based in part on the work of the Independent JPEG Group.

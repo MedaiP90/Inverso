@@ -3,15 +3,20 @@
 //! navigation, the error display, and the settings storage.
 
 pub mod analysis;
+pub mod export;
 pub mod frame_view;
+pub mod presets;
 pub mod roll_grid;
 pub mod roll_settings;
 pub mod settings;
 pub mod welcome;
 
+mod metadata_form;
+
 use std::path::{Path, PathBuf};
 
 use iced::Task;
+use inverso_engine::ExportPresets;
 use inverso_project::Roll;
 
 use crate::edit::{Command, Turn};
@@ -50,13 +55,17 @@ pub enum Destination {
     FrameView,
     /// The app settings dialog over the current screen.
     Settings,
+    /// The "Manage presets" dialog, in place of the app settings dialog.
+    Presets,
+    /// The export dialog over the roll grid.
+    Export,
 }
 
 /// What a screen asks the top level to do after an update.
 pub enum Action<M> {
     None,
     Navigate(Destination),
-    /// Close the app settings dialog.
+    /// Close the dialog over the screen: the app settings or the export.
     Back,
     /// Run a background task. Its messages go back to the screen.
     Run(Task<M>),
@@ -76,6 +85,11 @@ pub enum Action<M> {
     ForgetRecentProject(PathBuf),
     /// Save the open project now.
     SaveProject,
+    /// Keep this table as the last export of the open roll and run the
+    /// export task. Its messages go back to the dialog.
+    StartExport(toml::Table, Task<M>),
+    /// Keep and save the changed export presets.
+    SaveExportPresets(ExportPresets),
     /// Close the open roll and show the welcome screen.
     CloseRoll,
     /// Apply an edit of the open roll as one undo step.
@@ -122,6 +136,8 @@ impl<M: Send + 'static> Action<M> {
             Self::OpenProject(file) => Action::OpenProject(file),
             Self::ForgetRecentProject(file) => Action::ForgetRecentProject(file),
             Self::SaveProject => Action::SaveProject,
+            Self::StartExport(last, task) => Action::StartExport(last, task.map(wrap)),
+            Self::SaveExportPresets(presets) => Action::SaveExportPresets(presets),
             Self::CloseRoll => Action::CloseRoll,
             Self::Edit(command) => Action::Edit(command),
             Self::Drag(command) => Action::Drag(command),
@@ -153,11 +169,15 @@ pub(crate) fn file_dialog(title: &str, folder: Option<&Path>) -> rfd::AsyncFileD
 }
 
 /// Opens the folder that holds `file` in the file manager of the system.
-/// The file manager runs on its own; an error goes to the log only.
 pub(crate) fn open_folder(file: &Path) {
-    let Some(folder) = file.parent() else {
-        return;
-    };
+    if let Some(folder) = file.parent() {
+        open_directory(folder);
+    }
+}
+
+/// Opens `folder` in the file manager of the system. The file manager runs
+/// on its own; an error goes to the log only.
+pub(crate) fn open_directory(folder: &Path) {
     let program = if cfg!(target_os = "macos") {
         "open"
     } else if cfg!(target_os = "windows") {

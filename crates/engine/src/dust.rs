@@ -10,6 +10,13 @@ use inverso_retouch::{DefectClass, DefectFlag, Disc, DustMask, MaskArea, Run, in
 use crate::params::effective_params;
 use crate::pipeline::Rendered;
 
+/// Returns `true` if [`remove_dust`] can change pixels of `frame`: its
+/// defect detection is on, or the user added spots. Without both, the mask
+/// is empty, so the removed spots and the areas change nothing.
+pub(crate) fn needs_dust_fill(frame: &Frame) -> bool {
+    frame.overrides.defects.is_some() || !frame.overrides.manual_dust.added.is_empty()
+}
+
 /// Repairs the dust of `rendered`, the cropped frame at its rendered size,
 /// before the conversion: the `detected` regions (the mask of the full
 /// crop, or `None` if the detection is off) that the manual corrections
@@ -106,6 +113,14 @@ impl DustSpots {
             .collect()
     }
 
+    /// The same spots for a frame with `mirror` and `quarter_turns`. The
+    /// turn is the last step, so the fill of the spots does not change.
+    pub(crate) fn with_orientation(mut self, mirror: bool, quarter_turns: u8) -> Self {
+        self.mapping.mirror = mirror;
+        self.mapping.quarter_turns = quarter_turns % 4;
+        self
+    }
+
     /// Frame-level notes of the defect detection; empty if it is off.
     pub fn flags(&self) -> &[DefectFlag] {
         &self.mask.flags
@@ -184,6 +199,7 @@ impl DustSpots {
             full_width: 1,
             full_height: 1,
             dust: None,
+            gpu_notice: None,
         };
         Self {
             mapping: SpotMapping::new(scan_size, crop, false, 0, &rendered),
@@ -402,6 +418,7 @@ mod tests {
             full_height: image.height(),
             image,
             dust: None,
+            gpu_notice: None,
         }
     }
 
@@ -484,6 +501,7 @@ mod tests {
             full_width: 50,
             full_height: 100,
             dust: None,
+            gpu_notice: None,
         };
         SpotMapping::new(
             (200, 100),
@@ -557,6 +575,7 @@ mod tests {
             full_width: 60,
             full_height: 80,
             dust: None,
+            gpu_notice: None,
         };
         for mirror in [false, true] {
             for quarter_turns in 0..4 {
@@ -687,6 +706,7 @@ mod tests {
             full_width: 60,
             full_height: 80,
             dust: None,
+            gpu_notice: None,
         };
         for mirror in [false, true] {
             for quarter_turns in 0..4 {

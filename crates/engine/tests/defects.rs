@@ -9,10 +9,9 @@ use inverso_core::color::srgb_encode;
 use inverso_core::test_utils::speckled_negative;
 use inverso_core::{
     DefectSettings, DensityRange, EndPoints, FilmBase, LinearImage, NegativeParams,
-    OutputColorSpace,
 };
 use inverso_engine::{Engine, EngineOptions, Progress, RenderSize, Rendered, Step};
-use inverso_io::TiffOptions;
+use inverso_io::ExportOptions;
 use inverso_project::{DustSpot, FilmFormat, FilmType, Frame, Roll};
 
 const SCAN: (usize, usize) = (1200, 800);
@@ -48,14 +47,7 @@ fn write_scan(path: &Path) {
     );
     let data = negative.rows().flatten().map(|&v| srgb_encode(v)).collect();
     let encoded = LinearImage::try_new(width, height, data).unwrap();
-    inverso_io::export_tiff16(
-        &encoded,
-        OutputColorSpace::Srgb,
-        path,
-        &[],
-        TiffOptions::default(),
-    )
-    .unwrap();
+    inverso_io::export(&encoded, &ExportOptions::default(), None, path, &[]).unwrap();
 }
 
 /// A roll of the scan with the conversion values set, so it needs no

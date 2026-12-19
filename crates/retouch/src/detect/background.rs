@@ -41,6 +41,22 @@ impl Background {
         }
     }
 
+    /// A background that another processor estimated, for a `width` ×
+    /// `height` density plane.
+    pub(crate) fn from_planes(
+        width: usize,
+        height: usize,
+        median: Plane,
+        morphology: PerPolarity<Plane>,
+    ) -> Self {
+        Self {
+            width,
+            height,
+            median,
+            morphology,
+        }
+    }
+
     /// Median background at quarter resolution.
     pub(crate) fn median(&self) -> &Plane {
         &self.median

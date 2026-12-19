@@ -35,12 +35,8 @@ pub fn downscale(image: &LinearImage, long_side: usize) -> LinearImage {
 /// `rect`. Bilinear interpolation gives the values; positions outside the
 /// source take the value of the nearest edge.
 pub fn crop_rotate(image: &LinearImage, rect: NormRect, angle_deg: f32) -> LinearImage {
-    let (source_width, source_height) = (image.width() as f32, image.height() as f32);
-    let width = ((rect.width * source_width).round() as usize).max(1);
-    let height = ((rect.height * source_height).round() as usize).max(1);
-    let center_x = (rect.x + rect.width / 2.0) * source_width;
-    let center_y = (rect.y + rect.height / 2.0) * source_height;
-    let (sin, cos) = angle_deg.to_radians().sin_cos();
+    let crop = CropGeometry::new(image.width(), image.height(), rect, angle_deg);
+    let (width, height) = (crop.width, crop.height);
     let row_len = width * CHANNELS;
 
     let mut data = vec![0.0; row_len * height];
@@ -50,15 +46,54 @@ pub fn crop_rotate(image: &LinearImage, rect: NormRect, angle_deg: f32) -> Linea
             let local_y = row as f32 + 0.5 - height as f32 / 2.0;
             for (column, pixel) in out.as_chunks_mut::<CHANNELS>().0.iter_mut().enumerate() {
                 let local_x = column as f32 + 0.5 - width as f32 / 2.0;
-                *pixel = image.sample_bilinear(
-                    center_x + local_x * cos - local_y * sin,
-                    center_y + local_x * sin + local_y * cos,
-                );
+                let (x, y) = crop.source_position(local_x, local_y);
+                *pixel = image.sample_bilinear(x, y);
             }
         });
 
     // The sizes are at least 1 and the data length is width * height * 3.
     LinearImage::try_new(width, height, data).expect("crop keeps a valid image size")
+}
+
+/// The pixel geometry of [`crop_rotate`] for a source image of a given
+/// size: the output size and the turn around the crop center.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CropGeometry {
+    /// Output size in pixels, at least 1.
+    pub width: usize,
+    pub height: usize,
+    /// Center of the crop in source pixels.
+    pub center_x: f32,
+    pub center_y: f32,
+    /// Sine and cosine of the turn.
+    pub sin: f32,
+    pub cos: f32,
+}
+
+impl CropGeometry {
+    /// The geometry of the crop `rect` turned by `angle_deg` (see
+    /// [`crop_rotate`]) in a source of `source_width` × `source_height`.
+    pub fn new(source_width: usize, source_height: usize, rect: NormRect, angle_deg: f32) -> Self {
+        let (source_width, source_height) = (source_width as f32, source_height as f32);
+        let (sin, cos) = angle_deg.to_radians().sin_cos();
+        Self {
+            width: ((rect.width * source_width).round() as usize).max(1),
+            height: ((rect.height * source_height).round() as usize).max(1),
+            center_x: (rect.x + rect.width / 2.0) * source_width,
+            center_y: (rect.y + rect.height / 2.0) * source_height,
+            sin,
+            cos,
+        }
+    }
+
+    /// Source position of the output point at (`local_x`, `local_y`)
+    /// pixels from the crop center.
+    fn source_position(&self, local_x: f32, local_y: f32) -> (f32, f32) {
+        (
+            self.center_x + local_x * self.cos - local_y * self.sin,
+            self.center_y + local_x * self.sin + local_y * self.cos,
+        )
+    }
 }
 
 /// Mirrors `image` horizontally if `mirror` is `true`, then turns it

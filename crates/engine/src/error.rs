@@ -18,6 +18,9 @@ pub enum FrameError {
     #[error(transparent)]
     Export(#[from] ExportError),
 
+    #[error("cannot encode the metadata")]
+    Metadata(#[source] std::io::Error),
+
     #[error("cannot write the defect debug images to {path}")]
     DebugImages {
         path: PathBuf,
@@ -65,6 +68,9 @@ pub enum EngineError {
 
     #[error("cannot find the density end points")]
     Density(#[from] DensityError),
+
+    #[error("invalid export settings")]
+    ExportSettings(#[source] ExportError),
 
     #[error("cannot create the output folder {path}")]
     OutputDir {

@@ -17,7 +17,9 @@ use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
 use tracing_subscriber::EnvFilter;
 
-use crate::args::{Cli, Command};
+use inverso_engine::Backend;
+
+use crate::args::{Cli, Command, GpuArg};
 use crate::convert::Outcome;
 
 /// Set by Ctrl-C. The engine starts no new frame after it is set.
@@ -41,9 +43,10 @@ fn main() -> ExitCode {
     }
 
     let result = match cli.command {
-        Command::Convert(args) => convert::run(args, &bar, &CANCEL),
+        Command::Convert(args) => convert::run(*args, gpu_backend(cli.gpu), &bar, &CANCEL),
+        // Frame detection runs on the CPU only, so it opens no GPU.
         Command::Detect(args) => detect::run(&args, &bar),
-        Command::Defects(args) => defects::run(&args, &bar, &CANCEL),
+        Command::Defects(args) => defects::run(&args, gpu_backend(cli.gpu), &bar, &CANCEL),
     };
     bar.finish_and_clear();
     match result {
@@ -54,6 +57,12 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// The backend for the `--gpu` setting. The selection logs its message
+/// itself, so the message is not used here.
+fn gpu_backend(gpu: GpuArg) -> Backend {
+    Backend::select(gpu.mode()).0
 }
 
 /// The first Ctrl-C lets the frames in work finish; the second one quits.

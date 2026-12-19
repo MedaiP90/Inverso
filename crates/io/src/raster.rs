@@ -12,7 +12,7 @@ use tiff::{ColorType, TiffError};
 
 use crate::decode::source_info_from_tiff;
 use crate::icc::ColorEncoding;
-use crate::{DecodeError, DecodeWarning, DecodedFrame, SourceKind};
+use crate::{DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind};
 
 /// Encoded sample values of a file, before linearization.
 enum Samples {
@@ -118,10 +118,23 @@ pub(crate) fn decode_jpeg(path: &Path, bytes: &[u8]) -> Result<DecodedFrame, Dec
         kind: SourceKind::Jpeg,
         white_balance: [1.0; 3],
         warnings: vec![DecodeWarning::CameraToneCurve],
-        source_info: exif
-            .map(|exif| source_info_from_tiff(exif.strip_prefix(b"Exif\0\0").unwrap_or(&exif)))
-            .unwrap_or_default(),
+        source_info: exif.map(|exif| exif_source_info(&exif)).unwrap_or_default(),
     })
+}
+
+/// Reads the metadata of a JPEG file without a decode of its pixels.
+/// Missing or broken metadata gives empty fields.
+pub(crate) fn jpeg_source_info(bytes: &[u8]) -> SourceInfo {
+    JpegDecoder::new(Cursor::new(bytes))
+        .ok()
+        .and_then(|mut decoder| decoder.exif_metadata().ok().flatten())
+        .map(|exif| exif_source_info(&exif))
+        .unwrap_or_default()
+}
+
+/// Reads the metadata of the EXIF block of a JPEG file.
+fn exif_source_info(exif: &[u8]) -> SourceInfo {
+    source_info_from_tiff(exif.strip_prefix(b"Exif\0\0").unwrap_or(exif))
 }
 
 /// Linearizes the samples with the curves and attaches the matrix.

@@ -19,7 +19,7 @@ const REFERENCE_PERCENTILE: f64 = 0.999;
 
 /// Smallest divisor. Darker flat-field areas carry no usable signal, and a
 /// smaller divisor would only amplify noise.
-const MIN_DIVISOR: f32 = 0.01;
+pub const MIN_FLAT_DIVISOR: f32 = 0.01;
 
 /// Largest relative difference of the aspect ratios of the flat field and
 /// the corrected image.
@@ -80,13 +80,7 @@ impl FlatField {
     /// Returns an error if the aspect ratio of `image` is different from the
     /// aspect ratio of the flat-field photo.
     pub fn apply(&self, image: &LinearImage) -> Result<LinearImage, FlatFieldError> {
-        let image_aspect = aspect_ratio(image);
-        if (image_aspect / self.aspect_ratio - 1.0).abs() > ASPECT_TOLERANCE {
-            return Err(FlatFieldError::AspectRatio {
-                flat: self.aspect_ratio,
-                image: image_aspect,
-            });
-        }
+        self.map_for(image.width(), image.height())?;
         let scale_x = self.map.width() as f32 / image.width() as f32;
         let scale_y = self.map.height() as f32 / image.height() as f32;
         let row_len = image.width() * CHANNELS;
@@ -101,10 +95,31 @@ impl FlatField {
                 let out_pixels = out.as_chunks_mut::<CHANNELS>().0;
                 for (x, (out_pixel, pixel)) in out_pixels.iter_mut().zip(pixels).enumerate() {
                     let flat = self.map.sample_bilinear((x as f32 + 0.5) * scale_x, map_y);
-                    *out_pixel = std::array::from_fn(|c| pixel[c] / flat[c].max(MIN_DIVISOR));
+                    *out_pixel = std::array::from_fn(|c| pixel[c] / flat[c].max(MIN_FLAT_DIVISOR));
                 }
             });
         Ok(LinearImage::try_new(image.width(), image.height(), data)?)
+    }
+}
+
+impl FlatField {
+    /// The normalized map, for an image of `width` × `height` pixels. Each
+    /// image pixel is divided by the map value at the same relative
+    /// position, at least [`MIN_FLAT_DIVISOR`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the aspect ratio of the image is different from
+    /// the aspect ratio of the flat-field photo.
+    pub fn map_for(&self, width: usize, height: usize) -> Result<&LinearImage, FlatFieldError> {
+        let image_aspect = width as f64 / height as f64;
+        if (image_aspect / self.aspect_ratio - 1.0).abs() > ASPECT_TOLERANCE {
+            return Err(FlatFieldError::AspectRatio {
+                flat: self.aspect_ratio,
+                image: image_aspect,
+            });
+        }
+        Ok(&self.map)
     }
 }
 
@@ -215,7 +230,10 @@ mod tests {
         let corrected = flat.apply(&image).unwrap();
 
         let right = corrected.pixel(19, 5).unwrap();
-        assert!((right[0] - 0.5 / MIN_DIVISOR).abs() < 1e-3, "{right:?}");
+        assert!(
+            (right[0] - 0.5 / MIN_FLAT_DIVISOR).abs() < 1e-3,
+            "{right:?}"
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! the film axis. A thin scratch on film grain is weak in each pixel, but
 //! the mean along its length lifts it far above the grain.
 
+use inverso_core::OrientedFilter;
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use rayon::slice::ParallelSliceMut;
 
@@ -109,18 +110,9 @@ fn oriented_line_z(
     let full_width = work.width();
     let work = squeeze_columns(&work);
     let samples: Vec<_> = samples.iter().map(|&(x, y)| (x / AXIS_STEP, y)).collect();
-    let half_length = ((length_px / 2.0 / AXIS_STEP as f32).round() as usize).max(1);
-    // Rows across per column of the squeezed plane.
-    let max_slope = params.oriented_max_angle_deg.to_radians().tan() * AXIS_STEP as f32;
+    let half_length = half_length(length_px);
     let mut best = Plane::from_fn(work.width(), work.height(), |_, _| 0.0);
-    // The slope along the axis comes first: it also gives the noise unit
-    // of each band width.
-    let mut slopes = vec![0.0];
-    slopes.extend(
-        (0..ANGLES)
-            .map(|step| max_slope * (2.0 * step as f32 / (ANGLES - 1) as f32 - 1.0))
-            .filter(|&slope| slope != 0.0),
-    );
+    let slopes = slopes(params);
     let mut units = [f32::INFINITY; BAND_HALF_WIDTHS.len()];
     for (index, &slope) in slopes.iter().enumerate() {
         let means = SegmentMeans::new(&work, slope, half_length);
@@ -149,6 +141,46 @@ fn oriented_line_z(
         FilmAxis::Horizontal => best,
         FilmAxis::Vertical => transpose(&best),
     }
+}
+
+/// The filter in the form of the interface of other processors, with the
+/// same constants.
+pub(crate) fn oriented_filter(
+    axis: FilmAxis,
+    params: &DetectParams,
+    length_px: f32,
+) -> OrientedFilter {
+    OrientedFilter {
+        horizontal_axis: axis == FilmAxis::Horizontal,
+        axis_step: AXIS_STEP,
+        half_length: half_length(length_px),
+        slopes: slopes(params),
+        band_half_widths: BAND_HALF_WIDTHS,
+        side_gap: SIDE_GAP,
+        min_inside: MIN_INSIDE,
+        clip_z: CLIP_Z,
+        edge_rows: EDGE_ROWS,
+        opposite_reach: OPPOSITE_REACH_ROWS,
+    }
+}
+
+/// Squeezed columns of each half segment of `length_px` work pixels.
+fn half_length(length_px: f32) -> usize {
+    ((length_px / 2.0 / AXIS_STEP as f32).round() as usize).max(1)
+}
+
+/// Segment slopes in rows across per column of the squeezed plane. The
+/// slope along the axis comes first: it also gives the noise unit of each
+/// band width.
+fn slopes(params: &DetectParams) -> Vec<f32> {
+    let max_slope = params.oriented_max_angle_deg.to_radians().tan() * AXIS_STEP as f32;
+    let mut slopes = vec![0.0];
+    slopes.extend(
+        (0..ANGLES)
+            .map(|step| max_slope * (2.0 * step as f32 / (ANGLES - 1) as f32 - 1.0))
+            .filter(|&slope| slope != 0.0),
+    );
+    slopes
 }
 
 /// Spread of `response` on the grain samples of `plane`; infinity without

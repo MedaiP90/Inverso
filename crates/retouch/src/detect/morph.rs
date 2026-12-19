@@ -14,6 +14,7 @@
 use std::collections::VecDeque;
 use std::f32::consts::FRAC_1_SQRT_2;
 
+use inverso_core::OctagonLines;
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use rayon::slice::ParallelSliceMut;
 
@@ -84,6 +85,14 @@ impl Octagon {
     /// Largest offset in x or y.
     pub(crate) fn extent(self) -> usize {
         self.straight + 2 * self.diagonal
+    }
+
+    /// The octagon in the form of the filter interface of other processors.
+    pub(crate) fn lines_shape(self) -> OctagonLines {
+        OctagonLines {
+            straight: self.straight,
+            diagonal: self.diagonal,
+        }
     }
 
     fn lines(self) -> [(Direction, usize); 4] {
@@ -216,62 +225,89 @@ pub(crate) fn closing(plane: &Plane, octagon: Octagon) -> Plane {
     erode(&dilate(plane, octagon), octagon)
 }
 
-/// Rows and columns of one tile of the parallel reconstruction, without
-/// its border. A tile with its border stays in the CPU cache.
-const RECONSTRUCTION_TILE_ROWS: usize = 256;
-const RECONSTRUCTION_TILE_COLUMNS: usize = 512;
-
 /// White top-hat by reconstruction: `plane` minus the geodesic
 /// reconstruction of `marker` under `plane`. With an erosion as the
 /// marker, a bright shape that holds the octagon comes back whole, so its
 /// rim leaves no residual; a smaller bright detail does not come back.
 /// The dark details of a plane are the white top-hat of its negative.
-///
-/// `reach` is the longest flood path that must be exact (see
-/// [`reconstruct_by_dilation`]).
-pub(crate) fn white_top_hat(plane: &Plane, marker: &Plane, reach: usize) -> Plane {
-    let rebuilt = reconstruct_by_dilation(marker, plane, reach);
+pub(crate) fn white_top_hat(plane: &Plane, marker: &Plane) -> Plane {
+    let rebuilt = reconstruct_by_dilation(marker, plane);
     Plane::from_fn(plane.width(), plane.height(), |x, y| {
         plane.get(x, y) - rebuilt.get(x, y)
     })
 }
 
-/// Grayscale reconstruction of `marker` under `mask` (8-connected).
+/// Rows and columns of one tile of the parallel reconstruction. A tile
+/// stays in the CPU cache.
+const RECONSTRUCTION_TILE_ROWS: usize = 256;
+const RECONSTRUCTION_TILE_COLUMNS: usize = 512;
+
+/// Exact grayscale reconstruction of `marker` under `mask` (8-connected).
 /// `marker` must not be above `mask`.
 ///
-/// Tiles run in parallel, each with a border of `reach` pixels on each
-/// side. shortcut: a flood path that leaves the tile and its border is
-/// cut, so a pixel can stay lower than the exact value; a path longer than
-/// `reach` pixels does not matter for spots smaller than the octagon. Make
-/// it exact (one tile) if a step needs long flood paths.
-fn reconstruct_by_dilation(marker: &Plane, mask: &Plane, reach: usize) -> Plane {
+/// The tiles run in parallel, each alone. A flood path can be long (on
+/// large flat areas) and cross tiles, so a queue then floods on from the
+/// tile edges over the whole plane.
+fn reconstruct_by_dilation(marker: &Plane, mask: &Plane) -> Plane {
     let (width, height) = (mask.width(), mask.height());
     let mut data = vec![0.0; width * height];
     data.par_chunks_mut(RECONSTRUCTION_TILE_ROWS * width.max(1))
         .enumerate()
         .for_each(|(index, out)| {
             let first = index * RECONSTRUCTION_TILE_ROWS;
-            let rows = first.saturating_sub(reach)..(first + out.len() / width + reach).min(height);
+            let rows = first..first + out.len() / width;
             for left in (0..width).step_by(RECONSTRUCTION_TILE_COLUMNS) {
-                let tile_width = RECONSTRUCTION_TILE_COLUMNS.min(width - left);
-                let columns = left.saturating_sub(reach)..(left + tile_width + reach).min(width);
+                let columns = left..(left + RECONSTRUCTION_TILE_COLUMNS).min(width);
                 let tile = reconstruct_window(marker, mask, rows.clone(), columns.clone());
                 let stride = columns.len() + 2;
-                let (skip_rows, skip_columns) = (first - rows.start, left - columns.start);
                 for (row, out_row) in out.chunks_exact_mut(width).enumerate() {
-                    let start = (skip_rows + row + 1) * stride + skip_columns + 1;
-                    out_row[left..left + tile_width].copy_from_slice(&tile[start..][..tile_width]);
+                    let start = (row + 1) * stride + 1;
+                    out_row[columns.clone()].copy_from_slice(&tile[start..][..columns.len()]);
                 }
             }
         });
+    let tiled = Plane::from_data(width, height, data);
+    let mut value = padded(&tiled, 0..height, 0..width);
+    let mask = padded(mask, 0..height, 0..width);
+    let stride = width + 2;
+    let on_edge =
+        |position: usize, size: usize| position.is_multiple_of(size) || position % size == size - 1;
+    let queue = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            on_edge(y, RECONSTRUCTION_TILE_ROWS) || on_edge(x, RECONSTRUCTION_TILE_COLUMNS)
+        })
+        .map(|(x, y)| (y + 1) * stride + x + 1)
+        .collect();
+    flood(&mut value, &mask, stride, queue);
+    let mut data = Vec::with_capacity(width * height);
+    for row in 1..=height {
+        data.extend_from_slice(&value[row * stride + 1..][..width]);
+    }
     Plane::from_data(width, height, data)
+}
+
+/// The window `rows` × `columns` of `plane` with a border of one pixel on
+/// each side at `-∞`: so no flood step needs a bounds check, and the
+/// border never changes.
+fn padded(
+    plane: &Plane,
+    rows: std::ops::Range<usize>,
+    columns: std::ops::Range<usize>,
+) -> Vec<f32> {
+    let width = columns.len();
+    let stride = width + 2;
+    let mut data = vec![f32::NEG_INFINITY; stride * (rows.len() + 2)];
+    for (row, y) in rows.enumerate() {
+        let start = (row + 1) * stride + 1;
+        data[start..start + width].copy_from_slice(&plane.row(y)[columns.clone()]);
+    }
+    data
 }
 
 /// Reconstruction of the window `rows` × `columns` alone, with the hybrid algorithm of
 /// Vincent (1993): one raster scan, one reverse scan, then a queue for the
-/// pixels that can still grow. The result has a border of one pixel on
-/// each side, where marker and mask are `-∞`: so no step needs a bounds
-/// check, and the border never changes.
+/// pixels that can still grow. The result has the border of [`padded`].
 fn reconstruct_window(
     marker: &Plane,
     mask: &Plane,
@@ -281,16 +317,8 @@ fn reconstruct_window(
     let width = columns.len();
     let stride = width + 2;
     let count = rows.len();
-    let padded = |plane: &Plane| {
-        let mut data = vec![f32::NEG_INFINITY; stride * (count + 2)];
-        for (row, y) in rows.clone().enumerate() {
-            let start = (row + 1) * stride + 1;
-            data[start..start + width].copy_from_slice(&plane.row(y)[columns.clone()]);
-        }
-        data
-    };
-    let mut value = padded(marker);
-    let mask = padded(mask);
+    let mut value = padded(marker, rows.clone(), columns.clone());
+    let mask = padded(mask, rows, columns);
     let mask_row = |row: usize| &mask[row * stride..][..stride];
 
     for row in 1..=count {
@@ -331,6 +359,13 @@ fn reconstruct_window(
             }
         }
     }
+    flood(&mut value, &mask, stride, queue);
+    value
+}
+
+/// Floods `value` (padded, under the padded `mask`) from the pixels in
+/// `queue` until no pixel can grow.
+fn flood(value: &mut [f32], mask: &[f32], stride: usize, mut queue: VecDeque<usize>) {
     let s = stride as isize;
     let neighbors = [-s - 1, -s, -s + 1, -1, 1, s - 1, s, s + 1];
     while let Some(i) = queue.pop_front() {
@@ -343,7 +378,6 @@ fn reconstruct_window(
             }
         }
     }
-    value
 }
 
 #[cfg(test)]
@@ -449,17 +483,25 @@ mod tests {
             }
             expected = next;
         }
-        assert_eq!(reconstruct_by_dilation(&marker, &mask, 0), expected);
+        assert_eq!(reconstruct_by_dilation(&marker, &mask), expected);
     }
 
     #[test]
-    fn tiled_reconstruction_with_a_full_reach_is_exact() {
+    fn reconstruction_floods_across_the_tiles() {
         let (width, height) = (
             RECONSTRUCTION_TILE_COLUMNS + 37,
             RECONSTRUCTION_TILE_ROWS + 11,
         );
         let mask = random_plane(width, height, 9);
-        let marker = erode(&mask, Octagon::new(3));
+        // One seed only: its flood paths cross the tile edges.
+        let lowest = mask.data().iter().copied().fold(f32::INFINITY, f32::min);
+        let marker = Plane::from_fn(width, height, |x, y| {
+            if (x, y) == (0, 0) {
+                mask.get(0, 0)
+            } else {
+                lowest
+            }
+        });
         let mut expected = marker.clone();
         loop {
             let dilated = dilate(&expected, Octagon::new(1));
@@ -469,7 +511,7 @@ mod tests {
             }
             expected = next;
         }
-        assert_eq!(reconstruct_by_dilation(&marker, &mask, width), expected);
+        assert_eq!(reconstruct_by_dilation(&marker, &mask), expected);
     }
 
     #[test]
@@ -478,7 +520,7 @@ mod tests {
             let (dx, dy) = (x as f32 - 30.0, y as f32 - 30.0);
             if dx * dx + dy * dy <= 400.0 { 1.0 } else { 0.0 }
         });
-        let white = white_top_hat(&plane, &erode(&plane, Octagon::new(16)), 32);
+        let white = white_top_hat(&plane, &erode(&plane, Octagon::new(16)));
         assert!(white.data().iter().all(|&value| value == 0.0));
     }
 
@@ -488,7 +530,7 @@ mod tests {
         data[10 * 21 + 10] = 3.0;
         data[2 * 21 + 2] = 0.0;
         let plane = Plane::from_data(21, 21, data);
-        let white = white_top_hat(&plane, &erode(&plane, Octagon::new(3)), 6);
+        let white = white_top_hat(&plane, &erode(&plane, Octagon::new(3)));
         assert_eq!(white.get(10, 10), 2.0);
         assert_eq!(white.get(2, 2), 0.0);
         assert_eq!(white.get(15, 15), 0.0);

@@ -6,10 +6,17 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, bail, ensure};
 use indicatif::ProgressBar;
-use inverso_engine::{Engine, EngineOptions, Progress, has_supported_extension};
-use inverso_project::{BwOutput, BwSource, DefectSettings, FilmFormat, FilmType, Frame, Roll};
+use inverso_engine::{
+    Backend, Engine, EngineOptions, ExportJob, ExportPresets, ExportSettings, Progress,
+    has_supported_extension,
+};
+use inverso_project::{
+    BwOutput, BwSource, DefectSettings, FilmFormat, FilmType, Frame, Roll, RollMetadata,
+};
 
-use crate::args::{BwChannelArg, BwOutputArg, ConvertArgs, FilmTypeArg, FormatArg};
+use crate::args::{
+    BwChannelArg, BwOutputArg, ConvertArgs, ExportArgs, FilmTypeArg, FormatArg, FrameNumbers,
+};
 use crate::detect::frame_line;
 
 /// How a conversion ended without a fatal error.
@@ -23,7 +30,12 @@ pub enum Outcome {
 
 /// Runs the `convert` command. `bar` shows the progress, `cancel` stops it
 /// after the frames that are in work.
-pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow::Result<Outcome> {
+pub fn run(
+    args: ConvertArgs,
+    backend: Backend,
+    bar: &ProgressBar,
+    cancel: &AtomicBool,
+) -> anyhow::Result<Outcome> {
     let film = args.film_type.map(film_type);
     if let Some(jobs) = args.jobs {
         rayon::ThreadPoolBuilder::new()
@@ -33,12 +45,22 @@ pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow:
     }
     let mut roll = load_roll(&args, film)?;
     apply_settings(&mut roll, &args, film)?;
+    if let Some(path) = &args.metadata {
+        apply_metadata(&mut roll, path)?;
+    }
     check_out_dir(&roll, &args.out)?;
+    let job = ExportJob {
+        settings: export_settings(&args.export)?,
+        folder: args.out.clone(),
+        roll_name: roll_name(&args),
+    };
+    let indices = frame_indices(&roll, args.export.frames.as_ref())?;
 
     let engine = Engine::new(EngineOptions {
         detect_frames: !args.no_detect,
         ..EngineOptions::default()
-    });
+    })
+    .with_backend(backend);
     let show = |progress: Progress| {
         bar.set_length(progress.total as u64);
         bar.set_position(progress.done as u64);
@@ -56,8 +78,7 @@ pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow:
 
     bar.reset();
     bar.set_message("exporting");
-    let indices: Vec<usize> = (0..roll.frames.len()).collect();
-    let report = engine.export(&roll, &indices, &args.out, show, cancel)?;
+    let report = engine.export(&roll, &indices, &job, show, cancel)?;
     bar.finish_and_clear();
 
     eprintln!(
@@ -76,12 +97,95 @@ pub fn run(args: ConvertArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow:
     if report.cancelled {
         eprintln!("cancelled: the other frames were not converted");
     }
+    if let Some(notice) = &report.gpu_notice {
+        eprintln!("{}", notice.text());
+    }
     print_frames_to_check(&roll);
     Ok(if report.failures.is_empty() && !report.cancelled {
         Outcome::Complete
     } else {
         Outcome::Incomplete
     })
+}
+
+/// The export settings: the preset, or the defaults, with the options of
+/// the command line on top.
+fn export_settings(args: &ExportArgs) -> anyhow::Result<ExportSettings> {
+    let mut settings = match &args.preset {
+        Some(name) => {
+            let presets = ExportPresets::default_path()
+                .map(|path| ExportPresets::load(&path))
+                .unwrap_or_default();
+            presets.find(name).with_context(|| {
+                format!(
+                    "unknown export preset \"{name}\"; known presets: {}",
+                    presets.names().join(", ")
+                )
+            })?
+        }
+        None => ExportSettings::default(),
+    };
+    if let Some(format) = args.file_format {
+        settings.format = format.format();
+    }
+    if let Some(bits) = args.bits {
+        settings.bits = bits;
+    }
+    if let Some(space) = args.color_space {
+        settings.color_space = space.space();
+    }
+    if let Some(quality) = args.quality {
+        settings.quality = quality;
+    }
+    if let Some(template) = &args.template {
+        settings.template = template.clone();
+    }
+    if let Some(long_side) = args.resize {
+        settings.long_side = Some(long_side);
+    }
+    Ok(settings)
+}
+
+/// The indices of the frames with the given numbers, or of all frames.
+fn frame_indices(roll: &Roll, numbers: Option<&FrameNumbers>) -> anyhow::Result<Vec<usize>> {
+    let Some(FrameNumbers(numbers)) = numbers else {
+        return Ok((0..roll.frames.len()).collect());
+    };
+    numbers
+        .iter()
+        .map(|&number| {
+            roll.frames
+                .iter()
+                .position(|frame| frame.number == number)
+                .with_context(|| format!("the roll has no frame {number}"))
+        })
+        .collect()
+}
+
+/// The name of the roll for the file names: the folder of the project
+/// file, or the folder of the scans.
+fn roll_name(args: &ConvertArgs) -> String {
+    let folder = match (&args.project, args.inputs.as_slice()) {
+        (Some(project), _) => project.parent(),
+        (None, [dir]) if dir.is_dir() => Some(dir.as_path()),
+        (None, inputs) => inputs.first().and_then(|file| file.parent()),
+    };
+    // A bare file name has an empty parent: the current folder.
+    let folder = folder.map(|folder| {
+        if folder.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            folder
+        }
+    });
+    folder
+        .and_then(|folder| folder.canonicalize().ok())
+        .and_then(|folder| {
+            folder
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default()
 }
 
 /// The film type of the roll.
@@ -110,6 +214,17 @@ fn load_roll(args: &ConvertArgs, film: Option<FilmType>) -> anyhow::Result<Roll>
         FilmFormat::Mm35,
         frames,
     ))
+}
+
+/// Replaces the metadata of `roll` with the metadata file at `path`. The
+/// scanning device stays, because it comes from the scan files.
+fn apply_metadata(roll: &mut Roll, path: &Path) -> anyhow::Result<()> {
+    let scanning_device = roll.metadata.scanning_device.take();
+    roll.metadata = RollMetadata {
+        scanning_device,
+        ..inverso_project::load_metadata(path)?
+    };
+    Ok(())
 }
 
 /// Lists the scan files: all supported files of one folder sorted by name,

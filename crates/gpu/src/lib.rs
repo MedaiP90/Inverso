@@ -1,1 +1,25 @@
 //! Optional wgpu compute version of the processing pipeline.
+//!
+//! The GPU runs the per-pixel steps of a frame: flat field, rotated crop,
+//! density or slide levels, normalization, tone curve, and output color.
+//! It also runs the filter steps of the defect detection (`DefectFilters`).
+//! Statistics over a full frame or roll (histograms, percentiles, the gray
+//! world of a slide) stay on the CPU: they run on small proxies and are cheap.
+//!
+//! [`ViewPipeline`] runs the conversion on the device of the window renderer
+//! for the frame view, into textures that the window draws without a copy.
+
+mod buffers;
+mod context;
+mod defects;
+mod pixels;
+mod readback;
+mod self_test;
+mod shaders;
+mod timing;
+mod view;
+
+pub use context::{GpuContext, GpuError, GpuInfo, MAX_FRAME_PIXELS};
+pub use defects::DefectPipeline;
+pub use pixels::{Conversion, FrameImage, FrameJob, GpuImage, Inversion, PixelPipeline};
+pub use view::{ViewPipeline, ViewTile};

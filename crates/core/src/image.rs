@@ -77,6 +77,11 @@ impl LinearImage {
         self.data
     }
 
+    /// The interleaved RGB data, row by row.
+    pub fn data(&self) -> &[f32] {
+        &self.data
+    }
+
     /// Width in pixels.
     pub fn width(&self) -> usize {
         self.width
