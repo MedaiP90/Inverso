@@ -2,9 +2,11 @@
   <img src="icon/io.github.MedaiP90.Inverso.svg" alt="Inverso icon" width="128" height="128">
 </p>
 
-# Inverso
+<h1 align="center">Inverso</h1>
 
-[![CI](https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml/badge.svg)](https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml)
+<p align="center">
+  <a href="https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml"><img src="https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
 
 Inverso converts film negatives to positives. You scan the film with a DSLR or mirrorless camera. Then Inverso processes the full roll automatically.
 
