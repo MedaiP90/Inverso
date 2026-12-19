@@ -34,10 +34,17 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
           fi
+          # Only X.Y.Z (release) and X.Y.Z-alpha.N, -beta.N, -rc.N (pre-release) are valid.
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+            echo "::error file=Cargo.toml::Version $version is not X.Y.Z or X.Y.Z-(alpha|beta|rc).N"
+            exit 1
+          fi
           case "$version" in
             *-*) prerelease=true ;;
             *) prerelease=false ;;
           esac
+          # Stop before the long builds if the release notes cannot be made.
+          python3 scripts/changelog_section.py CHANGELOG.md "$version" > /dev/null
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
@@ -231,9 +238,17 @@ jobs:
     # A manual run is a dry run: it builds the packages but does not publish them.
     if: github.event_name == 'push'
     runs-on: ubuntu-22.04
+    # Only tag workflows can use this environment (repository settings, docs/RELEASING.md).
+    # It holds no secrets yet: it is the place for the signing secrets of a later version.
+    environment: release
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      PRERELEASE: ${{ needs.check.outputs.prerelease }}
+      README_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/README.md
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -245,24 +260,31 @@ jobs:
         shell: bash
         run: |
           {
-            if [ "${{ needs.check.outputs.prerelease }}" = "true" ]; then
-              echo "This is a test version. Do not use it for important work."
-            else
-              echo "Inverso ${{ needs.check.outputs.version }}"
+            if [ "$PRERELEASE" = "true" ]; then
+              echo "> [!WARNING]"
+              echo "> This is a test version (pre-release). Do not use it for important work."
+              echo
             fi
+            python3 scripts/changelog_section.py CHANGELOG.md "$VERSION"
             echo
-            echo "The packages are not signed: the macOS app has an ad-hoc signature only, and the Windows MSI has no signature."
-            echo "Your system can show a warning when you open them."
+            echo "## Install"
             echo
-            echo "Windows: if SmartScreen shows \"Windows protected your PC\", click \"More info\", then \"Run anyway\"."
+            echo "The Windows and macOS packages are not signed, so your system shows a warning when you open them."
             echo
-            echo "macOS: the app is not notarized. Drag Inverso to Applications, then right-click it and choose \"Open\"."
-            echo "If macOS shows only \"Move to Trash\", open System Settings → Privacy & Security and click \"Open Anyway\"."
-            echo "Or run: xattr -dr com.apple.quarantine /Applications/Inverso.app"
+            echo "- Windows: the MSI has no signature. If SmartScreen shows \"Windows protected your PC\", click \"More info\", then \"Run anyway\". See [Install on Windows]($README_URL#install-on-windows)."
+            echo "- macOS: the app has an ad-hoc signature only and is not notarized. See [Install on macOS]($README_URL#install-on-macos)."
+            echo
+            echo "## SHA256SUMS"
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
           } > notes.md
       - uses: softprops/action-gh-release@v3
         with:
           prerelease: ${{ needs.check.outputs.prerelease }}
+          # Pre-releases never replace the "latest" release.
+          make_latest: ${{ needs.check.outputs.prerelease == 'true' && 'false' || 'true' }}
           body_path: notes.md
           files: dist/*
           fail_on_unmatched_files: true
