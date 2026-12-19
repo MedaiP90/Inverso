@@ -12,14 +12,14 @@ use iced::futures::channel::oneshot;
 use iced::keyboard::Key;
 use iced::widget::{button, column, container, image, row, stack, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
-use inverso_engine::{Backend, Engine, GpuMode, GpuNotice};
+use inverso_engine::{Backend, Engine, ExportPresets, GpuMode, GpuNotice};
 use inverso_project::{FrameOverrides, Roll, RollMetadata};
 
 use crate::edit::{Command, History, Turn};
 use crate::presets::Presets;
 use crate::preview::orient_handle;
 use crate::screens::{
-    Action, BuildCommand, Destination, Project, analysis, error_text, frame_view, presets,
+    Action, BuildCommand, Destination, Project, analysis, error_text, export, frame_view, presets,
     roll_grid, roll_settings, settings, welcome,
 };
 use crate::settings::{Settings, WindowSize};
@@ -52,6 +52,12 @@ pub struct State {
     presets_path: Option<PathBuf>,
     /// The "Manage presets" dialog shows in place of the settings dialog.
     presets_open: bool,
+    /// The export dialog over the roll grid; `None` while it is closed.
+    export: Option<export::State>,
+    /// The export presets of the user.
+    export_presets: ExportPresets,
+    /// `None` if the system has no config folder: then the presets are not saved.
+    export_presets_path: Option<PathBuf>,
     /// Last non-fatal error, shown in a banner until the user dismisses it.
     error: Option<String>,
     /// The open roll; `None` until the user makes or opens one.
@@ -103,6 +109,7 @@ pub enum Message {
     FrameView(frame_view::Message),
     Settings(settings::Message),
     Presets(presets::Message),
+    Export(export::Message),
     FileDropped(PathBuf),
     WindowResized(Size),
     ErrorDismissed,
@@ -186,6 +193,12 @@ impl State {
             .map(Presets::load)
             .unwrap_or_default();
         state.apply_presets();
+        state.export_presets_path = ExportPresets::default_path();
+        state.export_presets = state
+            .export_presets_path
+            .as_deref()
+            .map(ExportPresets::load)
+            .unwrap_or_default();
         let task = file.map_or_else(Task::none, |file| state.import_dropped(file));
         let gpu = state.select_gpu();
         (state, Task::batch([task, gpu]))
@@ -202,6 +215,9 @@ impl State {
             presets: Presets::default(),
             presets_path: None,
             presets_open: false,
+            export: None,
+            export_presets: ExportPresets::default(),
+            export_presets_path: None,
             error: None,
             project: None,
             before_analysis: None,
@@ -289,6 +305,10 @@ impl State {
                 presets::update(message, &mut self.presets);
                 Action::None
             }
+            (_, Message::Export(message)) => match &mut self.export {
+                Some(dialog) => dialog.update(message).map(Message::Export),
+                None => Action::None,
+            },
             (_, Message::FileDropped(path)) => return self.import_dropped(path),
             (screen, Message::WindowResized(size)) => {
                 self.window_size = size;
@@ -395,6 +415,10 @@ impl State {
             None => screen,
             Some(error) => column![error_banner(error), screen].into(),
         };
+        // A click outside does not close the export dialog, so its typed values stay.
+        if let Some(dialog) = &self.export {
+            return theme::modal(screen, dialog.view().map(Message::Export), None);
+        }
         if !self.settings_open {
             return screen;
         }
@@ -419,7 +443,9 @@ impl State {
 
     pub fn subscription(&self) -> Subscription<Message> {
         // The dialog takes the keys: the screen behind it gets none.
-        let (screen_keys, edit_keys) = if self.presets_open {
+        let (screen_keys, edit_keys) = if self.export.is_some() {
+            (event::listen_with(export_key), Subscription::none())
+        } else if self.presets_open {
             (event::listen_with(presets_key), Subscription::none())
         } else if self.settings_open {
             (event::listen_with(dialog_key), Subscription::none())
@@ -478,7 +504,10 @@ impl State {
         match action {
             Action::None => {}
             Action::Navigate(destination) => self.navigate(destination),
-            Action::Back => self.settings_open = false,
+            Action::Back => {
+                self.settings_open = false;
+                self.export = None;
+            }
             Action::Run(task) => return task,
             Action::Error(error) => self.error = Some(error),
             Action::SaveSettings(settings) => {
@@ -506,6 +535,10 @@ impl State {
             Action::OpenFrame(frame) => return self.open_frame(frame),
             Action::OpenProject(file) => return self.leave(Leave::OpenProject(file)),
             Action::SaveProject => self.save_project(),
+            Action::StartExport(last, task) => {
+                return Task::batch([task, self.remember_export(last)]);
+            }
+            Action::SaveExportPresets(presets) => self.save_export_presets(presets),
             Action::Edit(command) => {
                 return self.edit(|history, roll| history.apply(roll, command));
             }
@@ -865,6 +898,10 @@ impl State {
                 self.presets_open = true;
                 return;
             }
+            Destination::Export => {
+                self.open_export();
+                return;
+            }
         };
         self.screen = next;
         self.apply_default_folder();
@@ -978,6 +1015,51 @@ impl State {
             Screen::RollSettings(form, _) => form.set_presets(&self.presets),
             Screen::RollGrid(grid) => grid.set_presets(&self.presets),
             Screen::Welcome(_) | Screen::Analysis(_) | Screen::FrameView(_) => {}
+        }
+    }
+
+    /// Opens the export dialog for the open roll and the frames selected in
+    /// the roll grid.
+    fn open_export(&mut self) {
+        let Some(project) = &self.project else {
+            tracing::warn!("the export opens only with an open roll");
+            return;
+        };
+        let selection = match &self.screen {
+            Screen::RollGrid(grid) => grid.selection().iter().copied().collect(),
+            _ => Vec::new(),
+        };
+        self.export = Some(export::State::new(
+            project,
+            selection,
+            self.export_presets.clone(),
+            self.engine(),
+        ));
+    }
+
+    /// Keeps `last` as the last export of the open roll. It is not an undo
+    /// step. Returns the auto-save task if it changed.
+    fn remember_export(&mut self, last: toml::Table) -> Task<Message> {
+        let Some(project) = &mut self.project else {
+            return Task::none();
+        };
+        if project.roll.last_export.as_ref() == Some(&last) {
+            return Task::none();
+        }
+        project.roll.last_export = Some(last);
+        self.roll_changed()
+    }
+
+    /// Keeps and saves the export presets. An error shows in the banner.
+    fn save_export_presets(&mut self, presets: ExportPresets) {
+        self.export_presets = presets;
+        let Some(path) = &self.export_presets_path else {
+            return;
+        };
+        if let Err(error) = self.export_presets.save(path) {
+            let message = error_text(error);
+            tracing::error!("{message}");
+            self.error = Some(message);
         }
     }
 
@@ -1175,6 +1257,11 @@ fn edit_key(event: Event, status: event::Status, _window: window::Id) -> Option<
 /// Escape closes the settings dialog.
 fn dialog_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
     is_escape(&event).then_some(Message::Settings(settings::Message::Close))
+}
+
+/// Esc closes the export dialog; the dialog ignores it while the export runs.
+fn export_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    is_escape(&event).then_some(Message::Export(export::Message::Close))
 }
 
 /// Esc in the "Manage presets" dialog goes back to the settings dialog.

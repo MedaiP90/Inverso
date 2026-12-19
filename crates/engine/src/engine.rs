@@ -896,8 +896,9 @@ fn export_paths(
         .collect()
 }
 
-/// The values of the file name template for `frame`.
-fn file_name_values(roll: &Roll, frame: &Frame, roll_name: &str) -> FileNameValues {
+/// The values of the file name template for `frame` of `roll`, with
+/// `roll_name` for `{roll}`.
+pub fn file_name_values(roll: &Roll, frame: &Frame, roll_name: &str) -> FileNameValues {
     let metadata = &roll.metadata;
     let camera = [metadata.camera_make.trim(), metadata.camera_model.trim()];
     let camera = match camera {

@@ -185,6 +185,8 @@ pub enum Message {
     /// Opens the folder of the roll in the file manager.
     OpenFolder,
     OpenAppSettings,
+    /// Opens the export dialog.
+    Export,
     /// Opens the metadata dialog.
     EditMetadata,
     Metadata(metadata_form::Message),
@@ -341,6 +343,7 @@ impl State {
             Message::Orient(turn) => {
                 return Action::Orient(self.selection.iter().copied().collect(), turn);
             }
+            Message::Export => return Action::Navigate(Destination::Export),
             Message::EditMetadata => {
                 let mut form = MetadataForm::new(&self.metadata);
                 form.set_presets(&self.presets);
@@ -404,6 +407,7 @@ impl State {
             text(&self.name).font(SANS_SEMIBOLD),
             space().width(Fill),
             icon_button(Icon::Save, "Save", Some(Message::Save)),
+            icon_button(Icon::Download, "Export", Some(Message::Export)),
             theme::menu_button(Message::MenuToggled(!self.menu_open)),
         ]
         .spacing(10)

@@ -12,7 +12,7 @@ use crate::roll::Roll;
 pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 
 /// Version of the project file format that this code writes and reads.
-pub const SCHEMA_VERSION: u32 = 9;
+pub const SCHEMA_VERSION: u32 = 10;
 
 /// Error of the project file save and load.
 #[derive(Debug, thiserror::Error)]
@@ -175,7 +175,9 @@ fn migrate(file: &mut toml::Table, version: u32) {
     // because they would read the missing strengths as off. Version 9 adds
     // the roll metadata (camera, lens, film, author, dates). An older file
     // loads with empty metadata. Older versions refuse it, because their
-    // save would drop the metadata.
+    // save would drop the metadata. Version 10 adds the last export
+    // settings of the roll. An older file loads without them. Older versions
+    // refuse it, because their save would drop them.
     if version < SCHEMA_VERSION {
         file.insert("schema_version".into(), i64::from(SCHEMA_VERSION).into());
     }
@@ -377,7 +379,7 @@ mod tests {
         save(&roll, &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
-        assert!(text.starts_with("schema_version = 9\n"), "{text}");
+        assert!(text.starts_with("schema_version = 10\n"), "{text}");
         assert!(text.contains("orientation = \"cw90\""), "{text}");
         assert!(text.contains("mirror = true"), "{text}");
         assert!(
@@ -424,7 +426,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 9\n")
+                .starts_with("schema_version = 10\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -447,7 +449,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 9\n")
+                .starts_with("schema_version = 10\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -474,7 +476,7 @@ mod tests {
         assert_eq!(added[0].x, 0.4);
         save(&roll, &path).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.starts_with("schema_version = 9\n"), "{saved}");
+        assert!(saved.starts_with("schema_version = 10\n"), "{saved}");
         assert!(!saved.contains("old_roll_strength"), "{saved}");
         assert!(!saved.contains("old_frame_strength"), "{saved}");
         assert!(
@@ -590,6 +592,23 @@ mod tests {
     }
 
     #[test]
+    fn last_export_survives_round_trip() {
+        let dir = test_dir("last-export");
+        let path = dir.join(PROJECT_FILE_NAME);
+        let mut roll = Roll::new(
+            FilmType::C41,
+            FilmFormat::Mm35,
+            vec![Frame::new(1, dir.join("a.tif"))],
+        );
+        roll.last_export = Some(toml::from_str("format = \"jpeg\"\nfolder = \"/out\"\n").unwrap());
+
+        save(&roll, &path).unwrap();
+
+        assert_eq!(load(&path).unwrap(), roll);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn roll_without_analysis_survives_round_trip() {
         let dir = test_dir("not-analyzed");
         let path = dir.join(PROJECT_FILE_NAME);
@@ -605,14 +624,14 @@ mod tests {
     fn load_refuses_a_newer_schema_version() {
         let dir = test_dir("future");
         let path = dir.join(PROJECT_FILE_NAME);
-        fs::write(&path, "schema_version = 10\nnew_field = true\n").unwrap();
+        fs::write(&path, "schema_version = 11\nnew_field = true\n").unwrap();
 
         let result = load(&path);
 
         assert!(
             matches!(
                 result,
-                Err(ProjectError::UnsupportedVersion { found: 10, .. })
+                Err(ProjectError::UnsupportedVersion { found: 11, .. })
             ),
             "{result:?}"
         );

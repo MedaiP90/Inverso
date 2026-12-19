@@ -21,7 +21,7 @@ pub use defects::film_axis;
 pub use dust::{DetectedSpot, DustSpots, PixelRect};
 pub use engine::{
     Analysis, Engine, EngineOptions, ExportJob, ExportReport, Progress, Step, detect_images,
-    format_aspect_ratio, frame_format,
+    file_name_values, format_aspect_ratio, frame_format,
 };
 pub use error::{EngineError, FrameError, FrameFailure};
 pub use export_settings::{ExportPreset, ExportPresets, ExportSettings, FileFormat};

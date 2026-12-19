@@ -319,6 +319,11 @@ pub struct Roll {
     /// Analog metadata that the user enters for all frames.
     #[serde(default, skip_serializing_if = "is_default")]
     pub metadata: RollMetadata,
+    /// The last export settings and output folder of the roll. The project
+    /// keeps them as a raw table, because their types belong to the export
+    /// code; the app reads them and uses the defaults if they are not valid.
+    #[serde(default, rename = "export", skip_serializing_if = "Option::is_none")]
+    pub last_export: Option<toml::Table>,
     #[serde(default)]
     pub frames: Vec<Frame>,
 }
@@ -343,6 +348,7 @@ impl Roll {
             detect_medians: None,
             negative: None,
             metadata: RollMetadata::default(),
+            last_export: None,
             frames,
         }
     }
