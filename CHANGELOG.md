@@ -7,10 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Optional GPU processing: faster previews, edits, defect detection, and
-exports, with the CPU as the reference and the fallback.
+## [0.5.0-beta.1] - 2026-12-19
+
+Optional GPU processing, analog roll metadata in the exported files, and
+batch export with presets in TIFF, PNG, and JPEG.
 
 ### Added
+
+- Roll metadata: camera, lens, film stock, ISO, lab, author, copyright,
+  and capture date, in the new roll dialog and with "Edit metadata" in
+  the roll grid. The scanning device is read from the scans. CLI:
+  `convert --metadata <file.toml>`.
+- Local preset library of cameras, lenses, films, and labs, with
+  autocomplete in the metadata form and "Manage presets" in the app
+  settings. It starts with 26 common films.
+- Exported files carry the roll metadata as EXIF and XMP (AnalogExif
+  schema for the film fields), so catalog software shows the analog
+  camera.
+- Export formats: TIFF 8/16-bit (Deflate, LZW, or no compression), PNG
+  8/16-bit, and JPEG (quality 1–100), in sRGB, Display P3, Adobe RGB, or
+  ProPhoto RGB (16-bit only), with the ICC profile.
+- File name templates (`{roll}`, `{number:03}`, `{film}`, `{iso}`,
+  `{camera}`, `{date}`, `{original}`), resize to a long side, and export
+  presets: "Archive TIFF", "Web JPEG", and your own. CLI: `--file-format`,
+  `--bits`, `--color-space`, `--quality`, `--template`, `--resize`,
+  `--preset`, `--frames`.
+- Export dialog in the roll grid: preset, file settings (only valid
+  combinations), file names with a live example, size, output folder,
+  and all or selected frames. Progress with cancel, a summary with the
+  errors per frame, and "Open output folder". Each roll keeps its last
+  export settings.
 
 - GPU processing setting in the app settings: Off / Auto / On (default
   Auto). Auto uses a hardware GPU that passes a self-test, else the CPU;
@@ -32,6 +58,11 @@ exports, with the CPU as the reference and the fallback.
   screen: exposure, white balance, curve, end points, and film base
   changes no longer decode and crop the scan again.
 - Roll grid thumbnails render in parallel, on the CPU.
+- The project file format is now version 10 (roll metadata and last
+  export settings). Older project files open; older versions of Inverso
+  do not open the new files.
+- The export writes the roll metadata, and no longer only 16-bit sRGB
+  TIFF.
 
 ## [0.4.0-alpha.1] - 2026-12-17
 
@@ -296,7 +327,8 @@ Packages are not signed. On macOS they are ad-hoc signed only.
 - File drag and drop does not work on native Wayland.
 - Only C-41 color negatives in 35 mm format.
 
-[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v0.4.0-alpha.1...HEAD
+[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v0.5.0-beta.1...HEAD
+[0.5.0-beta.1]: https://github.com/MedaiP90/Inverso/compare/v0.4.0-alpha.1...v0.5.0-beta.1
 [0.4.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.3.0-alpha.1...v0.4.0-alpha.1
 [0.3.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.2.0-alpha.1...v0.3.0-alpha.1
 [0.2.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.1.0-alpha.2...v0.2.0-alpha.1

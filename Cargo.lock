@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-annotate"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1838,7 +1838,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-app"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
  "iced",
@@ -1858,7 +1858,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-cli"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1877,7 +1877,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-core"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "rayon",
  "serde",
@@ -1887,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-detect"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "image",
  "inverso-core",
@@ -1898,7 +1898,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-engine"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "directories",
  "inverso-core",
@@ -1918,7 +1918,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-gpu"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "bytemuck",
  "inverso-core",
@@ -1931,7 +1931,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-io"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "image",
  "inverso-core",
@@ -1950,7 +1950,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-make-proxies"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-metrics"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1982,7 +1982,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-project"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "inverso-core",
  "inverso-detect",
@@ -1993,7 +1993,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-retouch"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "inverso-core",
  "rayon",
@@ -2001,7 +2001,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-testdata"
-version = "0.4.0-alpha.1"
+version = "0.5.0-beta.1"
 dependencies = [
  "image",
  "inverso-core",
