@@ -13,6 +13,7 @@ use super::background::FACTOR;
 use super::density::PerPolarity;
 use super::features::Features;
 use super::noise::percentile_of;
+use super::output::to_byte;
 use super::params::DetectParams;
 use super::plane::Plane;
 use super::{DefectClass, DefectMap, Detection, FilmAxis, Input};
@@ -198,10 +199,6 @@ fn write_region_table(path: &Path, detection: &Detection) -> io::Result<()> {
 
 fn polarity_pair<T>(values: &PerPolarity<T>) -> [(&'static str, &T); 2] {
     [("up", &values.up), ("down", &values.down)]
-}
-
-fn to_byte(value: f32) -> u8 {
-    (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// A gray image with each run list painted with its value (0 to 1).

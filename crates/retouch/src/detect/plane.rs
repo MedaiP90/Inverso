@@ -1,5 +1,6 @@
 //! Single-channel planes and run-length candidates of the detection steps.
 
+use inverso_core::image::neighbors;
 use rayon::iter::{
     IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator, ParallelIterator,
 };
@@ -159,16 +160,6 @@ fn runs_above(row: &[f32], y: usize, low: f32) -> Vec<MarkedRun> {
         runs.push(MarkedRun { run, peak });
     }
     runs
-}
-
-/// Two neighbor indices and the interpolation weight of a position in
-/// pixels, where the center of pixel i is at i + 0.5.
-fn neighbors(position: f32, size: usize) -> (usize, usize, f32) {
-    let max = (size - 1) as f32;
-    let center = (position - 0.5).clamp(0.0, max);
-    let low = center.floor();
-    let low_index = low as usize;
-    (low_index, (low_index + 1).min(size - 1), center - low)
 }
 
 /// Returns `true` if `component` holds pixel (`x`, `y`).
