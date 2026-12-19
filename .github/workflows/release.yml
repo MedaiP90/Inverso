@@ -80,12 +80,12 @@ jobs:
             echo "::error file=CHANGELOG.md::No changelog entry for version $VERSION"
             exit 1
           fi
-          xmllint --noout packaging/linux/io.github.MedaiP90.Inverso.mime.xml
           # Ubuntu 22.04 has AppStream 0.15, which does not know the current metainfo format.
           # The screenshots are checked by the user, so the validation does not use the network.
           docker run --rm -v "$PWD:/work:ro" -w /work ubuntu:24.04 sh -ec '
             apt-get update -qq
-            apt-get install -y -qq appstream desktop-file-utils > /dev/null
+            apt-get install -y -qq appstream desktop-file-utils libxml2-utils > /dev/null
+            xmllint --noout packaging/linux/io.github.MedaiP90.Inverso.mime.xml
             appstreamcli validate --no-net --explain io.github.MedaiP90.Inverso.metainfo.xml
             desktop-file-validate packaging/linux/io.github.MedaiP90.Inverso.desktop
           '
