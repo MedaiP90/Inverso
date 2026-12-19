@@ -105,13 +105,22 @@ pub struct ExportPresets {
 
 impl ExportPresets {
     /// The presets that are always available: a 16-bit ProPhoto TIFF for
-    /// the archive and an sRGB JPEG for the web.
-    pub fn built_in() -> [ExportPreset; 2] {
+    /// the archive, a full-size sRGB JPEG at the highest quality, and a
+    /// small sRGB JPEG for the web.
+    pub fn built_in() -> [ExportPreset; 3] {
         [
             ExportPreset {
                 name: "Archive TIFF".into(),
                 settings: ExportSettings {
                     color_space: OutputColorSpace::ProPhoto,
+                    ..ExportSettings::default()
+                },
+            },
+            ExportPreset {
+                name: "Hi-res JPEG".into(),
+                settings: ExportSettings {
+                    format: FileFormat::Jpeg,
+                    quality: 100,
                     ..ExportSettings::default()
                 },
             },
@@ -223,6 +232,10 @@ mod tests {
             }
         );
         assert_eq!(archive.color_space, OutputColorSpace::ProPhoto);
+        let hi_res = presets.find("hi-res jpeg").unwrap();
+        assert_eq!(hi_res.export_format(), ExportFormat::Jpeg { quality: 100 });
+        assert_eq!(hi_res.color_space, OutputColorSpace::Srgb);
+        assert_eq!(hi_res.long_side, None);
         let web = presets.find(" Web JPEG ").unwrap();
         assert_eq!(web.export_format(), ExportFormat::Jpeg { quality: 85 });
         assert_eq!(web.color_space, OutputColorSpace::Srgb);
@@ -248,7 +261,10 @@ mod tests {
         let loaded = ExportPresets::load(&path);
         assert_eq!(loaded, presets);
         assert_eq!(loaded.find("web jpeg").unwrap().format, FileFormat::Png);
-        assert_eq!(loaded.names(), ["Archive TIFF", "Web JPEG", "Web JPEG"]);
+        assert_eq!(
+            loaded.names(),
+            ["Archive TIFF", "Hi-res JPEG", "Web JPEG", "Web JPEG"]
+        );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

@@ -29,9 +29,9 @@ batch export with presets in TIFF, PNG, and JPEG.
   ProPhoto RGB (16-bit only), with the ICC profile.
 - File name templates (`{roll}`, `{number:03}`, `{film}`, `{iso}`,
   `{camera}`, `{date}`, `{original}`), resize to a long side, and export
-  presets: "Archive TIFF", "Web JPEG", and your own. CLI: `--file-format`,
-  `--bits`, `--color-space`, `--quality`, `--template`, `--resize`,
-  `--preset`, `--frames`.
+  presets: "Archive TIFF", "Hi-res JPEG" (quality 100, full size), "Web
+  JPEG", and your own. CLI: `--file-format`, `--bits`, `--color-space`,
+  `--quality`, `--template`, `--resize`, `--preset`, `--frames`.
 - Export dialog in the roll grid: preset, file settings (only valid
   combinations), file names with a live example, size, output folder,
   and all or selected frames. Progress with cancel, a summary with the

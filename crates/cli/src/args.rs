@@ -172,8 +172,9 @@ pub struct ConvertArgs {
 /// the preset.
 #[derive(Debug, Args)]
 pub struct ExportArgs {
-    /// Export preset: "Archive TIFF", "Web JPEG", or a preset saved in the
-    /// app [default: 16-bit sRGB TIFF with the scan file names].
+    /// Export preset: "Archive TIFF", "Hi-res JPEG", "Web JPEG", or a
+    /// preset saved in the app [default: 16-bit sRGB TIFF with the scan
+    /// file names].
     #[arg(long, value_name = "NAME")]
     pub preset: Option<String>,
 
