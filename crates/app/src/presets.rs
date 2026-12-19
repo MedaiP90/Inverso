@@ -6,10 +6,9 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use inverso_engine::{config_file, read_config_file, write_config_file};
 use inverso_project::RollMetadata;
 use serde::{Deserialize, Serialize};
-
-use crate::settings::{config_file, read_file, write_file};
 
 const FILE_NAME: &str = "presets.toml";
 
@@ -98,7 +97,7 @@ impl Presets {
     /// A bad file gives an empty library, because it must not stop the app;
     /// a copy of it is kept next to it, so the next save does not lose it.
     pub fn load(path: &Path) -> Self {
-        read_file(path, "preset library").unwrap_or_else(|| {
+        read_config_file(path, "preset library").unwrap_or_else(|| {
             tracing::info!(path = %path.display(), "no preset library, using the seed films");
             Self::seeded()
         })
@@ -111,7 +110,7 @@ impl Presets {
     /// Returns an error if the folder or the file cannot be written.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let text = toml::to_string(self).context("cannot encode the preset library")?;
-        write_file(path, &text)
+        write_config_file(path, &text)
             .with_context(|| format!("cannot write the preset library {}", path.display()))
     }
 

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use inverso_engine::GpuMode;
+use inverso_engine::{GpuMode, config_file, read_config_file, write_config_file};
 use serde::{Deserialize, Serialize};
 
 /// Format version of the settings file.
@@ -84,7 +84,7 @@ impl Settings {
     /// missing or invalid, because bad settings must not stop the app; a
     /// copy of an invalid file is kept next to it.
     pub fn load(path: &Path) -> Self {
-        read_file(path, "settings").unwrap_or_else(|| {
+        read_config_file(path, "settings").unwrap_or_else(|| {
             tracing::info!(path = %path.display(), "no settings file, using defaults");
             Self::default()
         })
@@ -97,14 +97,10 @@ impl Settings {
     /// Returns an error if the folder or the file cannot be written.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let text = toml::to_string(self).context("cannot encode the settings")?;
-        write_file(path, &text)
+        write_config_file(path, &text)
             .with_context(|| format!("cannot write the settings file {}", path.display()))
     }
 }
-
-pub(crate) use inverso_engine::{
-    config_file, read_config_file as read_file, write_config_file as write_file,
-};
 
 #[cfg(test)]
 mod tests {
