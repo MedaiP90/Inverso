@@ -103,6 +103,14 @@ fn help_lists_the_convert_options() {
         "--bw-channel",
         "--gray-world",
         "--metadata",
+        "--preset",
+        "--file-format",
+        "--bits",
+        "--color-space",
+        "--quality",
+        "--template",
+        "--resize",
+        "--frames",
     ] {
         assert!(text.contains(option), "{option} missing in:\n{text}");
     }
@@ -164,6 +172,66 @@ fn folder_of_negatives_converts_all_frames() {
         .assert()
         .code(0);
     assert_eq!(tif_count(&again), FRAME_COUNT);
+}
+
+#[test]
+fn export_options_select_frames_names_and_format() {
+    let dir = test_dir("export-options");
+    let scans = write_roll(&dir);
+    let out = dir.join("web");
+
+    cli()
+        .arg("convert")
+        .arg(&scans)
+        .args([
+            "--type",
+            "c41",
+            "--preset",
+            "web jpeg",
+            "--template",
+            "{roll}-{number:02}",
+            "--resize",
+            "16",
+            "--frames",
+            "1,3",
+            "--out",
+        ])
+        .arg(&out)
+        .assert()
+        .code(0);
+
+    let mut names: Vec<String> = fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["scans-01.jpg", "scans-03.jpg"]);
+    let image = inverso_io::decode(&out.join("scans-01.jpg"))
+        .unwrap()
+        .camera_image
+        .image;
+    assert_eq!(image.width().max(image.height()), 16);
+}
+
+#[test]
+fn unknown_preset_template_or_frame_is_refused() {
+    let dir = test_dir("export-errors");
+    let scans = write_roll(&dir);
+    let out = dir.join("out");
+    let run = |args: &[&str]| {
+        cli()
+            .arg("convert")
+            .arg(&scans)
+            .args(["--type", "c41", "--out"])
+            .arg(&out)
+            .args(args)
+            .assert()
+    };
+    run(&["--template", "{lens}"]).code(2);
+    run(&["--frames", "3-1"]).code(2);
+    run(&["--preset", "no such preset"]).failure();
+    run(&["--frames", "9"]).failure();
+    assert!(!out.exists());
 }
 
 #[test]

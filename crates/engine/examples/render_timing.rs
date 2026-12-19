@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use inverso_engine::{Backend, Engine, EngineOptions, GpuMode, RenderSize};
+use inverso_engine::{Backend, Engine, EngineOptions, ExportJob, GpuMode, RenderSize};
 use inverso_project::Roll;
 use tracing_subscriber::EnvFilter;
 
@@ -79,7 +79,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         let report = engine.export(
             &roll,
             &frames,
-            &PathBuf::from(&out).join(name),
+            &ExportJob {
+                folder: PathBuf::from(&out).join(name),
+                ..ExportJob::default()
+            },
             |_| {},
             &AtomicBool::new(false),
         )?;

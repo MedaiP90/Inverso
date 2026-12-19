@@ -21,9 +21,11 @@ inverso-gpu = { path = "../gpu" }
 inverso-io = { path = "../io" }
 inverso-project = { path = "../project" }
 inverso-retouch = { path = "../retouch" }
+directories.workspace = true
 rayon.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

@@ -116,18 +116,24 @@ fn daylight_multipliers(xyz_to_camera: &Matrix3) -> Option<[f32; 3]> {
     (r > 0.0 && g > 0.0 && b > 0.0).then(|| [g / r, 1.0, g / b])
 }
 
+/// Reads the metadata of a RAW or DNG file without a decode of its pixels.
+/// Unknown or broken files give empty fields.
+pub(crate) fn raw_source_info(bytes: &[u8]) -> SourceInfo {
+    let source = RawSource::new_from_slice(bytes);
+    rawler::get_decoder(&source)
+        .ok()
+        .and_then(|decoder| {
+            decoder
+                .raw_metadata(&source, &RawDecodeParams::default())
+                .ok()
+        })
+        .map(metadata_source_info)
+        .unwrap_or_default()
+}
+
 fn source_info(raw: &RawImage, metadata: Option<RawMetadata>) -> SourceInfo {
-    let non_empty = |text: String| Some(text).filter(|text| !text.is_empty());
     match metadata {
-        Some(metadata) => SourceInfo {
-            make: non_empty(metadata.make),
-            model: non_empty(metadata.model),
-            exposure: scan_exposure(&metadata.exif),
-            capture_date: metadata
-                .exif
-                .date_time_original
-                .or(metadata.exif.create_date),
-        },
+        Some(metadata) => metadata_source_info(metadata),
         None => SourceInfo {
             make: non_empty(raw.clean_make.clone()),
             model: non_empty(raw.clean_model.clone()),
@@ -135,6 +141,22 @@ fn source_info(raw: &RawImage, metadata: Option<RawMetadata>) -> SourceInfo {
             exposure: None,
         },
     }
+}
+
+fn metadata_source_info(metadata: RawMetadata) -> SourceInfo {
+    SourceInfo {
+        make: non_empty(metadata.make),
+        model: non_empty(metadata.model),
+        exposure: scan_exposure(&metadata.exif),
+        capture_date: metadata
+            .exif
+            .date_time_original
+            .or(metadata.exif.create_date),
+    }
+}
+
+fn non_empty(text: String) -> Option<String> {
+    Some(text).filter(|text| !text.is_empty())
 }
 
 fn rawler_error(path: &Path, error: RawlerError) -> DecodeError {

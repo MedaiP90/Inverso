@@ -12,7 +12,6 @@ use inverso_core::{
     frame_sample_percentile, gray_world, levels, log_values, normalize, orient, slide_end_points,
 };
 use inverso_gpu::{Conversion, FrameImage, FrameJob, GpuError, GpuImage, Inversion};
-use inverso_io::ExportOptions;
 use inverso_project::{BwOutput, FilmType, Frame, Roll};
 use inverso_retouch::{
     DefectMap, DustMask, FilmAxis, detect_defects, detect_defects_with, write_debug_images,
@@ -86,8 +85,8 @@ impl Rendered {
     }
 }
 
-/// Output color space until the export settings exist.
-pub(crate) const OUTPUT_SPACE: OutputColorSpace = OutputColorSpace::Srgb;
+/// Color space of the previews and the thumbnails: screens show sRGB.
+pub(crate) const PREVIEW_SPACE: OutputColorSpace = OutputColorSpace::Srgb;
 
 /// Reads the flat-field photo at `path`.
 pub(crate) fn load_flat_field(path: &Path) -> Result<FlatField, EngineError> {
@@ -263,12 +262,16 @@ impl Process {
         }
     }
 
-    /// The transform from the tone curve output to the output color space.
-    /// A B&W image has equal channels and needs no camera matrix.
-    pub fn output_transform(self, camera_to_xyz: Matrix3) -> OutputTransform {
+    /// The transform from the tone curve output to `space`. A B&W image
+    /// has equal channels and needs no camera matrix.
+    pub fn output_transform(
+        self,
+        camera_to_xyz: Matrix3,
+        space: OutputColorSpace,
+    ) -> OutputTransform {
         match self {
-            Self::Gray(_) => OutputTransform::gray(OUTPUT_SPACE),
-            Self::Color | Self::Slide => OutputTransform::new(camera_to_xyz, OUTPUT_SPACE),
+            Self::Gray(_) => OutputTransform::gray(space),
+            Self::Color | Self::Slide => OutputTransform::new(camera_to_xyz, space),
         }
     }
 
@@ -346,14 +349,15 @@ pub(crate) fn frame_negative(
 }
 
 /// Converts a flat-fielded, cropped, and resized scan to the final image:
-/// encoded output values in 0.0–1.0. A B&W conversion uses only the gray
-/// value, and the image has three equal channels.
+/// encoded output values of `space` in 0.0–1.0. A B&W conversion uses only
+/// the gray value, and the image has three equal channels.
 pub(crate) fn convert(
     params: &NegativeParams,
     curve: &ToneLut,
     image: &LinearImage,
     camera_to_xyz: Matrix3,
     process: Process,
+    space: OutputColorSpace,
 ) -> LinearImage {
     let normalized = match process {
         Process::Slide => levels(image, &params.end_points),
@@ -363,7 +367,7 @@ pub(crate) fn convert(
         }
     };
     process
-        .output_transform(camera_to_xyz)
+        .output_transform(camera_to_xyz, space)
         .render(&normalized, curve)
 }
 
@@ -406,6 +410,8 @@ pub(crate) struct Pipeline<'a> {
     flat: Option<Arc<FlatField>>,
     defects: &'a DefectCache,
     backend: &'a Backend,
+    /// Color space of the converted images.
+    space: OutputColorSpace,
 }
 
 /// The input of the defect detection of one frame (see
@@ -440,7 +446,14 @@ impl<'a> Pipeline<'a> {
             flat,
             defects,
             backend,
+            space: PREVIEW_SPACE,
         })
+    }
+
+    /// Converts to `space` in place of the preview space.
+    pub fn with_output_space(mut self, space: OutputColorSpace) -> Self {
+        self.space = space;
+        self
     }
 
     /// Returns the frame at `index`, or an error if there is none.
@@ -577,6 +590,7 @@ impl<'a> Pipeline<'a> {
                     image,
                     input.camera_to_xyz,
                     process,
+                    self.space,
                 )
             },
         );
@@ -612,6 +626,7 @@ impl<'a> Pipeline<'a> {
             input.histogram_image(),
             input.camera_to_xyz,
             Process::of(self.roll),
+            self.space,
         );
         let effective = effective_params(self.roll, frame);
         Ok(FrameView::new(
@@ -664,7 +679,7 @@ impl<'a> Pipeline<'a> {
         let conversion = Conversion {
             inversion: process.inversion(params.film_base, camera_to_xyz, 1.0),
             end_points: params.end_points,
-            transform: process.output_transform(camera_to_xyz),
+            transform: process.output_transform(camera_to_xyz, self.space),
             curve: frame_curve(self.roll, frame).lut(),
         };
         (params, conversion)
@@ -707,7 +722,7 @@ impl<'a> Pipeline<'a> {
         let conversion = Conversion {
             inversion: process.inversion(params.film_base, camera_to_xyz, slide_gain),
             end_points: params.end_points,
-            transform: process.output_transform(camera_to_xyz),
+            transform: process.output_transform(camera_to_xyz, self.space),
             curve: frame_curve(self.roll, frame).lut(),
         };
         let (image, gpu_notice) = self.backend.run(
@@ -732,6 +747,7 @@ impl<'a> Pipeline<'a> {
                     &image,
                     camera_to_xyz,
                     process,
+                    self.space,
                 ))
             },
         );
@@ -944,14 +960,10 @@ impl<'a> Pipeline<'a> {
         (Some(mask), notice.into_inner())
     }
 
-    /// Settings of the export: 16-bit TIFF in the output color space, with
-    /// one gray channel for a B&W roll with the grayscale output.
-    pub fn export_options(&self) -> ExportOptions {
-        ExportOptions {
-            color_space: OUTPUT_SPACE,
-            gray: self.roll.film.is_gray() && self.roll.bw_output == BwOutput::Gray,
-            ..ExportOptions::default()
-        }
+    /// Tells if the export writes one gray channel: a B&W roll with the
+    /// grayscale output.
+    pub fn gray_output(&self) -> bool {
+        self.roll.film.is_gray() && self.roll.bw_output == BwOutput::Gray
     }
 
     /// Input files of the frame, which the export must never replace.

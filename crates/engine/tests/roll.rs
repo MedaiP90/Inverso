@@ -2,6 +2,7 @@
 //! a dark holder, the film rebate, and a negative image area.
 
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,12 +10,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use inverso_core::color::srgb_encode;
 use inverso_core::test_utils::{ChannelDifference, gradient_positive, synthetic_negative};
 use inverso_core::{
-    CHANNELS, DensityRange, EndPoints, FilmBase, FilmicCurve, LinearImage, NormRect, ToneCurve,
-    crop_rotate,
+    CHANNELS, DensityRange, EndPoints, FilmBase, FilmicCurve, LinearImage, NormRect,
+    OutputColorSpace, ToneCurve, crop_rotate,
 };
 use inverso_engine::{
-    Backend, Engine, EngineError, EngineOptions, FrameError, Progress, RenderSize, Step,
-    ViewPipeline,
+    Backend, Engine, EngineError, EngineOptions, ExportJob, ExportReport, ExportSettings,
+    FileFormat, FrameError, Progress, RenderSize, Step, ViewPipeline,
 };
 use inverso_io::ExportOptions;
 use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, Orientation, Roll};
@@ -32,6 +33,14 @@ const HOLDER: f32 = 0.0006;
 
 fn no_cancel() -> AtomicBool {
     AtomicBool::new(false)
+}
+
+/// An export with the default settings to `folder`.
+fn job(folder: &Path) -> ExportJob {
+    ExportJob {
+        folder: folder.to_owned(),
+        ..ExportJob::default()
+    }
 }
 
 fn test_dir(name: &str) -> PathBuf {
@@ -168,7 +177,13 @@ fn analyze_then_export_restores_the_positives_without_a_manual_crop() {
     roll.end_points = Some(roll.negative.unwrap().end_points);
     let out_dir = dir.join("out");
     let report = engine
-        .export(&roll, &[0, 1, 2], &out_dir, |_| {}, &AtomicBool::new(false))
+        .export(
+            &roll,
+            &[0, 1, 2],
+            &job(&out_dir),
+            |_| {},
+            &AtomicBool::new(false),
+        )
         .unwrap();
 
     assert!(failures.is_empty(), "{failures:?}");
@@ -207,11 +222,17 @@ fn bw_roll_exports_gray_files_that_restore_the_positives() {
     assert!(params.film_base.is_gray() && params.end_points.is_gray());
     roll.end_points = Some(params.end_points);
     let gray = engine
-        .export(&roll, &[0, 1, 2], &dir.join("gray"), |_| {}, &no_cancel())
+        .export(
+            &roll,
+            &[0, 1, 2],
+            &job(&dir.join("gray")),
+            |_| {},
+            &no_cancel(),
+        )
         .unwrap();
     roll.bw_output = BwOutput::Rgb;
     let rgb = engine
-        .export(&roll, &[0], &dir.join("rgb"), |_| {}, &no_cancel())
+        .export(&roll, &[0], &job(&dir.join("rgb")), |_| {}, &no_cancel())
         .unwrap();
 
     for (path, &exposure) in gray.written.iter().zip(&EXPOSURES) {
@@ -312,13 +333,25 @@ fn e6_roll_exports_the_slides_back() {
     }
     roll.end_points = Some(params.end_points);
     let plain = engine
-        .export(&roll, &[0, 1, 2], &dir.join("plain"), |_| {}, &no_cancel())
+        .export(
+            &roll,
+            &[0, 1, 2],
+            &job(&dir.join("plain")),
+            |_| {},
+            &no_cancel(),
+        )
         .unwrap();
     for frame in &mut roll.frames {
         frame.overrides.gray_world = Some(true);
     }
     let balanced = engine
-        .export(&roll, &[0], &dir.join("gray-world"), |_| {}, &no_cancel())
+        .export(
+            &roll,
+            &[0],
+            &job(&dir.join("gray-world")),
+            |_| {},
+            &no_cancel(),
+        )
         .unwrap();
 
     for (path, &exposure) in plain.written.iter().zip(&EXPOSURES) {
@@ -607,6 +640,109 @@ fn a_missing_frame_does_not_stop_the_analysis() {
 }
 
 #[test]
+fn template_export_writes_the_expected_file_names() {
+    let dir = test_dir("template");
+    let mut roll = negative_roll(&dir);
+    roll.metadata.film_stock = "Portra 400".into();
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    let settings = ExportSettings {
+        format: FileFormat::Jpeg,
+        template: "{roll}_{number:02}_{film}".parse().unwrap(),
+        long_side: NonZeroU32::new(120),
+        ..ExportSettings::default()
+    };
+    let mut export_job = ExportJob {
+        settings,
+        folder: dir.join("out"),
+        roll_name: "Trieste".into(),
+    };
+
+    let named = engine
+        .export(&roll, &[0, 1, 2], &export_job, |_| {}, &no_cancel())
+        .unwrap();
+    export_job.settings.template = "{film}".parse().unwrap();
+    let same = engine
+        .export(&roll, &[0, 1, 2], &export_job, |_| {}, &no_cancel())
+        .unwrap();
+
+    let names = |report: &ExportReport| -> Vec<String> {
+        report
+            .written
+            .iter()
+            .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    assert!(named.failures.is_empty(), "{named:?}");
+    assert_eq!(
+        names(&named),
+        [
+            "Trieste_01_Portra 400.jpg",
+            "Trieste_02_Portra 400.jpg",
+            "Trieste_03_Portra 400.jpg"
+        ]
+    );
+    assert_eq!(
+        names(&same),
+        ["Portra 400.jpg", "Portra 400_2.jpg", "Portra 400_3.jpg"]
+    );
+    let image = inverso_io::decode(&named.written[0])
+        .unwrap()
+        .camera_image
+        .image;
+    assert_eq!(image.width().max(image.height()), 120);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn prophoto_export_matches_its_embedded_profile() {
+    let dir = test_dir("prophoto");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    roll.end_points = Some(roll.negative.unwrap().end_points);
+    let mut export_job = job(&dir.join("out"));
+    export_job.settings.color_space = OutputColorSpace::ProPhoto;
+
+    let report = engine
+        .export(&roll, &[0], &export_job, |_| {}, &no_cancel())
+        .unwrap();
+
+    // The decoder reads the embedded profile, so a wrong encoding shows as
+    // a color error.
+    let exported = inverso_io::decode(&report.written[0])
+        .unwrap()
+        .camera_image
+        .image;
+    let error = mean_error(&exported, &positive(EXPOSURES[0]));
+    assert!(error < 0.02, "mean error {error}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn settings_that_cannot_make_a_file_stop_the_export() {
+    let dir = test_dir("bad-settings");
+    let mut roll = negative_roll(&dir);
+    let engine = Engine::default();
+    engine
+        .analyze(&mut roll, None, |_| {}, &no_cancel())
+        .unwrap();
+    let mut export_job = job(&dir.join("out"));
+    export_job.settings.format = FileFormat::Jpeg;
+    export_job.settings.color_space = OutputColorSpace::ProPhoto;
+
+    let result = engine.export(&roll, &[0], &export_job, |_| {}, &no_cancel());
+
+    assert!(matches!(result, Err(EngineError::ExportSettings(_))));
+    assert!(!dir.join("out").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn cancel_stops_the_export_before_all_frames() {
     let dir = test_dir("cancel");
     let mut roll = negative_roll(&dir);
@@ -624,7 +760,7 @@ fn cancel_stops_the_export_before_all_frames() {
         .export(
             &roll,
             &[0, 1, 2],
-            &out_dir,
+            &job(&out_dir),
             |_| cancel.store(true, Ordering::Relaxed),
             &cancel,
         )

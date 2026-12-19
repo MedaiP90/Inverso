@@ -134,6 +134,25 @@ pub fn decode(path: &Path) -> Result<DecodedFrame, DecodeError> {
     Ok(frame)
 }
 
+/// Reads only the metadata of an input file (make, model, date, exposure),
+/// without a decode of its pixels. Missing or broken metadata gives empty
+/// fields.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read.
+pub fn read_source_info(path: &Path) -> Result<SourceInfo, DecodeError> {
+    let bytes = fs::read(path).map_err(|source| DecodeError::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    Ok(match detect_kind(path, &bytes) {
+        SourceKind::Tiff => source_info_from_tiff(&bytes),
+        SourceKind::Jpeg => raster::jpeg_source_info(&bytes),
+        SourceKind::Raw | SourceKind::Dng => raw::raw_source_info(&bytes),
+    })
+}
+
 /// Finds the kind of an input file from its first bytes, without a decode,
 /// so that many files can be checked fast (for example at roll import).
 ///

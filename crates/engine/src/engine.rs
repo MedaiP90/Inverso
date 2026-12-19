@@ -1,5 +1,6 @@
 //! The roll operations: analyze, render, export.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -10,6 +11,7 @@ use inverso_core::{
     NormRect, downscale,
 };
 use inverso_detect::{DetectParams, FrameFormat, FrameMasks, Polarity, RollDetection};
+use inverso_io::{ExportOptions, MetadataTemplate};
 use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 use inverso_retouch::DefectMap;
 use rayon::prelude::*;
@@ -17,11 +19,14 @@ use rayon::prelude::*;
 use crate::backend::{Backend, GpuNotice};
 use crate::defects::DefectCache;
 use crate::error::{EngineError, FrameError, FrameFailure};
+use crate::export_settings::ExportSettings;
+use crate::file_name::{FileNameValues, unique_names};
 use crate::frame_cache::FrameCache;
 use crate::params::frame_curve;
 use crate::pipeline::{
-    DefectScan, FrameStats, Pipeline, Process, RenderSize, Rendered, convert, crop_frame, frame_at,
-    frame_negative, frame_stats, load_flat_field, orient_frame, reference_exposure,
+    DefectScan, FrameStats, PREVIEW_SPACE, Pipeline, Process, RenderSize, Rendered, convert,
+    crop_frame, frame_at, frame_negative, frame_stats, load_flat_field, orient_frame,
+    reference_exposure,
 };
 use crate::view::FrameView;
 
@@ -91,6 +96,16 @@ pub struct Analysis {
     /// roll: the final image (encoded output values in 0.0–1.0). Empty if
     /// the analysis made no thumbnails.
     pub thumbnails: Vec<(usize, LinearImage)>,
+}
+
+/// What an export writes and where.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExportJob {
+    pub settings: ExportSettings,
+    /// Output folder. It is created if it does not exist.
+    pub folder: PathBuf,
+    /// Name of the roll for the `{roll}` placeholder of the file names.
+    pub roll_name: String,
 }
 
 /// Result of an export that was not stopped by a roll error.
@@ -537,10 +552,11 @@ impl Engine {
         })
     }
 
-    /// Exports the frames at `frames` (indices in the roll) at full
-    /// resolution as 16-bit TIFF files to `out_dir`, in parallel.
+    /// Exports the frames at `frames` (indices in the roll) with the
+    /// settings of `job`, in parallel, with the roll metadata in each file.
     ///
-    /// Each file has the name of its scan with the extension `.tif`. A
+    /// The file names come from the template of the settings. A name that
+    /// comes again gets `_2`, `_3`, and so on, in the order of `frames`. A
     /// frame that fails does not stop the other frames. The export checks
     /// `cancel` before each frame; frames that already started are
     /// completed.
@@ -548,27 +564,38 @@ impl Engine {
     /// # Errors
     ///
     /// Returns an error if the roll is not analyzed, if an index is out of
-    /// range, if the output folder cannot be created, or if the flat field
-    /// cannot be used.
+    /// range, if the settings cannot make a file, if the output folder
+    /// cannot be created, or if the flat field cannot be used.
     pub fn export(
         &self,
         roll: &Roll,
         frames: &[usize],
-        out_dir: &Path,
+        job: &ExportJob,
         progress: impl Fn(Progress) + Sync,
         cancel: &AtomicBool,
     ) -> Result<ExportReport, EngineError> {
-        let pipeline = self.pipeline(roll)?;
+        let pipeline = self
+            .pipeline(roll)?
+            .with_output_space(job.settings.color_space);
         for &index in frames {
             pipeline.frame(index)?;
         }
-        fs::create_dir_all(out_dir).map_err(|source| EngineError::OutputDir {
-            path: out_dir.to_owned(),
+        let options = job.settings.options(pipeline.gray_output());
+        options.validate().map_err(EngineError::ExportSettings)?;
+        fs::create_dir_all(&job.folder).map_err(|source| EngineError::OutputDir {
+            path: job.folder.clone(),
             source,
         })?;
+        let paths = export_paths(roll, frames, job, options.format.extension());
+        let frame_export = FrameExport {
+            pipeline: &pipeline,
+            options,
+            metadata: MetadataTemplate::new(&roll.metadata, roll.film, roll.format),
+            long_side: job.settings.long_side.map(|side| side.get() as usize),
+        };
         let results = self.run_frames(Step::Export, frames, &progress, cancel, |index| {
             // The indices were checked above.
-            export_frame(&pipeline, &roll.frames[index], out_dir)
+            frame_export.run(&roll.frames[index], &paths[&index])
         });
         let cancelled = results.len() < frames.len();
         let (exported, failures) = split_failures(results);
@@ -717,7 +744,14 @@ fn render_thumbnails(
             let frame = &roll.frames[index];
             let params = frame_negative(roll, frame, params, Some(&small));
             let curve = frame_curve(roll, frame).lut();
-            let thumbnail = convert(&params, &curve, &small, camera_to_xyz, Process::of(roll));
+            let thumbnail = convert(
+                &params,
+                &curve,
+                &small,
+                camera_to_xyz,
+                Process::of(roll),
+                PREVIEW_SPACE,
+            );
             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
             progress(Progress {
                 step: Step::Thumbnails,
@@ -840,27 +874,97 @@ fn log_base_difference(area: &FilmBase, rebate: &FilmBase) {
     }
 }
 
-/// Writes one frame. Returns the path of the file, and why the GPU failed
-/// if the CPU made a step of the frame.
-fn export_frame(
-    pipeline: &Pipeline,
-    frame: &Frame,
-    out_dir: &Path,
-) -> Result<(PathBuf, Option<GpuNotice>), FrameError> {
-    // The export reports its progress per frame, not per detection.
-    let Rendered {
-        image, gpu_notice, ..
-    } = pipeline.develop(frame, RenderSize::Full, None, &|_| {}, None)?;
-    let stem = frame.source.file_stem().unwrap_or(frame.source.as_os_str());
-    let path = out_dir.join(stem).with_extension("tif");
-    inverso_io::export(
-        &image,
-        &pipeline.export_options(),
-        None,
-        &path,
-        &pipeline.sources(frame),
-    )?;
-    Ok((path, gpu_notice))
+/// The output file of each frame at `frames`, by index: the rendered
+/// template with `extension` in `job.folder`, unique in the export.
+fn export_paths(
+    roll: &Roll,
+    frames: &[usize],
+    job: &ExportJob,
+    extension: &str,
+) -> HashMap<usize, PathBuf> {
+    let names = frames
+        .iter()
+        .map(|&index| {
+            let values = file_name_values(roll, &roll.frames[index], &job.roll_name);
+            job.settings.template.render(&values)
+        })
+        .collect();
+    frames
+        .iter()
+        .zip(unique_names(names))
+        .map(|(&index, name)| (index, job.folder.join(format!("{name}.{extension}"))))
+        .collect()
+}
+
+/// The values of the file name template for `frame`.
+fn file_name_values(roll: &Roll, frame: &Frame, roll_name: &str) -> FileNameValues {
+    let metadata = &roll.metadata;
+    let camera = [metadata.camera_make.trim(), metadata.camera_model.trim()];
+    let camera = match camera {
+        // A model that starts with the make keeps the make only one time.
+        [make, model] if model.to_lowercase().starts_with(&make.to_lowercase()) => model.to_owned(),
+        [make, model] => format!("{make} {model}").trim().to_owned(),
+    };
+    FileNameValues {
+        roll: roll_name.to_owned(),
+        number: frame.number,
+        film: metadata.film_stock.trim().to_owned(),
+        iso: metadata.iso.map(|iso| iso.get()),
+        camera,
+        date: metadata
+            .capture_date
+            .map(|date| date.to_string())
+            .unwrap_or_default(),
+        original: frame
+            .source
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    }
+}
+
+/// What the export of each frame shares.
+struct FrameExport<'a> {
+    pipeline: &'a Pipeline<'a>,
+    options: ExportOptions,
+    metadata: MetadataTemplate,
+    /// Long side of the files, or `None` for the full size.
+    long_side: Option<usize>,
+}
+
+impl FrameExport<'_> {
+    /// Renders `frame` at full size, downscales it if necessary, and writes
+    /// it to `path` with its metadata.
+    fn run(&self, frame: &Frame, path: &Path) -> Result<(PathBuf, Option<GpuNotice>), FrameError> {
+        // The export reports its progress per frame, not per detection.
+        let Rendered {
+            image, gpu_notice, ..
+        } = self
+            .pipeline
+            .develop(frame, RenderSize::Full, None, &|_| {}, None)?;
+        let image = match self.long_side {
+            // `downscale` copies an image that is small enough; skip that copy.
+            Some(long_side) if image.width().max(image.height()) > long_side => {
+                downscale(&image, long_side)
+            }
+            _ => image,
+        };
+        // The file was read for the render just now, so this read is fast.
+        let scan_date = inverso_io::read_source_info(&frame.source)?.capture_date;
+        let metadata = self
+            .metadata
+            .frame(frame.number, scan_date.as_deref())
+            .map_err(FrameError::Metadata)?;
+        inverso_io::export(
+            &image,
+            &self.options,
+            Some(&metadata),
+            path,
+            &self.pipeline.sources(frame),
+        )?;
+        Ok((path.to_owned(), gpu_notice))
+    }
 }
 
 /// Separates the results of the frames from the failures, and logs them.

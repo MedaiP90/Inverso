@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use inverso_core::{CHANNELS, LinearImage, OutputColorSpace};
+use serde::{Deserialize, Serialize};
 use tiff::encoder::colortype::{ColorType, Gray8, Gray16, RGB8, RGB16};
 use tiff::encoder::{
     Compression, DeflateLevel, DirectoryEncoder, Predictor, TiffEncoder, TiffKindStandard,
@@ -94,7 +95,8 @@ impl ExportError {
 }
 
 /// Compression of an exported TIFF. All methods are lossless.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TiffCompression {
     #[default]
     Deflate,
@@ -102,12 +104,40 @@ pub enum TiffCompression {
     None,
 }
 
-/// Bits per channel of an exported file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Bits per channel of an exported file. Files store it as the number 8
+/// or 16.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
 pub enum BitDepth {
     Eight,
     #[default]
     Sixteen,
+}
+
+/// Error of a bit depth that is not 8 or 16.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("invalid bit depth {0}: use 8 or 16")]
+pub struct InvalidBitDepth(pub u8);
+
+impl TryFrom<u8> for BitDepth {
+    type Error = InvalidBitDepth;
+
+    fn try_from(bits: u8) -> Result<Self, Self::Error> {
+        match bits {
+            8 => Ok(Self::Eight),
+            16 => Ok(Self::Sixteen),
+            other => Err(InvalidBitDepth(other)),
+        }
+    }
+}
+
+impl From<BitDepth> for u8 {
+    fn from(depth: BitDepth) -> Self {
+        match depth {
+            BitDepth::Eight => 8,
+            BitDepth::Sixteen => 16,
+        }
+    }
 }
 
 /// File format of an export, with its own settings.
@@ -149,6 +179,15 @@ impl ExportFormat {
     pub fn supports(self, space: OutputColorSpace) -> bool {
         space != OutputColorSpace::ProPhoto || self.depth() == BitDepth::Sixteen
     }
+
+    /// File name extension of the format, without the dot.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Tiff { .. } => "tif",
+            Self::Png { .. } => "png",
+            Self::Jpeg { .. } => "jpg",
+        }
+    }
 }
 
 /// Settings of an export.
@@ -162,6 +201,29 @@ pub struct ExportOptions {
     /// with a gray ICC profile, for B&W film. The image must have equal
     /// channels.
     pub gray: bool,
+}
+
+impl ExportOptions {
+    /// Checks that the settings can make a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the format cannot hold the color space or if the
+    /// JPEG quality is not 1 to 100.
+    pub fn validate(&self) -> Result<(), ExportError> {
+        if !self.format.supports(self.color_space) {
+            return Err(ExportError::Unsupported {
+                format: self.format,
+                space: self.color_space,
+            });
+        }
+        if let ExportFormat::Jpeg { quality } = self.format
+            && !(1..=100).contains(&quality)
+        {
+            return Err(ExportError::InvalidQuality(quality));
+        }
+        Ok(())
+    }
 }
 
 /// Samples of the image, quantized to the bit depth of the file.
@@ -198,22 +260,12 @@ pub fn export(
     path: &Path,
     sources: &[&Path],
 ) -> Result<(), ExportError> {
+    options.validate()?;
     let ExportOptions {
         format,
         color_space,
         gray,
     } = *options;
-    if !format.supports(color_space) {
-        return Err(ExportError::Unsupported {
-            format,
-            space: color_space,
-        });
-    }
-    if let ExportFormat::Jpeg { quality } = format
-        && !(1..=100).contains(&quality)
-    {
-        return Err(ExportError::InvalidQuality(quality));
-    }
     if is_any_source(path, sources) {
         return Err(ExportError::OverwritesSource {
             path: path.to_owned(),

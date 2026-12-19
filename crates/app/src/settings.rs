@@ -4,7 +4,6 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use directories::ProjectDirs;
 use inverso_engine::GpuMode;
 use serde::{Deserialize, Serialize};
 
@@ -114,23 +113,7 @@ impl Settings {
     }
 }
 
-/// Path of the file `name` in the config folder of the app ID
-/// `io.github.MedaiP90.Inverso`. `None` if the system has no home folder.
-pub(crate) fn config_file(name: &str) -> Option<PathBuf> {
-    ProjectDirs::from("io.github", "MedaiP90", "Inverso").map(|dirs| dirs.config_dir().join(name))
-}
-
-/// Writes `text` to the TOML file `path` and makes the folder if necessary.
-pub(crate) fn write_file(path: &Path, text: &str) -> anyhow::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .with_context(|| format!("cannot create the folder {}", dir.display()))?;
-    }
-    // Write a temporary file first, so a crash cannot leave a half-written file.
-    let temporary = path.with_extension("toml.tmp");
-    std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path))?;
-    Ok(())
-}
+pub(crate) use inverso_engine::{config_file, write_config_file as write_file};
 
 #[cfg(test)]
 mod tests {

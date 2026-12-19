@@ -11,10 +11,11 @@ mod xmp;
 
 pub use decode::{
     DecodeWarning, DecodedFrame, SourceInfo, SourceKind, decode, has_supported_extension, probe,
+    read_source_info,
 };
 pub use export::{
-    BitDepth, DEFAULT_JPEG_QUALITY, ExportError, ExportFormat, ExportOptions, TiffCompression,
-    export,
+    BitDepth, DEFAULT_JPEG_QUALITY, ExportError, ExportFormat, ExportOptions, InvalidBitDepth,
+    TiffCompression, export,
 };
 pub use metadata::{MetadataBlock, MetadataTemplate};
 

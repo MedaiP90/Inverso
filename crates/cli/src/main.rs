@@ -43,7 +43,7 @@ fn main() -> ExitCode {
     }
 
     let result = match cli.command {
-        Command::Convert(args) => convert::run(args, gpu_backend(cli.gpu), &bar, &CANCEL),
+        Command::Convert(args) => convert::run(*args, gpu_backend(cli.gpu), &bar, &CANCEL),
         // Frame detection runs on the CPU only, so it opens no GPU.
         Command::Detect(args) => detect::run(&args, &bar),
         Command::Defects(args) => defects::run(&args, gpu_backend(cli.gpu), &bar, &CANCEL),

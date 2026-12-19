@@ -1841,7 +1841,6 @@ name = "inverso-app"
 version = "0.4.0-alpha.1"
 dependencies = [
  "anyhow",
- "directories",
  "iced",
  "image",
  "inverso-core",
@@ -1901,6 +1900,7 @@ dependencies = [
 name = "inverso-engine"
 version = "0.4.0-alpha.1"
 dependencies = [
+ "directories",
  "inverso-core",
  "inverso-detect",
  "inverso-gpu",
@@ -1911,6 +1911,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "tiff",
+ "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
 ]
@@ -1941,6 +1942,7 @@ dependencies = [
  "little_exif",
  "png",
  "rawler",
+ "serde",
  "thiserror 2.0.21",
  "tiff",
  "tracing",

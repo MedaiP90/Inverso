@@ -1,10 +1,10 @@
 //! Command-line arguments.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
-use inverso_engine::GpuMode;
+use inverso_engine::{BitDepth, FileFormat, FileNameTemplate, GpuMode, OutputColorSpace};
 use inverso_project::{FilmFormat, NormRect, Sensitivity};
 
 /// Batch conversion of scanned film negatives without the GUI.
@@ -30,8 +30,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Convert a roll of negatives to positive 16-bit TIFF files.
-    Convert(ConvertArgs),
+    /// Convert a roll of negatives to positive TIFF, PNG, or JPEG files.
+    Convert(Box<ConvertArgs>),
     /// Detect the rotation and the crop of each frame, without a conversion.
     Detect(DetectArgs),
     /// Detect the dust, hairs and scratches of each frame of a project and
@@ -163,7 +163,92 @@ pub struct ConvertArgs {
     /// Number of worker threads (default: all cores).
     #[arg(long, value_name = "N")]
     pub jobs: Option<NonZeroUsize>,
+
+    #[command(flatten)]
+    pub export: ExportArgs,
 }
+
+/// Export settings of `convert`. The options given here replace those of
+/// the preset.
+#[derive(Debug, Args)]
+pub struct ExportArgs {
+    /// Export preset: "Archive TIFF", "Web JPEG", or a preset saved in the
+    /// app [default: 16-bit sRGB TIFF with the scan file names].
+    #[arg(long, value_name = "NAME")]
+    pub preset: Option<String>,
+
+    /// File format.
+    #[arg(long, value_enum)]
+    pub file_format: Option<FileFormatArg>,
+
+    /// Bits per channel of TIFF and PNG: 8 or 16. JPEG is always 8 bits.
+    #[arg(long, value_name = "8|16", value_parser = parse_bits)]
+    pub bits: Option<BitDepth>,
+
+    /// Color space of the files. ProPhoto needs 16 bits.
+    #[arg(long, value_enum)]
+    pub color_space: Option<ColorSpaceArg>,
+
+    /// JPEG quality, 1 to 100.
+    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
+    pub quality: Option<u8>,
+
+    /// File name template without extension, with the placeholders {roll},
+    /// {number} (or {number:02} for two digits), {film}, {iso}, {camera},
+    /// {date}, and {original} (the scan file name).
+    #[arg(long, value_parser = parse_template)]
+    pub template: Option<FileNameTemplate>,
+
+    /// Long side of the files in pixels. Smaller frames are not enlarged.
+    #[arg(long, value_name = "PX")]
+    pub resize: Option<NonZeroU32>,
+
+    /// Frame numbers to export, for example `1,3,5-8` [default: all].
+    #[arg(long, value_name = "LIST", value_parser = parse_frames)]
+    pub frames: Option<FrameNumbers>,
+}
+
+/// File formats of the export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum FileFormatArg {
+    Tiff,
+    Png,
+    Jpeg,
+}
+
+impl FileFormatArg {
+    pub fn format(self) -> FileFormat {
+        match self {
+            Self::Tiff => FileFormat::Tiff,
+            Self::Png => FileFormat::Png,
+            Self::Jpeg => FileFormat::Jpeg,
+        }
+    }
+}
+
+/// Color spaces of the export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ColorSpaceArg {
+    Srgb,
+    DisplayP3,
+    AdobeRgb,
+    Prophoto,
+}
+
+impl ColorSpaceArg {
+    pub fn space(self) -> OutputColorSpace {
+        match self {
+            Self::Srgb => OutputColorSpace::Srgb,
+            Self::DisplayP3 => OutputColorSpace::DisplayP3,
+            Self::AdobeRgb => OutputColorSpace::AdobeRgb,
+            Self::Prophoto => OutputColorSpace::ProPhoto,
+        }
+    }
+}
+
+/// Frame numbers of the roll, sorted and without duplicates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameNumbers(pub Vec<u32>);
 
 /// Film processes that the command line knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -296,6 +381,45 @@ fn parse_norm_rect(text: &str) -> Result<NormRect, String> {
     })
 }
 
+fn parse_bits(text: &str) -> Result<BitDepth, String> {
+    let bits: u8 = text.parse().map_err(|_| format!("{text} is not 8 or 16"))?;
+    BitDepth::try_from(bits).map_err(|error| error.to_string())
+}
+
+fn parse_template(text: &str) -> Result<FileNameTemplate, String> {
+    text.parse()
+        .map_err(|error: inverso_engine::TemplateError| error.to_string())
+}
+
+/// Reads a list of frame numbers and ranges, for example `1,3,5-8`.
+fn parse_frames(text: &str) -> Result<FrameNumbers, String> {
+    let number = |part: &str| -> Result<u32, String> {
+        match part.trim().parse::<u32>() {
+            Ok(number) if number > 0 => Ok(number),
+            _ => Err(format!(
+                "\"{}\" is not a frame number (1 or more)",
+                part.trim()
+            )),
+        }
+    };
+    let mut numbers = Vec::new();
+    for part in text.split(',') {
+        match part.split_once('-') {
+            Some((first, last)) => {
+                let (first, last) = (number(first)?, number(last)?);
+                if first > last {
+                    return Err(format!("the range {first}-{last} goes down"));
+                }
+                numbers.extend(first..=last);
+            }
+            None => numbers.push(number(part)?),
+        }
+    }
+    numbers.sort_unstable();
+    numbers.dedup();
+    Ok(FrameNumbers(numbers))
+}
+
 fn parse_degrees(text: &str) -> Result<f32, String> {
     match text.parse::<f32>() {
         Ok(degrees) if degrees.is_finite() => Ok(degrees),
@@ -319,6 +443,31 @@ mod tests {
                 height: 0.6
             }
         );
+    }
+
+    #[test]
+    fn frames_read_numbers_and_ranges() {
+        assert_eq!(
+            parse_frames("1,3,5-8").unwrap(),
+            FrameNumbers(vec![1, 3, 5, 6, 7, 8])
+        );
+        assert_eq!(
+            parse_frames(" 4 , 2-3,3,2 ").unwrap(),
+            FrameNumbers(vec![2, 3, 4])
+        );
+        assert_eq!(parse_frames("7-7").unwrap(), FrameNumbers(vec![7]));
+        for text in ["", "0", "1,,2", "a", "8-5", "1-", "-3", "1-2-3", "-1"] {
+            assert!(parse_frames(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn bits_and_template_are_checked() {
+        assert_eq!(parse_bits("8"), Ok(BitDepth::Eight));
+        assert_eq!(parse_bits("16"), Ok(BitDepth::Sixteen));
+        assert!(parse_bits("12").is_err());
+        assert!(parse_template("{roll}_{number:02}").is_ok());
+        assert!(parse_template("{lens}").unwrap_err().contains("position 1"));
     }
 
     #[test]

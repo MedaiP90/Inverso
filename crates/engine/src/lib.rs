@@ -1,10 +1,13 @@
 //! Roll operations shared by the command line and the app: analyze, render, export.
 
 mod backend;
+mod config;
 mod defects;
 mod dust;
 mod engine;
 mod error;
+mod export_settings;
+mod file_name;
 mod frame_cache;
 mod params;
 mod pipeline;
@@ -13,21 +16,25 @@ mod view;
 use std::path::Path;
 
 pub use backend::{Backend, GpuMode, GpuNotice};
+pub use config::{config_file, write_config_file};
 pub use defects::film_axis;
 pub use dust::{DetectedSpot, DustSpots, PixelRect};
 pub use engine::{
-    Analysis, Engine, EngineOptions, ExportReport, Progress, Step, detect_images,
+    Analysis, Engine, EngineOptions, ExportJob, ExportReport, Progress, Step, detect_images,
     format_aspect_ratio, frame_format,
 };
 pub use error::{EngineError, FrameError, FrameFailure};
+pub use export_settings::{ExportPreset, ExportPresets, ExportSettings, FileFormat};
+pub use file_name::{FileNameTemplate, FileNameValues, TemplateError, sanitize};
+pub use inverso_core::OutputColorSpace;
 pub use inverso_detect::{
     ConfidenceFactors, DetectParams, DetectionFlag, FrameFormat, FrameGeometry, FrameMasks, Mask,
     Polarity, RollDetection, RollMedians, Side,
 };
 pub use inverso_gpu::{Conversion, GpuContext, GpuError, GpuInfo, ViewPipeline, ViewTile};
 pub use inverso_io::{
-    DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind, has_supported_extension,
-    probe,
+    BitDepth, DecodeError, DecodeWarning, DecodedFrame, ExportError, InvalidBitDepth, SourceInfo,
+    SourceKind, TiffCompression, has_supported_extension, probe,
 };
 pub use inverso_retouch::{DefectClass, DefectFlag, DefectMap, Disc, FilmAxis, ScratchKind};
 pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_end_points};
