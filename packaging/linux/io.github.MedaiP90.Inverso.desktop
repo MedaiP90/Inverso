@@ -6,3 +6,5 @@ Exec=inverso %f
 Icon=io.github.MedaiP90.Inverso
 Terminal=false
 Categories=Graphics;Photography;
+MimeType=application/x-inverso-roll;
+Keywords=film;negative;scan;inversion;photography;

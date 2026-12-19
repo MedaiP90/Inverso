@@ -177,8 +177,9 @@ impl LinearImage {
 }
 
 /// Two neighbor pixel indices of a position on one axis, and the weight of
-/// the second one. The indices are clamped to `0..len`.
-fn neighbors(position: f32, len: usize) -> (usize, usize, f32) {
+/// the second one. The center of pixel i is at i + 0.5. The indices are
+/// clamped to `0..len`. `len` must be at least 1.
+pub fn neighbors(position: f32, len: usize) -> (usize, usize, f32) {
     let max = (len - 1) as f32;
     let center = (position - 0.5).clamp(0.0, max);
     let first = center.floor();

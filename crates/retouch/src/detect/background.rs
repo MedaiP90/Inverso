@@ -5,7 +5,7 @@ use rayon::slice::ParallelSliceMut;
 
 use super::density::{PerPolarity, Polarity};
 use super::morph::{Octagon, closing, opening};
-use super::noise::{Block, NoiseModel, robust_sigma};
+use super::noise::{Block, NoiseModel, median_of, robust_sigma};
 use super::plane::Plane;
 
 /// The background is estimated at quarter resolution.
@@ -124,8 +124,8 @@ fn median_filter(plane: &Plane, radius: usize) -> Plane {
                 for row in rows.clone() {
                     window.extend_from_slice(&plane.row(row)[columns.clone()]);
                 }
-                let middle = window.len() / 2;
-                *value = *window.select_nth_unstable_by(middle, f32::total_cmp).1;
+                // The window always holds the pixel itself, so the median exists.
+                *value = median_of(window).unwrap_or(0.0);
             }
         },
     );

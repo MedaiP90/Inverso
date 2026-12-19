@@ -257,13 +257,6 @@ pub fn menu_item<'a, M: Clone + 'a>(
     .into()
 }
 
-/// A line between groups of menu entries.
-pub fn menu_separator<'a, M: 'a>() -> Element<'a, M> {
-    container(container(space()).width(Fill).height(1).style(divider))
-        .padding([4, 0])
-        .into()
-}
-
 /// Shows `menu` under the top bar of `screen`, at the right edge. A click
 /// outside the menu sends `close`.
 pub fn with_menu<'a, M: Clone + 'a>(

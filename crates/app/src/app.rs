@@ -19,8 +19,8 @@ use crate::edit::{Command, History, Turn};
 use crate::presets::Presets;
 use crate::preview::orient_handle;
 use crate::screens::{
-    Action, BuildCommand, Destination, Project, analysis, error_text, export, frame_view, presets,
-    roll_grid, roll_settings, settings, welcome,
+    Action, BuildCommand, Destination, Project, about, analysis, error_text, export, frame_view,
+    presets, roll_grid, roll_settings, settings, welcome,
 };
 use crate::settings::{Settings, WindowSize};
 use crate::theme::{self, amber};
@@ -37,6 +37,17 @@ enum Screen {
     FrameView(Box<frame_view::State>),
 }
 
+/// The page that the settings dialog shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum SettingsPage {
+    #[default]
+    Settings,
+    /// "Manage presets".
+    Presets,
+    /// "About Inverso".
+    About,
+}
+
 /// State of the app window.
 #[derive(Debug)]
 pub struct State {
@@ -50,8 +61,8 @@ pub struct State {
     presets: Presets,
     /// `None` if the system has no config folder: then the library is not saved.
     presets_path: Option<PathBuf>,
-    /// The "Manage presets" dialog shows in place of the settings dialog.
-    presets_open: bool,
+    /// The page of the settings dialog while it is open.
+    settings_page: SettingsPage,
     /// The export dialog over the roll grid; `None` while it is closed.
     export: Option<export::State>,
     /// The export presets of the user.
@@ -109,6 +120,7 @@ pub enum Message {
     FrameView(frame_view::Message),
     Settings(settings::Message),
     Presets(presets::Message),
+    About(about::Message),
     Export(export::Message),
     FileDropped(PathBuf),
     WindowResized(Size),
@@ -214,7 +226,7 @@ impl State {
             settings_path,
             presets: Presets::default(),
             presets_path: None,
-            presets_open: false,
+            settings_page: SettingsPage::default(),
             export: None,
             export_presets: ExportPresets::default(),
             export_presets_path: None,
@@ -305,6 +317,7 @@ impl State {
                 presets::update(message, &mut self.presets);
                 Action::None
             }
+            (_, Message::About(message)) => about::update(message).map(Message::About),
             (_, Message::Export(message)) => match &mut self.export {
                 Some(dialog) => dialog.update(message).map(Message::Export),
                 None => Action::None,
@@ -422,33 +435,43 @@ impl State {
         if !self.settings_open {
             return screen;
         }
-        if self.presets_open {
-            return theme::modal(
+        match self.settings_page {
+            SettingsPage::Settings => {
+                let dialog = settings::view(
+                    &self.settings,
+                    self.settings_path.as_deref(),
+                    self.gpu_status(),
+                );
+                theme::modal(
+                    screen,
+                    dialog.map(Message::Settings),
+                    Some(Message::Settings(settings::Message::Close)),
+                )
+            }
+            SettingsPage::Presets => theme::modal(
                 screen,
                 presets::view(&self.presets).map(Message::Presets),
                 Some(Message::Presets(presets::Message::Close)),
-            );
+            ),
+            SettingsPage::About => theme::modal(
+                screen,
+                about::view().map(Message::About),
+                Some(Message::About(about::Message::Close)),
+            ),
         }
-        let dialog = settings::view(
-            &self.settings,
-            self.settings_path.as_deref(),
-            self.gpu_status(),
-        );
-        theme::modal(
-            screen,
-            dialog.map(Message::Settings),
-            Some(Message::Settings(settings::Message::Close)),
-        )
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
         // The dialog takes the keys: the screen behind it gets none.
         let (screen_keys, edit_keys) = if self.export.is_some() {
             (event::listen_with(export_key), Subscription::none())
-        } else if self.presets_open {
-            (event::listen_with(presets_key), Subscription::none())
         } else if self.settings_open {
-            (event::listen_with(dialog_key), Subscription::none())
+            let keys = match self.settings_page {
+                SettingsPage::Settings => dialog_key,
+                SettingsPage::Presets => presets_key,
+                SettingsPage::About => about_key,
+            };
+            (event::listen_with(keys), Subscription::none())
         } else {
             (self.screen_keys(), self.edit_keys())
         };
@@ -892,10 +915,15 @@ impl State {
             }
             Destination::Settings => {
                 self.settings_open = true;
+                self.settings_page = SettingsPage::Settings;
                 return;
             }
             Destination::Presets => {
-                self.presets_open = true;
+                self.settings_page = SettingsPage::Presets;
+                return;
+            }
+            Destination::About => {
+                self.settings_page = SettingsPage::About;
                 return;
             }
             Destination::Export => {
@@ -1073,7 +1101,7 @@ impl State {
     /// Goes back from the "Manage presets" dialog to the settings dialog
     /// and keeps the edits.
     fn close_presets(&mut self) {
-        self.presets_open = false;
+        self.settings_page = SettingsPage::Settings;
         // An added entry that the user left empty is not kept.
         self.presets.drop_empty();
         self.presets_changed();
@@ -1269,6 +1297,11 @@ fn presets_key(event: Event, _status: event::Status, _window: window::Id) -> Opt
     is_escape(&event).then_some(Message::Presets(presets::Message::Close))
 }
 
+/// Esc in the "About Inverso" dialog goes back to the settings dialog.
+fn about_key(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    is_escape(&event).then_some(Message::About(about::Message::Close))
+}
+
 fn is_escape(event: &Event) -> bool {
     matches!(
         event,
@@ -1302,585 +1335,4 @@ fn error_banner(error: &str) -> Element<'_, Message> {
 }
 
 #[cfg(test)]
-mod tests {
-    use inverso_core::{DensityRange, EndPoints, FilmBase, NegativeParams};
-    use inverso_engine::SourceKind;
-    use inverso_project::{FilmFormat, FilmType, Frame, Orientation, Roll};
-
-    use super::*;
-    use crate::import::Import;
-
-    fn state() -> State {
-        State::new(Settings::default(), None)
-    }
-
-    #[test]
-    fn starts_on_welcome_screen() {
-        assert_eq!(state().destination(), Destination::Welcome);
-    }
-
-    #[test]
-    fn placeholder_screens_navigate_through_the_workflow() {
-        let mut state = state();
-        let steps = [
-            (
-                Message::Welcome(welcome::Message::NewRoll),
-                Destination::RollSettings,
-            ),
-            (
-                Message::RollSettings(roll_settings::Message::Imported(Import {
-                    scans: vec![(PathBuf::from("/roll/01.tif"), SourceKind::Tiff)],
-                    skipped: Vec::new(),
-                })),
-                Destination::RollSettings,
-            ),
-            (
-                Message::RollSettings(roll_settings::Message::Analyze),
-                Destination::Analysis,
-            ),
-            (
-                Message::Analysis(analysis::Message::Event(analysis::Event::Done(Ok(
-                    Box::new(analysis::Analyzed {
-                        roll: Roll::new(FilmType::C41, FilmFormat::Mm35, Vec::new()),
-                        thumbnails: vec![(0, image::Handle::from_rgba(1, 1, vec![0; 4]))],
-                        failures: vec![(1, "cannot decode".to_owned())],
-                    }),
-                )))),
-                Destination::RollGrid,
-            ),
-            (
-                Message::RollGrid(roll_grid::Message::Opened(0)),
-                Destination::FrameView,
-            ),
-            (
-                Message::FrameView(frame_view::Message::BackToGrid),
-                Destination::RollGrid,
-            ),
-            // The project folder does not exist, so the save fails and the
-            // app asks before it closes the roll.
-            (
-                Message::RollGrid(roll_grid::Message::CloseRoll),
-                Destination::RollGrid,
-            ),
-            (
-                Message::UnsavedAnswered(Leave::CloseRoll, SaveChoice::Discard),
-                Destination::Welcome,
-            ),
-        ];
-        for (message, expected) in steps {
-            let _ = state.update(message);
-            assert_eq!(state.destination(), expected);
-        }
-        assert!(state.project().is_some());
-        assert!(state.thumbnail(0).is_some());
-        assert_eq!(state.frame_errors().len(), 1);
-    }
-
-    /// A state with an open roll of `frames` frames on the roll grid.
-    fn state_with_roll(frames: u32) -> State {
-        let mut state = state();
-        let frames = (1..=frames)
-            .map(|number| Frame::new(number, format!("/roll/{number:02}.tif")))
-            .collect();
-        state.project = Some(Project {
-            roll: Roll::new(FilmType::C41, FilmFormat::Mm35, frames),
-            file: PathBuf::from("/roll/roll.inverso.toml"),
-        });
-        state.navigate(Destination::RollGrid);
-        state
-    }
-
-    #[test]
-    fn frame_view_opens_the_frame_and_escape_goes_back() {
-        let mut state = state_with_roll(3);
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(2)));
-        let Screen::FrameView(view) = &state.screen else {
-            panic!("expected the frame view");
-        };
-        assert_eq!(view.frame(), 2);
-
-        let escape = keyboard::Event::KeyPressed {
-            key: keyboard::Key::Named(keyboard::key::Named::Escape),
-            modified_key: keyboard::Key::Named(keyboard::key::Named::Escape),
-            physical_key: keyboard::key::Physical::Unidentified(
-                keyboard::key::NativeCode::Unidentified,
-            ),
-            location: keyboard::Location::Standard,
-            modifiers: keyboard::Modifiers::empty(),
-            text: None,
-            repeat: false,
-        };
-        let _ = state.update(Message::FrameView(frame_view::Message::Keyboard(escape)));
-        assert_eq!(state.destination(), Destination::RollGrid);
-    }
-
-    fn grid(state: &State) -> &roll_grid::State {
-        match &state.screen {
-            Screen::RollGrid(grid) => grid,
-            _ => panic!("expected the roll grid"),
-        }
-    }
-
-    fn frame_overrides(state: &State) -> Vec<FrameOverrides> {
-        let roll = &state.project.as_ref().unwrap().roll;
-        roll.frames
-            .iter()
-            .map(|frame| frame.overrides.clone())
-            .collect()
-    }
-
-    #[test]
-    fn paste_to_the_grid_selection_is_one_undo_step() {
-        let mut state = state_with_roll(4);
-        state.project.as_mut().unwrap().roll.frames[0]
-            .overrides
-            .tint = Some(0.2);
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(0)));
-        assert!(!grid(&state).can_paste());
-        let _ = state.update(Message::Copy);
-        assert!(grid(&state).can_paste());
-        // Ctrl+click adds frames 1 to 3 and removes frame 0.
-        let ctrl = keyboard::Event::ModifiersChanged(keyboard::Modifiers::COMMAND);
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Keyboard(ctrl)));
-        for frame in 1..=3 {
-            let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(frame)));
-        }
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(0)));
-        let _ = state.update(Message::RollGrid(roll_grid::Message::PasteSettings));
-
-        assert!(frame_overrides(&state).iter().all(|o| o.tint == Some(0.2)));
-        assert!(state.unsaved);
-        assert_eq!(state.stale.len(), 3);
-        let _ = state.update(Message::Undo);
-        let after_undo = frame_overrides(&state);
-        assert_eq!(after_undo[0].tint, Some(0.2));
-        assert!(after_undo[1..].iter().all(FrameOverrides::is_empty));
-        let _ = state.update(Message::Redo);
-        assert!(frame_overrides(&state).iter().all(|o| o.tint == Some(0.2)));
-    }
-
-    /// The orientation and the mirror of the frame at `index`.
-    fn orientation(state: &State, index: usize) -> (Orientation, bool) {
-        let overrides = &frame_overrides(state)[index];
-        (overrides.orientation.unwrap_or_default(), overrides.mirror)
-    }
-
-    /// The frame view of frame 1 after `turns`.
-    fn turned_frame(turns: &[Turn]) -> State {
-        let mut state = state_with_roll(3);
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(1)));
-        for &turn in turns {
-            let _ = state.update(Message::FrameView(frame_view::Message::Orient(turn)));
-        }
-        state
-    }
-
-    #[test]
-    fn four_rotations_in_each_direction_return_to_the_start() {
-        for turn in [Turn::Left, Turn::Right] {
-            let state = turned_frame(&[turn; 3]);
-            assert_ne!(orientation(&state, 1), (Orientation::Upright, false));
-
-            let state = turned_frame(&[turn; 4]);
-            assert_eq!(orientation(&state, 1), (Orientation::Upright, false));
-            assert!(frame_overrides(&state)[1].is_empty());
-        }
-        let state = turned_frame(&[Turn::Left]);
-        assert_eq!(orientation(&state, 1), (Orientation::Cw270, false));
-    }
-
-    #[test]
-    fn two_flips_on_the_same_axis_return_to_the_start() {
-        let start = [Turn::Right];
-        for flip in [Turn::FlipHorizontally, Turn::FlipVertically] {
-            let once = turned_frame(&[Turn::Right, flip]);
-            assert!(orientation(&once, 1).1);
-
-            let twice = turned_frame(&[Turn::Right, flip, flip]);
-            assert_eq!(
-                orientation(&twice, 1),
-                orientation(&turned_frame(&start), 1)
-            );
-        }
-    }
-
-    #[test]
-    fn a_horizontal_and_a_vertical_flip_make_a_half_turn() {
-        let flips = [Turn::Right, Turn::FlipHorizontally, Turn::FlipVertically];
-        let half_turn = [Turn::Right, Turn::Right, Turn::Right];
-
-        assert_eq!(
-            orientation(&turned_frame(&flips), 1),
-            orientation(&turned_frame(&half_turn), 1)
-        );
-        assert_eq!(
-            orientation(&turned_frame(&flips), 1),
-            (Orientation::Cw270, false)
-        );
-    }
-
-    #[test]
-    fn one_click_is_one_undo_step() {
-        let mut state = turned_frame(&[Turn::Right, Turn::FlipHorizontally]);
-
-        let _ = state.update(Message::Undo);
-        assert_eq!(orientation(&state, 1), (Orientation::Cw90, false));
-        let _ = state.update(Message::Undo);
-        assert_eq!(orientation(&state, 1), (Orientation::Upright, false));
-    }
-
-    #[test]
-    fn grid_rotation_of_three_frames_is_one_undo_step() {
-        let mut state = state_with_roll(4);
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(0)));
-        let shift = keyboard::Event::ModifiersChanged(keyboard::Modifiers::SHIFT);
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Keyboard(shift)));
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(2)));
-
-        let _ = state.update(Message::Orient(Turn::Right));
-
-        for frame in 0..3 {
-            assert_eq!(orientation(&state, frame), (Orientation::Cw90, false));
-        }
-        assert_eq!(orientation(&state, 3), (Orientation::Upright, false));
-        let _ = state.update(Message::Undo);
-        assert!(frame_overrides(&state).iter().all(FrameOverrides::is_empty));
-    }
-
-    #[test]
-    fn a_rendered_thumbnail_clears_only_its_own_stale_generation() {
-        let mut state = state_with_roll(2);
-        state.stale.insert(0, 2);
-        let thumbnail = image::Handle::from_rgba(1, 1, vec![0; 4]);
-
-        state.thumbnail_rendered((0, 1, Ok(thumbnail.clone())));
-        assert_eq!(state.stale.get(&0), Some(&2));
-        state.thumbnail_rendered((0, 2, Ok(thumbnail)));
-        assert!(state.stale.is_empty() && state.thumbnail(0).is_some());
-    }
-
-    #[test]
-    fn undo_and_redo_keys_need_the_command_key() {
-        let key = |text: &str, modifiers| {
-            Event::Keyboard(keyboard::Event::KeyPressed {
-                key: Key::Character(text.into()),
-                modified_key: Key::Character(text.into()),
-                physical_key: keyboard::key::Physical::Unidentified(
-                    keyboard::key::NativeCode::Unidentified,
-                ),
-                location: keyboard::Location::Standard,
-                modifiers,
-                text: None,
-                repeat: false,
-            })
-        };
-        let command = keyboard::Modifiers::COMMAND;
-        let shift = command | keyboard::Modifiers::SHIFT;
-        let message = |event| edit_key(event, event::Status::Ignored, window::Id::unique());
-
-        assert!(matches!(message(key("z", command)), Some(Message::Undo)));
-        assert!(matches!(message(key("Z", shift)), Some(Message::Redo)));
-        assert!(matches!(message(key("y", command)), Some(Message::Redo)));
-        assert!(matches!(message(key("c", command)), Some(Message::Copy)));
-        assert!(matches!(message(key("v", command)), Some(Message::Paste)));
-        assert!(matches!(
-            message(key("l", command)),
-            Some(Message::Orient(Turn::Left))
-        ));
-        assert!(matches!(
-            message(key("r", command)),
-            Some(Message::Orient(Turn::Right))
-        ));
-        assert!(message(key("z", keyboard::Modifiers::empty())).is_none());
-    }
-
-    #[test]
-    fn grid_selection_stays_after_the_frame_view() {
-        let mut state = state_with_roll(4);
-        assert_eq!(state.destination(), Destination::RollGrid);
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(3)));
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(3)));
-        assert_eq!(state.destination(), Destination::FrameView);
-        let _ = state.update(Message::FrameView(frame_view::Message::BackToGrid));
-        let Screen::RollGrid(grid) = &state.screen else {
-            panic!("expected the roll grid");
-        };
-        assert!(grid.selection().contains(&3));
-    }
-
-    #[test]
-    fn cancel_returns_to_the_filled_roll_settings() {
-        let mut state = state();
-        let _ = state.update(Message::Welcome(welcome::Message::NewRoll));
-        let _ = state.update(Message::RollSettings(roll_settings::Message::Imported(
-            Import {
-                scans: vec![(PathBuf::from("/roll/01.tif"), SourceKind::Tiff)],
-                skipped: Vec::new(),
-            },
-        )));
-        let _ = state.update(Message::RollSettings(roll_settings::Message::Analyze));
-        assert_eq!(state.destination(), Destination::Analysis);
-
-        let _ = state.update(Message::Analysis(analysis::Message::Cancel));
-
-        assert_eq!(state.destination(), Destination::RollSettings);
-        let Screen::RollSettings(form, _) = &state.screen else {
-            unreachable!("the destination is the roll settings");
-        };
-        assert!(form.project().is_some());
-    }
-
-    #[test]
-    fn dropped_file_starts_a_roll_import() {
-        let mut state = state();
-        let _ = state.update(Message::FileDropped(PathBuf::from("scan.raf")));
-        assert_eq!(state.destination(), Destination::RollSettings);
-    }
-
-    #[test]
-    fn settings_dialog_opens_over_the_screen_and_closes() {
-        let mut state = state();
-        let _ = state.update(Message::Welcome(welcome::Message::OpenSettings));
-        assert!(state.settings_open);
-        assert_eq!(state.destination(), Destination::Welcome);
-        let _ = state.update(Message::Settings(settings::Message::Close));
-        assert!(!state.settings_open);
-    }
-
-    #[test]
-    fn gpu_selection_shows_its_message_and_drops_an_old_result() {
-        let mut state = state();
-        assert_eq!(state.gpu_status(), "Looking for a GPU…");
-
-        let failed = GpuNotice::Error("GPU failed".to_owned());
-        let _ = state.update(Message::GpuSelected(
-            GpuMode::On,
-            Backend::Cpu,
-            Some(failed),
-        ));
-        assert!(
-            state.gpu.is_none(),
-            "a result for an old mode must be dropped"
-        );
-
-        state.settings.gpu = GpuMode::On;
-        let failed = GpuNotice::Error("GPU failed".to_owned());
-        let _ = state.update(Message::GpuSelected(
-            GpuMode::On,
-            Backend::Cpu,
-            Some(failed),
-        ));
-        assert_eq!(state.gpu_status(), "GPU failed");
-        assert_eq!(state.error(), Some("GPU failed"));
-    }
-
-    #[test]
-    fn message_for_hidden_screen_is_ignored() {
-        let mut state = state();
-        let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(0)));
-        assert_eq!(state.destination(), Destination::Welcome);
-    }
-
-    #[test]
-    fn error_shows_banner_until_dismissed() {
-        let mut state = state();
-        let _ = state.perform(Action::Error("cannot decode".to_owned()));
-        assert_eq!(state.error(), Some("cannot decode"));
-
-        let _ = state.update(Message::ErrorDismissed);
-        assert_eq!(state.error(), None);
-    }
-
-    #[test]
-    fn changed_settings_are_saved() {
-        let dir = std::env::temp_dir().join(format!("inverso-app-{}", std::process::id()));
-        let path = dir.join("settings.toml");
-        let mut state = State::new(Settings::default(), Some(path.clone()));
-        let changed = Settings {
-            version: 2,
-            ..Settings::default()
-        };
-        let _ = state.perform(Action::SaveSettings(changed.clone()));
-        assert_eq!(state.settings(), &changed);
-        assert_eq!(Settings::load(&path), changed);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn exit_saves_the_window_size() {
-        let dir = std::env::temp_dir().join(format!("inverso-app-window-{}", std::process::id()));
-        let path = dir.join("settings.toml");
-        let mut state = State::new(Settings::default(), Some(path.clone()));
-        let _ = state.update(Message::WindowResized(Size::new(1600.4, 900.0)));
-        let _ = state.update(Message::CloseRequested);
-        let expected = Some(WindowSize {
-            width: 1600,
-            height: 900,
-        });
-        assert_eq!(Settings::load(&path).window_size, expected);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// A temporary folder with the project file path of an analyzed roll.
-    fn analyzed_project(name: &str) -> Project {
-        let dir = std::env::temp_dir().join(format!("inverso-app-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let frames = (1..=2)
-            .map(|number| Frame::new(number, dir.join(format!("{number:02}.tif"))))
-            .collect();
-        let mut roll = Roll::new(FilmType::C41, FilmFormat::Mm35, frames);
-        roll.negative = Some(NegativeParams {
-            film_base: FilmBase::try_new([0.8, 0.5, 0.3]).unwrap(),
-            end_points: EndPoints::Rgb([
-                DensityRange::new(0.1, 1.9),
-                DensityRange::new(0.15, 2.1),
-                DensityRange::new(0.2, 2.5),
-            ]),
-            reference_exposure: None,
-        });
-        Project {
-            roll,
-            file: dir.join(inverso_project::PROJECT_FILE_NAME),
-        }
-    }
-
-    #[test]
-    fn saved_project_opens_with_the_same_roll() {
-        let project = analyzed_project("round-trip");
-        let mut saved = state();
-        saved.project = Some(project.clone());
-
-        let _ = saved.update(Message::Save);
-        let mut opened = state();
-        let _ = opened.update(Message::Welcome(welcome::Message::ProjectChosen(Some(
-            project.file.clone(),
-        ))));
-
-        assert_eq!(opened.error(), None);
-        assert_eq!(opened.project(), Some(&project));
-        // An analyzed roll only renders its thumbnails.
-        assert_eq!(opened.destination(), Destination::Analysis);
-        assert_eq!(
-            opened.settings().recent_projects,
-            std::slice::from_ref(&project.file)
-        );
-        assert_eq!(
-            saved.settings().recent_projects,
-            std::slice::from_ref(&project.file)
-        );
-        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn only_the_last_change_is_auto_saved() {
-        let project = analyzed_project("auto-save");
-        let mut state = state();
-        state.project = Some(project.clone());
-
-        let _ = state.roll_changed();
-        let first = state.save_generation;
-        let _ = state.roll_changed();
-        let _ = state.update(Message::AutoSave(first));
-        assert!(!project.file.exists(), "an older change must not save");
-
-        let _ = state.update(Message::AutoSave(state.save_generation));
-        assert!(project.file.exists());
-        assert!(!state.unsaved);
-        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
-    }
-
-    /// A state on the roll grid with an unsaved change and auto-save off.
-    fn unsaved_state(name: &str) -> (State, Project) {
-        let project = analyzed_project(name);
-        let mut state = state();
-        state.settings.auto_save = false;
-        state.project = Some(project.clone());
-        state.navigate(Destination::RollGrid);
-        let _ = state.roll_changed();
-        (state, project)
-    }
-
-    #[test]
-    fn close_with_unsaved_changes_waits_for_the_answer() {
-        let (mut state, project) = unsaved_state("ask");
-
-        let _ = state.update(Message::AutoSave(state.save_generation));
-        let _ = state.update(Message::RollGrid(roll_grid::Message::CloseRoll));
-
-        assert_eq!(state.destination(), Destination::RollGrid);
-        assert!(!project.file.exists());
-        let _ = state.update(Message::UnsavedAnswered(
-            Leave::CloseRoll,
-            SaveChoice::Cancel,
-        ));
-        assert_eq!(state.destination(), Destination::RollGrid);
-        assert!(state.unsaved);
-        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn save_answer_saves_then_closes_the_roll() {
-        let (mut state, project) = unsaved_state("answer-save");
-
-        let _ = state.update(Message::UnsavedAnswered(Leave::CloseRoll, SaveChoice::Save));
-
-        assert!(project.file.exists());
-        assert!(!state.unsaved);
-        assert_eq!(state.destination(), Destination::Welcome);
-        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn discard_answer_closes_without_save() {
-        let (mut state, project) = unsaved_state("answer-discard");
-
-        let _ = state.update(Message::UnsavedAnswered(
-            Leave::CloseRoll,
-            SaveChoice::Discard,
-        ));
-
-        assert!(!project.file.exists());
-        assert_eq!(state.destination(), Destination::Welcome);
-        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn close_with_auto_save_saves_without_asking() {
-        let (mut state, project) = unsaved_state("auto-close");
-        state.settings.auto_save = true;
-
-        let _ = state.update(Message::RollGrid(roll_grid::Message::CloseRoll));
-
-        assert!(project.file.exists());
-        assert_eq!(state.destination(), Destination::Welcome);
-        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn dropped_project_file_opens_the_project() {
-        let project = analyzed_project("drop");
-        inverso_project::save(&project.roll, &project.file).unwrap();
-        let mut state = state();
-
-        let _ = state.update(Message::FileDropped(project.file.clone()));
-
-        assert_eq!(state.project(), Some(&project));
-        assert_eq!(state.destination(), Destination::Analysis);
-        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn invalid_project_file_shows_an_error() {
-        let project = analyzed_project("invalid");
-        std::fs::write(&project.file, "not a project").unwrap();
-        let mut state = state();
-
-        let _ = state.update(Message::FileDropped(project.file.clone()));
-
-        assert!(state.error().is_some());
-        assert_eq!(state.destination(), Destination::Welcome);
-        assert!(state.project().is_none());
-        std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
-    }
-}
+mod tests;

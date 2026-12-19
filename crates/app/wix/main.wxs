@@ -1,17 +1,14 @@
 <?xml version='1.0' encoding='windows-1252'?>
 <!--
   WiX Toolset v3 source for the Inverso MSI, based on the `cargo wix init` template.
-  cargo-wix gives these variables: Version (numeric part of the package version),
-  CargoTargetBinDir, and Platform.
+  cargo-wix gives these variables: Version (from packaging/windows/msi_version.py in
+  the release job), CargoTargetBinDir, and Platform.
 
   Do not change the UpgradeCode: Windows uses it to find and replace older versions.
--->
 
-<?if $(sys.BUILDARCH) = x64 or $(sys.BUILDARCH) = arm64 ?>
-    <?define PlatformProgramFilesFolder = "ProgramFiles64Folder" ?>
-<?else ?>
-    <?define PlatformProgramFilesFolder = "ProgramFilesFolder" ?>
-<?endif ?>
+  Per-user install: no admin rights. A component in the user profile must have an
+  HKCU registry value as key path, and must remove its folders on uninstall.
+-->
 
 <Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
     <Product
@@ -27,10 +24,10 @@
             Keywords='Installer'
             Description='Inverso (io.github.MedaiP90.Inverso)'
             Manufacturer='MedaiP90'
-            InstallerVersion='450'
+            InstallerVersion='500'
             Languages='1033'
             Compressed='yes'
-            InstallScope='perMachine'
+            InstallScope='perUser'
             SummaryCodepage='1252'
             />
 
@@ -38,31 +35,87 @@
             Schedule='afterInstallInitialize'
             DowngradeErrorMessage='A newer version of [ProductName] is already installed. Setup will now exit.'/>
 
-        <Media Id='1' Cabinet='media1.cab' EmbedCab='yes' DiskPrompt='CD-ROM #1'/>
-        <Property Id='DiskPrompt' Value='Inverso Installation'/>
+        <Media Id='1' Cabinet='media1.cab' EmbedCab='yes'/>
+
+        <Icon Id='Inverso.ico' SourceFile='$(sys.SOURCEFILEDIR)..\..\..\packaging\windows\io.github.MedaiP90.Inverso.ico'/>
+        <Property Id='ARPPRODUCTICON' Value='Inverso.ico'/>
 
         <Directory Id='TARGETDIR' Name='SourceDir'>
-            <Directory Id='$(var.PlatformProgramFilesFolder)' Name='PFiles'>
-                <Directory Id='APPLICATIONFOLDER' Name='Inverso'>
-                    <Component Id='binary0' Guid='*'>
-                        <File
-                            Id='exe0'
-                            Name='inverso.exe'
-                            DiskId='1'
-                            Source='$(var.CargoTargetBinDir)\inverso.exe'
-                            KeyPath='yes'/>
-                    </Component>
+            <Directory Id='LocalAppDataFolder'>
+                <Directory Id='UserProgramsFolder' Name='Programs'>
+                    <Directory Id='APPLICATIONFOLDER' Name='Inverso'>
+                        <Component Id='binary0' Guid='186C875D-E97E-4CB9-B9AB-2393F5521C97'>
+                            <File
+                                Id='exe0'
+                                Name='inverso.exe'
+                                DiskId='1'
+                                Source='$(var.CargoTargetBinDir)\inverso.exe'/>
+                            <RegistryValue
+                                Root='HKCU'
+                                Key='Software\io.github.MedaiP90.Inverso'
+                                Name='binary'
+                                Type='integer'
+                                Value='1'
+                                KeyPath='yes'/>
+                            <RemoveFolder Id='RemoveApplicationFolder' On='uninstall'/>
+                            <RemoveFolder Id='RemoveUserProgramsFolder' Directory='UserProgramsFolder' On='uninstall'/>
+                        </Component>
+                        <Component Id='LicenseFiles' Guid='72BB27E9-F362-44D6-A5DF-7D6FD98C7F88'>
+                            <File
+                                Id='License'
+                                Name='LICENSE.txt'
+                                DiskId='1'
+                                Source='$(sys.SOURCEFILEDIR)..\..\..\LICENSE'/>
+                            <File
+                                Id='ThirdPartyNotices'
+                                Name='THIRD-PARTY-NOTICES.txt'
+                                DiskId='1'
+                                Source='$(sys.SOURCEFILEDIR)..\..\..\THIRD-PARTY-NOTICES.txt'/>
+                            <RegistryValue
+                                Root='HKCU'
+                                Key='Software\io.github.MedaiP90.Inverso'
+                                Name='licenses'
+                                Type='integer'
+                                Value='1'
+                                KeyPath='yes'/>
+                        </Component>
+                        <!-- Windows reads only the last extension, so "*.inverso.toml" cannot have
+                             its own default app. Inverso is added to "Open with" for .toml files. -->
+                        <Component Id='OpenWithToml' Guid='553C1178-2726-45C2-A587-7D6AD204C02C'>
+                            <RegistryValue
+                                Root='HKCU'
+                                Key='Software\Classes\.toml\OpenWithProgids'
+                                Name='io.github.MedaiP90.Inverso.Project'
+                                Type='string'
+                                Value='Inverso'
+                                KeyPath='yes'/>
+                            <RegistryValue
+                                Root='HKCU'
+                                Key='Software\Classes\io.github.MedaiP90.Inverso.Project'
+                                Type='string'
+                                Value='Inverso roll project'/>
+                            <RegistryValue
+                                Root='HKCU'
+                                Key='Software\Classes\io.github.MedaiP90.Inverso.Project\DefaultIcon'
+                                Type='string'
+                                Value='"[#exe0]",0'/>
+                            <RegistryValue
+                                Root='HKCU'
+                                Key='Software\Classes\io.github.MedaiP90.Inverso.Project\shell\open\command'
+                                Type='string'
+                                Value='"[#exe0]" "%1"'/>
+                        </Component>
+                    </Directory>
                 </Directory>
             </Directory>
             <Directory Id='ProgramMenuFolder'>
-                <Component Id='StartMenuShortcut' Guid='14DB975C-8730-4AB5-94DA-C2453D511C55'>
+                <Component Id='StartMenuShortcut' Guid='7DA750D0-F2CB-4683-A423-931A2AAEC217'>
                     <Shortcut
                         Id='ApplicationShortcut'
                         Name='Inverso'
-                        Target='[APPLICATIONFOLDER]inverso.exe'
+                        Target='[#exe0]'
                         WorkingDirectory='APPLICATIONFOLDER'/>
-                    <!-- A shortcut cannot be a key path, so a registry value is the key path.
-                         The validation sees the Start menu as user data, so the value must be in HKCU. -->
+                    <!-- A shortcut cannot be a key path, so a registry value is the key path. -->
                     <RegistryValue
                         Root='HKCU'
                         Key='Software\io.github.MedaiP90.Inverso'
@@ -74,19 +127,17 @@
             </Directory>
         </Directory>
 
-        <Feature
-            Id='Binaries'
-            Title='Application'
-            Description='Installs Inverso.'
-            Level='1'
-            ConfigurableDirectory='APPLICATIONFOLDER'
-            AllowAdvertise='no'
-            Display='expand'
-            Absent='disallow'>
+        <Feature Id='Binaries' Title='Application' Level='1' AllowAdvertise='no' Absent='disallow'>
             <ComponentRef Id='binary0'/>
+            <ComponentRef Id='LicenseFiles'/>
+            <ComponentRef Id='OpenWithToml'/>
             <ComponentRef Id='StartMenuShortcut'/>
         </Feature>
 
         <SetProperty Id='ARPINSTALLLOCATION' Value='[APPLICATIONFOLDER]' After='CostFinalize'/>
+
+        <!-- One page with the license and the Install button. -->
+        <WixVariable Id='WixUILicenseRtf' Value='$(sys.SOURCEFILEDIR)License.rtf'/>
+        <UIRef Id='WixUI_Minimal'/>
     </Product>
 </Wix>

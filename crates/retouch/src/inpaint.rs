@@ -13,7 +13,7 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
-use inverso_core::{CHANNELS, LinearImage};
+use inverso_core::{CHANNELS, LinearImage, MAD_TO_SIGMA, median_of};
 use rayon::prelude::*;
 
 use crate::components::{BoundingBox, Component, MarkedRun, Run, connected_components};
@@ -58,8 +58,6 @@ const MIN_PIECE_PX: usize = 12;
 /// Largest move of a piece level away from the local level, in grain
 /// deviations.
 const GRAIN_CLUSTER_SIGMAS: f32 = 2.0;
-/// Deviation of a normal distribution over its median absolute value.
-const MAD_TO_SIGMA: f32 = 1.4826;
 
 /// Fills the pixels of `mask` from the pixels around them.
 ///
@@ -968,8 +966,8 @@ impl<'a> ExemplarFill<'a> {
                 .zip(local)
                 .map(|(&(_, source), level)| (self.values[source][c] - level[c]).abs())
                 .collect();
-            let middle = grain.len() / 2;
-            let median = *grain.select_nth_unstable_by(middle, f32::total_cmp).1;
+            // Each piece holds at least one pixel, so the median exists.
+            let median = median_of(&mut grain).unwrap_or(0.0);
             GRAIN_CLUSTER_SIGMAS * MAD_TO_SIGMA * median
         })
     }
@@ -1114,11 +1112,7 @@ fn level_slopes(values: &[[f32; CHANNELS]], known: &[bool], width: usize) -> [[f
 fn median_variance(candidates: &[(usize, [f32; CHANNELS])]) -> [f32; CHANNELS] {
     std::array::from_fn(|channel| {
         let mut values: Vec<f32> = candidates.iter().map(|(_, v)| v[channel]).collect();
-        if values.is_empty() {
-            return 0.0;
-        }
-        let middle = values.len() / 2;
-        *values.select_nth_unstable_by(middle, f32::total_cmp).1
+        median_of(&mut values).unwrap_or(0.0)
     })
 }
 

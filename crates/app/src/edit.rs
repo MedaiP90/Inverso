@@ -668,7 +668,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use inverso_core::DensityRange;
-    use inverso_engine::{ConfidenceFactors, FrameGeometry};
+    use inverso_engine::FrameGeometry;
     use inverso_project::{FilmFormat, FilmType, Frame};
 
     use super::*;
@@ -694,25 +694,6 @@ mod tests {
             y,
             width,
             height,
-        }
-    }
-
-    fn geometry(crop: NormRect, angle_deg: f32) -> FrameGeometry {
-        FrameGeometry {
-            angle_deg,
-            quad: [[0.0; 2]; 4],
-            crop,
-            confidence: 1.0,
-            confidence_factors: ConfidenceFactors {
-                edge_strength: 1.0,
-                edge_coverage: 1.0,
-                aspect_ratio: 1.0,
-                parallel_sides: 1.0,
-                holder_limited: 1.0,
-                weak_sides: 1.0,
-            },
-            flags: Vec::new(),
-            fallback_sides: Vec::new(),
         }
     }
 
@@ -1045,8 +1026,8 @@ mod tests {
     #[test]
     fn apply_to_roll_of_a_detected_crop_keeps_the_position_of_each_frame() {
         let mut roll = roll(3);
-        roll.frames[0].geometry = Some(geometry(rect(0.11, 0.13, 0.78, 0.74), 0.2));
-        roll.frames[1].geometry = Some(geometry(rect(0.15, 0.13, 0.78, 0.74), 0.0));
+        roll.frames[0].geometry = Some(FrameGeometry::for_test(rect(0.11, 0.13, 0.78, 0.74), 0.2));
+        roll.frames[1].geometry = Some(FrameGeometry::for_test(rect(0.15, 0.13, 0.78, 0.74), 0.0));
         roll.frames[0].overrides.crop = Some(rect(0.1, 0.12, 0.8, 0.76));
         roll.frames[0].overrides.rotation = Some(0.4);
 

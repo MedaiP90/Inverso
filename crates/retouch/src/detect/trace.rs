@@ -9,10 +9,12 @@
 //! time, as long as this holds.
 
 use super::features::half_widths;
+use super::noise::median_of;
 use super::params::DetectParams;
 use super::plane::Plane;
 use super::regions::Region;
 use crate::components::Run;
+use inverso_core::MAD_TO_SIGMA;
 
 /// Largest z of one pixel in the means of the tracer, so that a dust spot
 /// or a strong image edge on the path does not carry a step.
@@ -42,10 +44,6 @@ const BACKGROUND_SPACING_PX: f32 = 4.0;
 /// Smallest robust spread of the background means, so that a flat
 /// background does not accept noise.
 const MIN_SPREAD: f32 = 0.05;
-
-/// Factor from the median absolute deviation to the standard deviation of
-/// a normal distribution.
-const MAD_TO_SIGMA: f32 = 1.4826;
 
 /// Point or direction in full-resolution pixel coordinates.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -117,11 +115,7 @@ pub(crate) fn traced(
         })
         .collect();
     let mut widths = half_widths(region);
-    let half_width = if widths.is_empty() {
-        1
-    } else {
-        median_of(&mut widths).round().max(1.0) as i64
-    };
+    let half_width = median_of(&mut widths).map_or(1, |width| width.round().max(1.0) as i64);
     let tracer = Tracer::new(z_map, density, half_width as f32, params, scale);
     let mut extra = Vec::new();
     let mut extra_length = 0.0;
@@ -330,12 +324,10 @@ impl<'a> Tracer<'a> {
                 self.mean_z(from.plus(shift), to.plus(shift))
             })
             .collect();
-        if means.is_empty() {
-            return None;
-        }
-        let median = median_of(&mut means);
+        let median = median_of(&mut means)?;
+        // One deviation per mean, so this is never empty when `means` is not.
         let mut deviations: Vec<f32> = means.iter().map(|m| (m - median).abs()).collect();
-        let spread = (median_of(&mut deviations) * MAD_TO_SIGMA).max(MIN_SPREAD);
+        let spread = (median_of(&mut deviations)? * MAD_TO_SIGMA).max(MIN_SPREAD);
         Some((median, spread))
     }
 
@@ -368,12 +360,6 @@ fn mean_of(plane: &Plane, from: Vector, to: Vector, clip: Option<f32>) -> Option
         sum += clip.map_or(value, |clip| value.clamp(0.0, clip));
     }
     Some(sum / (samples + 1) as f32)
-}
-
-/// Median of a non-empty slice (the upper one of an even count).
-fn median_of(values: &mut [f32]) -> f32 {
-    let middle = values.len() / 2;
-    *values.select_nth_unstable_by(middle, f32::total_cmp).1
 }
 
 /// Runs of the pixels within `half_width` (a square) of the segment

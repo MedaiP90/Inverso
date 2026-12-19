@@ -32,6 +32,8 @@ pub enum Message {
     GpuModeChosen(GpuMode),
     /// Opens the dialog that edits the preset library.
     ManagePresets,
+    /// Opens the "About Inverso" dialog.
+    About,
 }
 
 /// Applies `message` to a copy of `settings`. A change asks the app to save
@@ -53,6 +55,7 @@ pub fn update(message: Message, settings: &Settings) -> Action<Message> {
         Message::FolderCleared => changed.default_folder = None,
         Message::GpuModeChosen(mode) => changed.gpu = mode,
         Message::ManagePresets => return Action::Navigate(Destination::Presets),
+        Message::About => return Action::Navigate(Destination::About),
     }
     Action::SaveSettings(changed)
 }
@@ -100,6 +103,7 @@ pub fn view<'a>(
     );
     let footer = row![
         text(file).font(MONO).size(12).color(MUTED).width(Fill),
+        icon_button(Icon::Info, "About", Some(Message::About)),
         button("Done")
             .style(button::primary)
             .on_press(Message::Close),

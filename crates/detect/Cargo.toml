@@ -12,6 +12,8 @@ publish = false
 # PNG images of the detection steps, for the parameter tuning. Off by
 # default, so the app does not build the PNG writer for it.
 debug-images = ["dep:image"]
+# Exposes helpers for the tests of other crates.
+test-utils = []
 
 [dependencies]
 inverso-core = { path = "../core" }

@@ -2,6 +2,7 @@
 //! and `view`. `update` returns an [`Action`]: the top level does the
 //! navigation, the error display, and the settings storage.
 
+pub mod about;
 pub mod analysis;
 pub mod export;
 pub mod frame_view;
@@ -57,6 +58,8 @@ pub enum Destination {
     Settings,
     /// The "Manage presets" dialog, in place of the app settings dialog.
     Presets,
+    /// The "About Inverso" dialog, in place of the app settings dialog.
+    About,
     /// The export dialog over the roll grid.
     Export,
 }

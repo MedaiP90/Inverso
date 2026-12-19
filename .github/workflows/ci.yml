@@ -56,6 +56,16 @@ jobs:
         with:
           command: check licenses
           rust-version: ${{ steps.toolchain.outputs.channel }}
+      # The packages and the About dialog use the committed file, so it must match Cargo.lock.
+      - uses: ./.github/actions/setup-rust
+        with:
+          linux-packages: "false"
+      - run: cargo install cargo-about --version 0.9.3 --locked --features cli
+      - run: scripts/third_party_notices.sh
+      - name: Check that THIRD-PARTY-NOTICES.txt is up to date
+        run: |
+          git diff --exit-code THIRD-PARTY-NOTICES.txt \
+            || { echo "::error file=THIRD-PARTY-NOTICES.txt::Run scripts/third_party_notices.sh and commit the file"; exit 1; }
 
   # Frame detection metrics on testdata/rolls. Fails if a target is missed.
   dataset-metrics:

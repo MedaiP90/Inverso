@@ -146,6 +146,28 @@ pub struct FrameGeometry {
 }
 
 impl FrameGeometry {
+    /// A detected frame with `crop` and `angle_deg`, full confidence, and no
+    /// flags, for tests.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn for_test(crop: NormRect, angle_deg: f32) -> Self {
+        Self {
+            angle_deg,
+            quad: [[0.0; 2]; 4],
+            crop,
+            confidence: 1.0,
+            confidence_factors: ConfidenceFactors {
+                edge_strength: 1.0,
+                edge_coverage: 1.0,
+                aspect_ratio: 1.0,
+                parallel_sides: 1.0,
+                holder_limited: 1.0,
+                weak_sides: 1.0,
+            },
+            flags: Vec::new(),
+            fallback_sides: Vec::new(),
+        }
+    }
+
     /// `true` if the user must check the crop ("Check" badge): the roll
     /// consensus replaced values of the frame, the crop has the wrong aspect
     /// ratio, or no side was found. The confidence score is not used: on the

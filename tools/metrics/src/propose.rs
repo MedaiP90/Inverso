@@ -65,34 +65,16 @@ mod tests {
     use std::path::PathBuf;
 
     use inverso_core::NormRect;
-    use inverso_engine::ConfidenceFactors;
     use inverso_testdata::{Process, RollInfo};
 
     use super::*;
 
-    fn geometry(angle_deg: f32) -> FrameGeometry {
-        FrameGeometry {
-            angle_deg,
-            quad: [[0.0; 2]; 4],
-            crop: NormRect {
-                x: 0.1,
-                y: 0.2,
-                width: 0.7,
-                height: 0.6,
-            },
-            confidence: 1.0,
-            confidence_factors: ConfidenceFactors {
-                edge_strength: 1.0,
-                edge_coverage: 1.0,
-                aspect_ratio: 1.0,
-                parallel_sides: 1.0,
-                holder_limited: 1.0,
-                weak_sides: 1.0,
-            },
-            flags: Vec::new(),
-            fallback_sides: Vec::new(),
-        }
-    }
+    const CROP: NormRect = NormRect {
+        x: 0.1,
+        y: 0.2,
+        width: 0.7,
+        height: 0.6,
+    };
 
     #[test]
     fn frames_without_geometry_are_left_out() {
@@ -111,7 +93,7 @@ mod tests {
             exposures: vec![None, None],
         };
 
-        let annotations = to_annotations(&roll, &[None, Some(geometry(-0.4))]);
+        let annotations = to_annotations(&roll, &[None, Some(FrameGeometry::for_test(CROP, -0.4))]);
 
         assert_eq!(annotations.frames.len(), 1);
         let frame = &annotations.frames[0];

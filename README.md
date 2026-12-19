@@ -2,13 +2,18 @@
   <img src="icon/io.github.MedaiP90.Inverso.svg" alt="Inverso icon" width="128" height="128">
 </p>
 
-# Inverso
+<h1 align="center">Inverso</h1>
 
-[![CI](https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml/badge.svg)](https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml)
+<p align="center">
+  <a href="https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml"><img src="https://github.com/MedaiP90/Inverso/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+</p>
 
 Inverso converts film negatives to positives. You scan the film with a DSLR or mirrorless camera. Then Inverso processes the full roll automatically.
 
-> **Status:** early development. The app is not ready for use yet. See the [development plan](docs/inverso-development-plan.md).
+<p align="center">
+  <img src="docs/screenshots/roll-grid.png" alt="Roll grid with the frames of one roll" width="49%">
+  <img src="docs/screenshots/frame-view.png" alt="Frame view with the corrections" width="49%">
+</p>
 
 ## What Inverso does
 
@@ -54,13 +59,78 @@ You enter the data of the roll one time: camera, lens, film stock, ISO, lab, and
 - **Command-line interface** (`inverso-cli`) for batch processing without the GUI.
 - **Undo / redo** for all changes.
 
+## Install
+
+Download the package for your system from the [latest release](https://github.com/MedaiP90/Inverso/releases/latest). The file `SHA256SUMS` in the release has the checksums of all files.
+
+| System | Package |
+|---|---|
+| Linux (x86_64, glibc 2.35 or later) | `Inverso-<version>-x86_64.AppImage` |
+| Windows 10 22H2 or Windows 11 (x86_64) | `Inverso-<version>-x86_64.msi` |
+| macOS 13 or later (x86_64 and Apple Silicon) | `Inverso-<version>-universal.dmg` |
+| Command line only | `inverso-cli-<version>-<system>` archive |
+
+The packages are not signed. Windows and macOS show a warning the first time you open the app. Do the steps below for your system.
+
+### Install on Linux
+
+1. Make the AppImage executable: `chmod +x Inverso-*-x86_64.AppImage`.
+2. Start it. You do not have to install it.
+
+To get new versions, use [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate). It finds releases only, not pre-releases.
+
+### Install on Windows
+
+The MSI installs Inverso for your user only, with no admin rights. The MSI is not signed, so Windows SmartScreen can block it the first time you open it.
+
+1. Open the MSI.
+2. If SmartScreen shows "Windows protected your PC", click **More info**, then **Run anyway**.
+3. Read the license and click **Install**.
+
+### Install on macOS
+
+The app has an ad-hoc signature only. It is not signed with an Apple Developer ID and it is not notarized, so macOS blocks it the first time you open it.
+
+1. Open the DMG and drag `Inverso` to `Applications`.
+2. In `Applications`, right-click (or Control-click) `Inverso` and choose **Open**. Then click **Open** in the dialog. You do this only once.
+3. If macOS shows only **Move to Trash** or **Done** (macOS 15 and later), open **System Settings → Privacy & Security**. Scroll down to "Inverso was blocked" and click **Open Anyway**. Then open the app again and confirm.
+
+You can also remove the quarantine flag in Terminal:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Inverso.app
+```
+
+## Quick start
+
+1. **Import.** On the start screen, click **New roll**. Add the scans of one roll with **Add folder…** or **Add files…**. Set the film type and the format. You can also add a flat-field photo. Click **Analyze**.
+2. **Review.** The roll grid shows all frames. Frames with a **Check** badge need a look. Double-click a frame to open it. Correct the crop, the colors, the tone curve, or the dust. **Apply to roll** gives a value to all frames. Ctrl+Z (Cmd+Z on macOS) undoes a change.
+3. **Export.** In the roll grid, click **Export**. Choose the folder, the format, and the file names. Then start the export.
+
+The app saves the roll automatically. You can turn this off in **Settings**. To continue later, use **Open project…** on the start screen.
+
+## Files
+
+- **Project file:** `roll.inverso.toml` in the folder of the scans. If the scans come from more than one folder, you choose the folder. The file keeps all settings and corrections of the roll. Your scans do not change.
+- **App settings and presets:** `settings.toml`, `presets.toml`, and `export-presets.toml` in the config folder:
+  - Linux: `~/.config/inverso/`
+  - Windows: `%APPDATA%\MedaiP90\Inverso\config\`
+  - macOS: `~/Library/Application Support/io.github.MedaiP90.Inverso/`
+
 ## Command-line usage
 
-`inverso-cli convert` converts a full roll to 16-bit TIFF files (sRGB) without the GUI. Today it supports C-41 only.
+`inverso-cli` processes a roll without the GUI. It has three commands:
+
+- `convert`: converts a roll (C-41, B&W, or E-6) to TIFF, PNG, or JPEG files. The default is 16-bit sRGB TIFF.
+- `detect`: finds the rotation and the crop of each frame, without a conversion.
+- `defects`: writes the debug images of the dust and scratch detection of a project.
 
 ```sh
 # All supported files of a folder, sorted by name:
 inverso-cli convert ./roll --type c41 --out ./positives
+
+# A B&W roll on 120 film, as JPEG files for the web:
+inverso-cli convert ./roll --type bw --format 6x6 --preset "Web JPEG" --out ./web
 
 # With a flat-field photo, a film base area, and a manual crop for all frames.
 # Rectangles are x,y,w,h in normalized coordinates (0.0–1.0) of the scan.
@@ -75,6 +145,10 @@ inverso-cli convert --project ./roll/roll.inverso.toml --out ./positives
 
 | Option | Meaning |
 |---|---|
+| `--preset <name>` | Export preset: "Archive TIFF", "Hi-res JPEG", "Web JPEG", or a preset saved in the app |
+| `--defects <low\|medium\|high>` | Detect and repair dust, hairs, and scratches on all frames |
+| `--metadata <file>` | Roll metadata (camera, lens, film, ISO, author) for the exported files |
+| `--gpu <off\|auto\|on>` | GPU processing (default: auto) |
 | `--jobs <n>` | Number of worker threads (default: all cores) |
 | `-v`, `-vv` / `-q`, `-qq` | More or fewer log messages. `RUST_LOG` overrides them. |
 
@@ -82,11 +156,23 @@ The output folder must not be a folder with input scans. Press Ctrl-C one time t
 
 Exit codes: `0` all frames converted, `1` some frames failed or were cancelled (the command lists them), `2` invalid arguments or a fatal error.
 
-## Platforms
+`inverso-cli <command> --help` shows all options.
 
-- Linux (x86_64, glibc 2.35 or later): AppImage
-- Windows 10 22H2 or Windows 11 (x86_64): MSI installer
-- macOS 13 or later (x86_64 and Apple Silicon): DMG
+## Known limitations
+
+- On Linux with native Wayland, you cannot drop files on the window. Use **Add folder…** or **Add files…**. Drag and drop works on X11, Windows, and macOS.
+- You can change the roll settings (film type, format, detection) only when you make a new roll.
+- Frame detection is tested on real 35mm C-41 and B&W scans. 120 film and E-6 slides are tested only with synthetic frames, so check their crops.
+- On macOS, **Open With** starts the app but does not open the project. Open projects from inside the app.
+
+## Report a bug
+
+Open an [issue on GitHub](https://github.com/MedaiP90/Inverso/issues). Include:
+
+- The version (**Settings → About**) and your operating system.
+- The steps that cause the problem, and the result that you expected.
+- The log, if possible: start the app or `inverso-cli` from a terminal with `RUST_LOG=debug` and copy the output.
+- The film type and the camera of the scans. A sample scan helps a lot.
 
 ## Technology
 
@@ -94,6 +180,8 @@ Inverso is written in Rust. The UI uses [iced](https://iced.rs). The processing 
 
 ## License
 
-Inverso is free software under the [GNU General Public License v3.0](LICENSE).
+Inverso is free software under the [GNU General Public License v3.0 or later](LICENSE).
+
+The licenses of the third-party software and fonts in Inverso are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt). The app shows them in **Settings → About**, and each package contains the file.
 
 The JPEG export uses the [`jpeg-encoder`](https://crates.io/crates/jpeg-encoder) crate. This software is based in part on the work of the Independent JPEG Group.

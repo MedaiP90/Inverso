@@ -27,5 +27,25 @@
   <string>public.app-category.photography</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <!-- macOS reads only the last extension, so "*.inverso.toml" cannot have its own type.
+       Inverso is only an alternative app for ".toml" files: it shows in "Open With" but is never the default.
+       Finder sends the file as an Apple Event that winit does not pass on yet, so the app starts without the file. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Inverso roll</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>toml</string>
+      </array>
+      <key>CFBundleTypeIconFile</key>
+      <string>Inverso</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+    </dict>
+  </array>
 </dict>
 </plist>

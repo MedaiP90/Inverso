@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-annotate"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1838,7 +1838,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-app"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "iced",
@@ -1854,11 +1854,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "wgpu",
+ "winresource",
 ]
 
 [[package]]
 name = "inverso-cli"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1877,7 +1878,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-core"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "rayon",
  "serde",
@@ -1887,7 +1888,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-detect"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "image",
  "inverso-core",
@@ -1898,7 +1899,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-engine"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "directories",
  "inverso-core",
@@ -1918,7 +1919,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-gpu"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "bytemuck",
  "inverso-core",
@@ -1931,7 +1932,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-io"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "image",
  "inverso-core",
@@ -1950,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-make-proxies"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1965,7 +1966,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-metrics"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1982,7 +1983,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-project"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "inverso-core",
  "inverso-detect",
@@ -1993,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-retouch"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "inverso-core",
  "rayon",
@@ -2001,7 +2002,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-testdata"
-version = "0.5.0-beta.1"
+version = "1.0.0"
 dependencies = [
  "image",
  "inverso-core",
@@ -5356,6 +5357,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2bc6d36480b829272a5bdabf08e6dca8004761c1da7e35efef800540c66221b"
+dependencies = [
+ "version_check",
 ]
 
 [[package]]

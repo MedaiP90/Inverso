@@ -34,10 +34,17 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
           fi
+          # Only X.Y.Z (release) and X.Y.Z-alpha.N, -beta.N, -rc.N (pre-release) are valid.
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+            echo "::error file=Cargo.toml::Version $version is not X.Y.Z or X.Y.Z-(alpha|beta|rc).N"
+            exit 1
+          fi
           case "$version" in
             *-*) prerelease=true ;;
             *) prerelease=false ;;
           esac
+          # Stop before the long builds if the release notes cannot be made.
+          python3 scripts/changelog_section.py CHANGELOG.md "$version" > /dev/null
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
@@ -52,29 +59,72 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
       - run: cargo build --release --locked -p inverso-app -p inverso-cli
+      - name: Check the glibc requirement
+        shell: bash
+        run: |
+          # The minimum supported Linux has glibc 2.35.
+          for binary in target/release/inverso target/release/inverso-cli; do
+            needed=$(objdump -T "$binary" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
+            echo "$binary needs glibc $needed"
+            if [ "$(printf '%s\n' "$needed" 2.35 | sort -V | tail -n 1)" != 2.35 ]; then
+              echo "::error::$binary needs glibc $needed, more than 2.35"
+              exit 1
+            fi
+          done
+      - name: Make and validate the desktop files
+        shell: bash
+        run: |
+          python3 packaging/linux/metainfo_releases.py CHANGELOG.md \
+            packaging/linux/io.github.MedaiP90.Inverso.metainfo.xml > io.github.MedaiP90.Inverso.metainfo.xml
+          if ! grep -q "<release version=\"$VERSION\"" io.github.MedaiP90.Inverso.metainfo.xml; then
+            echo "::error file=CHANGELOG.md::No changelog entry for version $VERSION"
+            exit 1
+          fi
+          xmllint --noout packaging/linux/io.github.MedaiP90.Inverso.mime.xml
+          # Ubuntu 22.04 has AppStream 0.15, which does not know the current metainfo format.
+          # The screenshots are checked by the user, so the validation does not use the network.
+          docker run --rm -v "$PWD:/work:ro" -w /work ubuntu:24.04 sh -ec '
+            apt-get update -qq
+            apt-get install -y -qq appstream desktop-file-utils > /dev/null
+            appstreamcli validate --no-net --explain io.github.MedaiP90.Inverso.metainfo.xml
+            desktop-file-validate packaging/linux/io.github.MedaiP90.Inverso.desktop
+          '
       - name: Build the AppImage
         shell: bash
         run: |
+          # appimagetool makes the .zsync file with zsyncmake.
+          sudo apt-get install -y -qq zsync
           curl -fsSLO https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           curl -fsSLO https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage appimagetool-x86_64.AppImage
-          install -Dm644 packaging/linux/io.github.MedaiP90.Inverso.metainfo.xml \
+          install -Dm644 io.github.MedaiP90.Inverso.metainfo.xml \
             AppDir/usr/share/metainfo/io.github.MedaiP90.Inverso.metainfo.xml
+          install -Dm644 packaging/linux/io.github.MedaiP90.Inverso.mime.xml \
+            AppDir/usr/share/mime/packages/io.github.MedaiP90.Inverso.xml
+          install -Dm644 icon/io.github.MedaiP90.Inverso-symbolic.svg \
+            AppDir/usr/share/icons/hicolor/symbolic/apps/io.github.MedaiP90.Inverso-symbolic.svg
+          install -Dm644 -t AppDir/usr/share/doc/inverso LICENSE THIRD-PARTY-NOTICES.txt
+          mkdir -p AppDir/usr/share/icons
+          cp -r packaging/linux/icons/hicolor AppDir/usr/share/icons/
           ./linuxdeploy-x86_64.AppImage --appdir AppDir \
             --executable target/release/inverso \
             --desktop-file packaging/linux/io.github.MedaiP90.Inverso.desktop \
             --icon-file icon/io.github.MedaiP90.Inverso.svg
           # appimagetool makes .DirIcon only from a PNG or XPM in the top level of the AppDir.
           cp icon/io.github.MedaiP90.Inverso.png AppDir/
-          ./appimagetool-x86_64.AppImage AppDir "Inverso-$VERSION-x86_64.AppImage"
+          ./appimagetool-x86_64.AppImage \
+            -u "gh-releases-zsync|MedaiP90|Inverso|latest|Inverso-*x86_64.AppImage.zsync" \
+            AppDir "Inverso-$VERSION-x86_64.AppImage"
+          test -f "Inverso-$VERSION-x86_64.AppImage.zsync"
       - name: Archive the CLI
         shell: bash
-        run: tar -czf "inverso-cli-$VERSION-linux-x86_64.tar.gz" -C target/release inverso-cli
+        run: tar -czf "inverso-cli-$VERSION-linux-x86_64.tar.gz" -C target/release inverso-cli -C ../.. LICENSE THIRD-PARTY-NOTICES.txt
       - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
             Inverso-*.AppImage
+            Inverso-*.AppImage.zsync
             inverso-cli-*.tar.gz
           if-no-files-found: error
 
@@ -97,14 +147,15 @@ jobs:
       - name: Build the MSI
         shell: bash
         run: |
-          # MSI versions must be numbers only, so drop the pre-release suffix.
+          # MSI versions are numbers only: the script puts the pre-release stage into the build field.
+          msi_version=$(python packaging/windows/msi_version.py "$VERSION")
           cargo wix -p inverso-app --no-build --nocapture \
             --bin-path wix-bin \
-            --install-version "${VERSION%%-*}" \
+            --install-version "$msi_version" \
             --output "Inverso-$VERSION-x86_64.msi"
       - name: Archive the CLI
         shell: pwsh
-        run: Compress-Archive -Path target/release/inverso-cli.exe -DestinationPath "inverso-cli-$env:VERSION-windows-x86_64.zip"
+        run: Compress-Archive -Path target/release/inverso-cli.exe, LICENSE, THIRD-PARTY-NOTICES.txt -DestinationPath "inverso-cli-$env:VERSION-windows-x86_64.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: windows
@@ -118,6 +169,8 @@ jobs:
     runs-on: macos-latest
     env:
       VERSION: ${{ needs.check.outputs.version }}
+      # Same as LSMinimumSystemVersion in packaging/macos/Info.plist, for both architectures.
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
@@ -136,6 +189,8 @@ jobs:
             lipo -create -output "universal/$bin" \
               "target/aarch64-apple-darwin/release/$bin" \
               "target/x86_64-apple-darwin/release/$bin"
+            lipo "universal/$bin" -verify_arch x86_64 arm64
+            lipo -info "universal/$bin"
           done
       - name: Make and sign Inverso.app
         shell: bash
@@ -143,8 +198,10 @@ jobs:
           app=Inverso.app/Contents
           mkdir -p "$app/MacOS" "$app/Resources"
           cp universal/inverso "$app/MacOS/inverso"
+          cp LICENSE THIRD-PARTY-NOTICES.txt "$app/Resources/"
           # Bundle versions must be numbers only, so drop the pre-release suffix.
           sed "s/@VERSION@/${VERSION%%-*}/g" packaging/macos/Info.plist > "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
           iconset=Inverso.iconset
           mkdir "$iconset"
           for size in 16 32 128 256; do
@@ -155,8 +212,10 @@ jobs:
           cp icon/io.github.MedaiP90.Inverso.png "$iconset/icon_512x512.png"
           iconutil -c icns "$iconset" -o "$app/Resources/Inverso.icns"
           # Ad-hoc signature: no Developer ID, but arm64 binaries do not run without a signature.
+          # There is no hardened runtime and no notarization (no paid Apple Developer account),
+          # so Gatekeeper blocks the first start; README.md tells users how to open the app.
           codesign --force --deep -s - Inverso.app
-          codesign --verify --deep --strict Inverso.app
+          codesign --verify --deep --strict --verbose=2 Inverso.app
           codesign --force -s - universal/inverso-cli
       - name: Make the DMG
         shell: bash
@@ -167,7 +226,7 @@ jobs:
           hdiutil create -volname Inverso -srcfolder dmg -format UDZO -ov "Inverso-$VERSION-universal.dmg"
       - name: Archive the CLI
         shell: bash
-        run: tar -czf "inverso-cli-$VERSION-macos-universal.tar.gz" -C universal inverso-cli
+        run: tar -czf "inverso-cli-$VERSION-macos-universal.tar.gz" -C universal inverso-cli -C .. LICENSE THIRD-PARTY-NOTICES.txt
       - uses: actions/upload-artifact@v7
         with:
           name: macos
@@ -181,9 +240,17 @@ jobs:
     # A manual run is a dry run: it builds the packages but does not publish them.
     if: github.event_name == 'push'
     runs-on: ubuntu-22.04
+    # Only tag workflows can use this environment (repository settings, docs/RELEASING.md).
+    # It holds no secrets yet: it is the place for the signing secrets of a later version.
+    environment: release
     permissions:
       contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      PRERELEASE: ${{ needs.check.outputs.prerelease }}
+      README_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/README.md
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -194,19 +261,32 @@ jobs:
       - name: Write the release notes
         shell: bash
         run: |
-          if [ "${{ needs.check.outputs.prerelease }}" = "true" ]; then
-            {
-              echo "This is a test version. Do not use it for important work."
+          {
+            if [ "$PRERELEASE" = "true" ]; then
+              echo "> [!WARNING]"
+              echo "> This is a test version (pre-release). Do not use it for important work."
               echo
-              echo "The packages are not signed: the macOS app has an ad-hoc signature only, and the Windows MSI has no signature."
-              echo "Your system can show a warning when you open them."
-            } > notes.md
-          else
-            echo "Inverso ${{ needs.check.outputs.version }}" > notes.md
-          fi
+            fi
+            python3 scripts/changelog_section.py CHANGELOG.md "$VERSION"
+            echo
+            echo "## Install"
+            echo
+            echo "The Windows and macOS packages are not signed, so your system shows a warning when you open them."
+            echo
+            echo "- Windows: the MSI has no signature. If SmartScreen shows \"Windows protected your PC\", click \"More info\", then \"Run anyway\". See [Install on Windows]($README_URL#install-on-windows)."
+            echo "- macOS: the app has an ad-hoc signature only and is not notarized. See [Install on macOS]($README_URL#install-on-macos)."
+            echo
+            echo "## SHA256SUMS"
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > notes.md
       - uses: softprops/action-gh-release@v3
         with:
           prerelease: ${{ needs.check.outputs.prerelease }}
+          # Pre-releases never replace the "latest" release.
+          make_latest: ${{ needs.check.outputs.prerelease == 'true' && 'false' || 'true' }}
           body_path: notes.md
           files: dist/*
           fail_on_unmatched_files: true

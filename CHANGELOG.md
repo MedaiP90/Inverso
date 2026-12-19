@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-19
+
+First stable release of Inverso.
+
+Inverso converts film negatives to positives. You scan the film with a
+digital camera. Then Inverso processes the full roll. For each frame, the
+app does these steps:
+
+- It straightens the frame and crops the film borders.
+- It converts the negative to a positive.
+- It removes dust spots, hairs, and scratches.
+- It sets the orientation of the photo.
+
+The app compares each frame with the full roll. If a frame is very
+different, the app marks it with a "Check" badge. You review only these
+frames. You can correct the crop, the film base color, the levels, the tone
+curve, the dust mask, the exposure, and the white balance. You can apply a
+correction to one frame or to the full roll. The app never changes your
+scans: it keeps all settings in a project file next to the scans.
+
+Inverso supports:
+
+- C-41 color negatives, black-and-white negatives, and E-6 slides.
+- 35mm and 120 film (6x4.5, 6x6, 6x7, 6x9).
+- RAW, DNG, TIFF, and JPEG scans.
+- Export to TIFF and PNG (8 or 16 bits) and JPEG, in sRGB, Display P3,
+  Adobe RGB, or ProPhoto.
+- Analog metadata (camera, lens, film, ISO, lab, author) in the exported
+  files.
+- Optional GPU processing, and a command-line tool (`inverso-cli`).
+
+Changes since 0.5.0-beta.1:
+
+### Added
+
+- "About Inverso" dialog (Settings → About): the version, the license, the
+  repository link, and the licenses of the third-party software and fonts.
+- All packages contain `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
+- Linux: the AppImage has the full icon set, the project file type, and
+  update information for AppImageUpdate.
+- macOS: one universal app for Intel and Apple Silicon. Inverso shows in
+  "Open With" for `.toml` files.
+- Right click and drag pans the frame view in the dust repair mode.
+- The release notes contain the install notes and the checksums of all files.
+
+### Changed
+
+- `README.md`: install steps for each system, a quick start, the file
+  locations, the known limitations, and how to report a bug.
+- Windows: the MSI installs Inverso for your user only, with no admin
+  rights. It shows the license, adds a Start Menu shortcut, and adds
+  Inverso to "Open with" for `.toml` project files. A newer test version
+  now replaces an older one.
+
 ## [0.5.0-beta.1] - 2026-12-19
 
 Optional GPU processing, analog roll metadata in the exported files, and
@@ -327,7 +381,8 @@ Packages are not signed. On macOS they are ad-hoc signed only.
 - File drag and drop does not work on native Wayland.
 - Only C-41 color negatives in 35 mm format.
 
-[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v0.5.0-beta.1...HEAD
+[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/MedaiP90/Inverso/compare/v0.5.0-beta.1...v1.0.0
 [0.5.0-beta.1]: https://github.com/MedaiP90/Inverso/compare/v0.4.0-alpha.1...v0.5.0-beta.1
 [0.4.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.3.0-alpha.1...v0.4.0-alpha.1
 [0.3.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.2.0-alpha.1...v0.3.0-alpha.1

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tools/*"]
 
 [workspace.package]
-version = "0.5.0-beta.1"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
@@ -62,8 +62,7 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 
 [workspace.lints.cargo]
-# shortcut: some pinned versions have no user yet; set back to "warn" when every workspace dependency is used.
-unused_workspace_dependencies = "allow"
+unused_workspace_dependencies = "warn"
 
 # Debug builds of the image code are too slow to use the app (a RAW decode
 # takes about 10 s instead of 1 s). Dependencies are built once, so full
