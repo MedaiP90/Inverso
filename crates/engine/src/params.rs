@@ -138,7 +138,7 @@ fn offset_crop((rect, angle): (NormRect, f32), offset: CropOffset) -> (NormRect,
 #[cfg(test)]
 mod tests {
     use inverso_core::DensityRange;
-    use inverso_detect::{ConfidenceFactors, FrameGeometry};
+    use inverso_detect::FrameGeometry;
     use inverso_project::{FilmFormat, FilmType};
 
     use super::*;
@@ -152,25 +152,6 @@ mod tests {
         }
     }
 
-    fn detected(crop: NormRect, angle_deg: f32) -> FrameGeometry {
-        FrameGeometry {
-            angle_deg,
-            quad: [[0.0; 2]; 4],
-            crop,
-            confidence: 1.0,
-            confidence_factors: ConfidenceFactors {
-                edge_strength: 1.0,
-                edge_coverage: 1.0,
-                aspect_ratio: 1.0,
-                parallel_sides: 1.0,
-                holder_limited: 1.0,
-                weak_sides: 1.0,
-            },
-            flags: Vec::new(),
-            fallback_sides: Vec::new(),
-        }
-    }
-
     /// Frame 0 is detected, frame 1 is not.
     fn roll() -> Roll {
         let mut roll = Roll::new(
@@ -178,7 +159,7 @@ mod tests {
             FilmFormat::Mm35,
             vec![Frame::new(1, "1.raf"), Frame::new(2, "2.raf")],
         );
-        roll.frames[0].geometry = Some(detected(rect(0.1, 0.1, 0.8, 0.7), 0.2));
+        roll.frames[0].geometry = Some(FrameGeometry::for_test(rect(0.1, 0.1, 0.8, 0.7), 0.2));
         roll
     }
 

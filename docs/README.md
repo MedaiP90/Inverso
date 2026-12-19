@@ -326,7 +326,8 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 
 - [x] [M8b-01 Remove dead code](prompts/m8b-cleanup/01-dead-code.md) — `menu_separator()` and the read-only mode of `CropOverlay` removed; `unused_workspace_dependencies` is back at `"warn"` (no unused dependency). Clippy found no more dead code. Tests ran on Linux only.
 - [x] [M8b-02 One loader for the TOML config files](prompts/m8b-cleanup/02-shared-config-loader.md) — D-193. Tests ran on Linux only.
-- [x] [M8b-03 Remove copies of small math helpers](prompts/m8b-cleanup/03-small-helper-duplicates.md) — `inverso_core::image::neighbors` is now public. Open: the `MAD_TO_SIGMA` constant still has private copies in `core/film_base.rs`, `retouch/inpaint.rs`, and `retouch/detect/trace.rs`. Tests ran on Linux only.
+- [x] [M8b-03 Remove copies of small math helpers](prompts/m8b-cleanup/03-small-helper-duplicates.md) — `inverso_core::image::neighbors` is now public. The private copies of `MAD_TO_SIGMA` and two inline copies of `median_of` (`retouch/inpaint.rs`, `retouch/detect/background.rs`) use the `core` ones now. The two medians that average the middle pair (`detect/consensus.rs`, `core/film_base.rs`) stay: they give other values. Tests ran on Linux only.
+  - Optional items of the cleanup report (user choices): `inverso_detect::FrameGeometry::for_test` (new `test-utils` feature) replaces the dummy geometry builders of the engine, app, and metrics tests (the full fixture in `project/file.rs` stays); the frame view tests open the screen with one `open(roll, frame)` helper; the test modules of `frame_view.rs`, `app.rs`, and `gpu/src/defects.rs` moved to a sibling `tests.rs` (no split by concern). `Arc<Roll>` is not needed: a `Roll` clone takes 1–4 µs on the real 6- and 33-frame projects (release build).
 
 ### M9 — Distribution
 

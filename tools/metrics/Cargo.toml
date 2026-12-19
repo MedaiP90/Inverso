@@ -25,5 +25,8 @@ serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[dev-dependencies]
+inverso-engine = { path = "../../crates/engine", features = ["test-utils"] }
+
 [lints]
 workspace = true

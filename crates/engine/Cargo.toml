@@ -12,7 +12,7 @@ publish = false
 # Lets `Engine::detect_roll` write the debug images of the detection.
 debug-images = ["inverso-detect/debug-images"]
 # Exposes helpers for the tests of other crates.
-test-utils = []
+test-utils = ["inverso-detect/test-utils"]
 
 [dependencies]
 inverso-core = { path = "../core" }
@@ -30,6 +30,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 inverso-core = { path = "../core", features = ["test-utils"] }
+inverso-detect = { path = "../detect", features = ["test-utils"] }
 inverso-retouch = { path = "../retouch", features = ["test-utils"] }
 tiff.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }

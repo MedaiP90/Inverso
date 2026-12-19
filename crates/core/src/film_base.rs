@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::channels::PerChannel;
 use crate::image::{CHANNELS, LinearImage};
 use crate::resample::{NormRect, crop_rotate};
+use crate::robust::MAD_TO_SIGMA;
 
 /// Default per-channel percentile of a frame when the user gives no base
 /// rectangle. The film base is the brightest area of a negative; a value
@@ -14,10 +15,6 @@ pub const DEFAULT_BASE_PERCENTILE: f64 = 0.995;
 /// A frame is an outlier when a channel is farther than this many robust
 /// standard deviations from the roll median.
 const OUTLIER_SIGMAS: f32 = 3.0;
-
-/// Converts the median absolute deviation to a standard deviation for
-/// normally distributed values.
-const MAD_TO_SIGMA: f32 = 1.4826;
 
 /// Smallest outlier tolerance, relative to the median. Without it, a roll
 /// of nearly equal frames has a MAD near zero and loses good frames.

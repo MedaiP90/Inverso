@@ -14,6 +14,7 @@ use super::params::DetectParams;
 use super::plane::Plane;
 use super::regions::Region;
 use crate::components::Run;
+use inverso_core::MAD_TO_SIGMA;
 
 /// Largest z of one pixel in the means of the tracer, so that a dust spot
 /// or a strong image edge on the path does not carry a step.
@@ -43,10 +44,6 @@ const BACKGROUND_SPACING_PX: f32 = 4.0;
 /// Smallest robust spread of the background means, so that a flat
 /// background does not accept noise.
 const MIN_SPREAD: f32 = 0.05;
-
-/// Factor from the median absolute deviation to the standard deviation of
-/// a normal distribution.
-const MAD_TO_SIGMA: f32 = 1.4826;
 
 /// Point or direction in full-resolution pixel coordinates.
 #[derive(Copy, Clone, Debug, PartialEq)]
