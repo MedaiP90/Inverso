@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use iced::Task;
 use inverso_engine::{ExportPresets, Film, PRINT_ENGINE, Paper, films, papers};
 use inverso_project::{
-    FringeRemoval, LoadedSession, PrintEngine, PrintSession, ProjectError, Roll,
+    FringeRemoval, LoadedSession, PrintEngine, PrintOverrides, PrintSession, ProjectError, Roll,
 };
 
 use crate::edit::{Command, Turn};
@@ -182,13 +182,18 @@ pub enum Action<M> {
     /// Apply one step of a drag of a fringe removal slider; see
     /// [`Action::DragEnd`].
     DragFringeRemoval(FringeRemoval),
-    /// Copy the overrides of the frame at this index.
+    /// Set these values of the open session as one undo step.
+    SetSessionValues(PrintOverrides),
+    /// Apply one step of a drag of these session values; see
+    /// [`Action::DragEnd`].
+    DragSessionValues(PrintOverrides),
+    /// Copy the overrides of the frame or the photo at this index.
     CopySettings(usize),
-    /// Paste the copied overrides to the frames at these indices.
+    /// Paste the copied overrides to the frames or the photos at these indices.
     PasteSettings(Vec<usize>),
-    /// Clear the overrides of the frames at these indices.
+    /// Clear the overrides of the frames or the photos at these indices.
     ResetFrames(Vec<usize>),
-    /// Change the orientation of the frames at these indices.
+    /// Change the orientation of the frames or the photos at these indices.
     Orient(Vec<usize>, Turn),
     /// Ask the user `question`, then apply the command that `build` makes
     /// from the roll and the frame at `frame`. The command is made after the
@@ -231,6 +236,8 @@ impl<M: Send + 'static> Action<M> {
             Self::MeasureLens => Action::MeasureLens,
             Self::SetFringeRemoval(value) => Action::SetFringeRemoval(value),
             Self::DragFringeRemoval(value) => Action::DragFringeRemoval(value),
+            Self::SetSessionValues(values) => Action::SetSessionValues(values),
+            Self::DragSessionValues(values) => Action::DragSessionValues(values),
             Self::CopySettings(frame) => Action::CopySettings(frame),
             Self::PasteSettings(frames) => Action::PasteSettings(frames),
             Self::ResetFrames(frames) => Action::ResetFrames(frames),

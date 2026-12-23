@@ -13,12 +13,16 @@ use iced::keyboard::Key;
 use iced::widget::{button, column, container, image, row, stack, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
 use inverso_core::ColorShift;
-use inverso_engine::{Backend, Engine, ExportPresets, GpuMode, GpuNotice, PRINT_ENGINE};
+use inverso_engine::{
+    Backend, Engine, ExportPresets, GpuMode, GpuNotice, PRINT_ENGINE, SessionEngine,
+};
 use inverso_project::{
-    FileKind, FrameOverrides, FringeRemoval, LoadedSession, Roll, RollMetadata, file_kind,
+    FileKind, FrameOverrides, FringeRemoval, LoadedSession, PrintOverrides, PrintSession, Roll,
+    RollMetadata, file_kind,
 };
 
-use crate::edit::{Command, History, Turn};
+use crate::edit::{Command, Turn};
+use crate::history::History;
 use crate::presets::Presets;
 use crate::preview::orient_handle;
 use crate::screens::{
@@ -26,6 +30,7 @@ use crate::screens::{
     error_text, export, frame_view, load_session, presets, print_import, roll_grid, roll_settings,
     session_grid, settings, welcome,
 };
+use crate::session_edit::SessionCommand;
 use crate::settings::{Settings, WindowSize};
 use crate::theme::{self, amber};
 use crate::widgets::renderer_probe;
@@ -90,10 +95,10 @@ pub struct State {
     before_loading: Option<Box<print_import::State>>,
     /// The roll grid while the frame view shows, so the selection stays.
     before_frame_view: Option<Box<roll_grid::State>>,
-    /// Thumbnails of the open roll, by frame index. A stale thumbnail stays
+    /// Thumbnails of the open roll or session, by index. A stale thumbnail stays
     /// until its new render is ready.
     thumbnails: HashMap<usize, image::Handle>,
-    /// Frames whose thumbnail is older than the roll: the edit generation
+    /// Images whose thumbnail is older than the open document: the edit generation
     /// of the last change of each.
     stale: HashMap<usize, u64>,
     /// Increases with each edit. Only the last edit of a quick series
@@ -104,9 +109,16 @@ pub struct State {
     /// Stops the running measurement of the lens and drops its result.
     lens_cancel: Arc<AtomicBool>,
     /// Undo and redo of the edits of the open roll.
-    history: History,
-    /// Overrides that "Copy settings" copied.
+    history: History<Command>,
+    /// Undo and redo of the edits of the open session.
+    session_history: History<SessionCommand>,
+    /// Overrides that "Copy settings" copied from a frame of a roll.
     clipboard: Option<FrameOverrides>,
+    /// Changes that "Copy settings" copied from a photo of a session.
+    print_clipboard: Option<PrintOverrides>,
+    /// Keeps the measured exposure of each photo, so a new thumbnail does not
+    /// measure it again.
+    session_engine: SessionEngine,
     /// Frames that failed in the last analysis: index and error text.
     frame_errors: Vec<(usize, String)>,
     /// Size of the window in logical pixels. The roll grid fits its columns
@@ -263,7 +275,10 @@ impl State {
             rerender_cancel: Arc::default(),
             lens_cancel: Arc::default(),
             history: History::default(),
+            session_history: History::default(),
             clipboard: None,
+            print_clipboard: None,
+            session_engine: SessionEngine::default(),
             frame_errors: Vec::new(),
             window_size,
             unsaved: false,
@@ -421,6 +436,8 @@ impl State {
             (Screen::FrameView(_), Message::Orient(turn)) => {
                 return self.update(Message::FrameView(frame_view::Message::Orient(turn)));
             }
+            (Screen::SessionGrid(_), Message::Undo) => return self.edit_session(History::undo),
+            (Screen::SessionGrid(_), Message::Redo) => return self.edit_session(History::redo),
             (_, Message::Undo) => return self.edit(History::undo),
             (_, Message::Redo) => return self.edit(History::redo),
             (_, Message::ApplyToRollAnswered(frame, build, yes)) => {
@@ -433,7 +450,8 @@ impl State {
                 });
             }
             (_, Message::RenderStale(generation)) => {
-                if generation != self.edit_generation {
+                // The end of a drag of a session value starts the render.
+                if generation != self.edit_generation || self.session_history.is_dragging() {
                     return Task::none();
                 }
                 return self.rerender_stale();
@@ -582,12 +600,14 @@ impl State {
         }
     }
 
-    /// The edit shortcuts, on the screens that edit the roll.
+    /// The edit shortcuts, on the screens that edit the roll or the session.
     fn edit_keys(&self) -> Subscription<Message> {
         match self.screen {
             // The metadata dialog of the grid takes the keys for its text fields.
             Screen::RollGrid(ref grid) if grid.is_editing_metadata() => Subscription::none(),
-            Screen::RollGrid(_) | Screen::FrameView(_) => event::listen_with(edit_key),
+            Screen::RollGrid(_) | Screen::FrameView(_) | Screen::SessionGrid(_) => {
+                event::listen_with(edit_key)
+            }
             _ => Subscription::none(),
         }
     }
@@ -639,7 +659,19 @@ impl State {
             Action::Drag(command) => {
                 return self.edit(|history, roll| history.drag(roll, command));
             }
-            Action::DragEnd => self.history.end_drag(),
+            Action::DragEnd => return self.end_drag(),
+            Action::SetSessionValues(values) => {
+                return self.edit_session(|history, session| {
+                    let command = SessionCommand::set(session, &values);
+                    history.apply(session, command)
+                });
+            }
+            Action::DragSessionValues(values) => {
+                return self.edit_session(|history, session| {
+                    let command = SessionCommand::set(session, &values);
+                    history.drag(session, command)
+                });
+            }
             Action::MeasureLens => return self.measure_lens(),
             Action::SetFringeRemoval(value) => {
                 return self.edit(|history, roll| {
@@ -653,33 +685,20 @@ impl State {
                     history.drag(roll, command)
                 });
             }
-            Action::CopySettings(frame) => {
-                self.clipboard = self
-                    .project()
-                    .and_then(|project| project.roll.frames.get(frame))
-                    .map(|frame| frame.overrides.clone());
+            Action::CopySettings(index) => self.copy_settings(index),
+            Action::PasteSettings(images) => return self.paste_settings(images),
+            Action::ResetFrames(images) => {
+                return self.edit_images(
+                    |roll| Command::reset(roll, images.iter().copied()),
+                    |session| SessionCommand::reset(session, images.iter().copied()),
+                );
             }
-            Action::PasteSettings(frames) => {
-                let Some(copied) = self.clipboard.clone() else {
-                    return Task::none();
-                };
-                return self.edit(|history, roll| {
-                    let command = Command::paste(roll, frames, &copied);
-                    history.apply(roll, command)
-                });
-            }
-            Action::ResetFrames(frames) => {
-                return self.edit(|history, roll| {
-                    let command = Command::reset(roll, frames);
-                    history.apply(roll, command)
-                });
-            }
-            Action::Orient(frames, turn) => {
-                let edit = self.edit(|history, roll| {
-                    let command = Command::orient(roll, frames.iter().copied(), turn);
-                    history.apply(roll, command)
-                });
-                self.turn_previews(&frames, turn);
+            Action::Orient(images, turn) => {
+                let edit = self.edit_images(
+                    |roll| Command::orient(roll, images.iter().copied(), turn),
+                    |session| SessionCommand::orient(session, images.iter().copied(), turn),
+                );
+                self.turn_previews(&images, turn);
                 return edit;
             }
             Action::ApplyToRoll {
@@ -693,6 +712,57 @@ impl State {
             }
         }
         Task::none()
+    }
+
+    /// Copies the changes of the frame or the photo at `index`.
+    fn copy_settings(&mut self, index: usize) {
+        match &self.document {
+            Some(Document::Roll(project)) => {
+                let frame = project.roll.frames.get(index);
+                self.clipboard = frame.map(|frame| frame.overrides.clone());
+            }
+            Some(Document::Session(project)) => {
+                let photo = project.session.photos.get(index);
+                self.print_clipboard = photo.map(|photo| photo.overrides.clone());
+            }
+            None => {}
+        }
+    }
+
+    /// Pastes the copied changes to the frames or the photos at `images`.
+    fn paste_settings(&mut self, images: Vec<usize>) -> Task<Message> {
+        let copied = self.clipboard.clone();
+        let copied_print = self.print_clipboard.clone();
+        match &self.document {
+            Some(Document::Roll(_)) => self.edit(|history, roll| {
+                let command = Command::paste(roll, images, &copied?);
+                history.apply(roll, command)
+            }),
+            Some(Document::Session(_)) => self.edit_session(|history, session| {
+                let command = SessionCommand::paste(session, images, &copied_print?);
+                history.apply(session, command)
+            }),
+            None => Task::none(),
+        }
+    }
+
+    /// Applies the command for the open document as one undo step.
+    fn edit_images(
+        &mut self,
+        for_roll: impl FnOnce(&Roll) -> Command,
+        for_session: impl FnOnce(&PrintSession) -> SessionCommand,
+    ) -> Task<Message> {
+        match &self.document {
+            Some(Document::Roll(_)) => self.edit(|history, roll| {
+                let command = for_roll(roll);
+                history.apply(roll, command)
+            }),
+            Some(Document::Session(_)) => self.edit_session(|history, session| {
+                let command = for_session(session);
+                history.apply(session, command)
+            }),
+            None => Task::none(),
+        }
     }
 
     /// Keeps `project` and runs its analysis. The roll settings form is kept
@@ -715,7 +785,8 @@ impl State {
     /// Keeps the new session `project` and loads its photos. The dialog is kept
     /// for a cancel.
     fn start_session(&mut self, project: SessionProject) -> Task<Message> {
-        let load = analysis::State::import_photos(project.session.clone());
+        let load =
+            analysis::State::import_photos(project.session.clone(), self.session_engine.clone());
         let (previous, task) = self.keep_session(project, load);
         self.before_loading = match previous {
             Screen::PrintImport(form, _) => Some(form),
@@ -737,7 +808,7 @@ impl State {
                  uses {PRINT_ENGINE}. The next save writes the present version."
             )
         });
-        let load = analysis::State::open_session(session.clone());
+        let load = analysis::State::open_session(session.clone(), self.session_engine.clone());
         self.before_loading = None;
         let (_, task) = self.keep_session(SessionProject { session, file }, load);
         task
@@ -764,6 +835,7 @@ impl State {
         self.lens_cancel.store(true, Ordering::Relaxed);
         self.rerender_cancel.store(true, Ordering::Relaxed);
         self.history.clear();
+        self.session_history.clear();
         self.stale.clear();
         self.thumbnails.clear();
         self.frame_errors.clear();
@@ -780,6 +852,7 @@ impl State {
             return Task::none();
         };
         let is_new = !project.file.exists();
+        self.thumbnails = thumbnails.ready.iter().cloned().collect();
         let grid = session_grid::State::new(project, thumbnails, self.window_size.width);
         self.screen = Screen::SessionGrid(grid);
         if is_new {
@@ -860,7 +933,7 @@ impl State {
     /// removal, so its change does not render them.
     fn edit(
         &mut self,
-        change: impl FnOnce(&mut History, &mut Roll) -> Option<Vec<usize>>,
+        change: impl FnOnce(&mut History<Command>, &mut Roll) -> Option<Vec<usize>>,
     ) -> Task<Message> {
         let Some(Document::Roll(project)) = &mut self.document else {
             return Task::none();
@@ -897,13 +970,55 @@ impl State {
         if fringe_removal != old_fringe_removal {
             return Task::batch([preview, self.document_changed()]);
         }
-        self.edit_generation += 1;
+        let rerender = self.mark_stale(&affected);
+        Task::batch([preview, rerender, self.document_changed()])
+    }
+
+    /// Runs `change` on the history and the open session, as [`Self::edit`]
+    /// does for a roll.
+    fn edit_session(
+        &mut self,
+        change: impl FnOnce(&mut History<SessionCommand>, &mut PrintSession) -> Option<Vec<usize>>,
+    ) -> Task<Message> {
+        let Some(Document::Session(project)) = &mut self.document else {
+            return Task::none();
+        };
+        let Some(affected) = change(&mut self.session_history, &mut project.session) else {
+            return Task::none();
+        };
+        let rerender = self.mark_stale(&affected);
+        Task::batch([rerender, self.document_changed()])
+    }
+
+    /// Ends the drag of a slider or a handle. The thumbnails of a session wait
+    /// for this.
+    fn end_drag(&mut self) -> Task<Message> {
+        self.history.end_drag();
+        if !self.session_history.is_dragging() {
+            return Task::none();
+        }
+        self.session_history.end_drag();
+        self.schedule_rerender()
+    }
+
+    /// Marks the thumbnails of `images` as older than the document and renders
+    /// them after a delay.
+    fn mark_stale(&mut self, images: &[usize]) -> Task<Message> {
+        if images.is_empty() {
+            return Task::none();
+        }
+        let rerender = self.schedule_rerender();
         let generation = self.edit_generation;
         self.stale
-            .extend(affected.iter().map(|&frame| (frame, generation)));
-        let rerender =
-            Task::future(delay(RERENDER_DELAY)).map(move |()| Message::RenderStale(generation));
-        Task::batch([preview, rerender, self.document_changed()])
+            .extend(images.iter().map(|&image| (image, generation)));
+        rerender
+    }
+
+    /// Renders the stale thumbnails after [`RERENDER_DELAY`] without edits.
+    fn schedule_rerender(&mut self) -> Task<Message> {
+        self.edit_generation += 1;
+        let generation = self.edit_generation;
+        Task::future(delay(RERENDER_DELAY)).map(move |()| Message::RenderStale(generation))
     }
 
     /// Measures the color shift of the scanning lens on its own thread,
@@ -975,25 +1090,36 @@ impl State {
 
     /// Renders the stale thumbnails again. A render that still runs stops.
     fn rerender_stale(&mut self) -> Task<Message> {
-        let Some(Document::Roll(project)) = &self.document else {
+        let Some(document) = &self.document else {
             return Task::none();
         };
         self.rerender_cancel.store(true, Ordering::Relaxed);
         self.rerender_cancel = Arc::default();
-        let mut frames: Vec<(usize, u64)> = self.stale.iter().map(|(&f, &g)| (f, g)).collect();
-        frames.sort_unstable();
-        let stream = analysis::rerender_thumbnails(
-            project.roll.clone(),
-            frames,
-            self.engine(),
-            Arc::clone(&self.rerender_cancel),
-        );
-        Task::run(stream, Message::ThumbnailRendered)
+        let cancel = Arc::clone(&self.rerender_cancel);
+        let mut images: Vec<(usize, u64)> = self.stale.iter().map(|(&i, &g)| (i, g)).collect();
+        images.sort_unstable();
+        match document {
+            Document::Roll(project) => {
+                let roll = project.roll.clone();
+                let stream = analysis::rerender_thumbnails(roll, images, self.engine(), cancel);
+                Task::run(stream, Message::ThumbnailRendered)
+            }
+            Document::Session(project) => {
+                let (session, engine) = (project.session.clone(), self.session_engine.clone());
+                let stream = analysis::rerender_photos(session, images, engine, cancel);
+                Task::run(stream, Message::ThumbnailRendered)
+            }
+        }
     }
 
     /// Shows a new thumbnail. The frame stays stale if it changed again
     /// after the render started.
     fn thumbnail_rendered(&mut self, (frame, generation, result): analysis::Rerendered) {
+        // A late result of a stopped render: the thumbnail on screen is newer, or
+        // it belongs to another document.
+        if !self.stale.contains_key(&frame) {
+            return;
+        }
         let thumbnail = match result {
             Ok(thumbnail) => thumbnail,
             Err(error) => {
@@ -1030,6 +1156,9 @@ impl State {
         }
         if let Screen::FrameView(view) = &mut self.screen {
             view.set_thumbnail(frame, thumbnail.clone());
+        }
+        if let Screen::SessionGrid(grid) = &mut self.screen {
+            grid.set_thumbnail(frame, thumbnail.clone());
         }
         self.thumbnails.insert(frame, thumbnail);
     }

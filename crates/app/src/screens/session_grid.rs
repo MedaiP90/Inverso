@@ -78,6 +78,13 @@ impl State {
         self.tile_width = tile_width(window_width);
     }
 
+    /// Shows a new thumbnail of the photo at `index`.
+    pub fn set_thumbnail(&mut self, index: usize, thumbnail: image::Handle) {
+        if let Some(tile) = self.tiles.get_mut(index) {
+            tile.thumbnail = Ok(thumbnail);
+        }
+    }
+
     /// The errors of the photos that did not load, by file name.
     pub fn failures(&self) -> impl Iterator<Item = (&str, &str)> {
         self.tiles.iter().filter_map(|tile| {

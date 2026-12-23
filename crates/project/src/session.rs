@@ -92,7 +92,7 @@ impl PrintOverrides {
     }
 
     /// `settings` with these changes.
-    fn applied_to(&self, settings: &SessionSettings) -> SessionSettings {
+    pub fn applied_to(&self, settings: &SessionSettings) -> SessionSettings {
         let print = &settings.print;
         SessionSettings {
             print: PrintSettings {

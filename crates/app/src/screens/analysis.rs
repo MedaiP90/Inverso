@@ -157,19 +157,27 @@ impl State {
 
     /// Loads the photos of the new `session` in the background and renders
     /// their thumbnails.
-    pub fn import_photos(session: PrintSession) -> (Self, Task<Message>) {
-        Self::load_photos(session, Work::ImportPhotos)
+    pub fn import_photos(session: PrintSession, engine: SessionEngine) -> (Self, Task<Message>) {
+        Self::load_photos(session, engine, Work::ImportPhotos)
     }
 
     /// Loads the photos of an opened `session` as
     /// [`State::import_photos`] does.
-    pub fn open_session(session: PrintSession) -> (Self, Task<Message>) {
-        Self::load_photos(session, Work::OpenSession)
+    pub fn open_session(session: PrintSession, engine: SessionEngine) -> (Self, Task<Message>) {
+        Self::load_photos(session, engine, Work::OpenSession)
     }
 
-    fn load_photos(session: PrintSession, work: Work) -> (Self, Task<Message>) {
+    fn load_photos(
+        session: PrintSession,
+        engine: SessionEngine,
+        work: Work,
+    ) -> (Self, Task<Message>) {
         let cancel = Arc::new(AtomicBool::new(false));
-        Self::run(render_photos(session, Arc::clone(&cancel)), cancel, work)
+        Self::run(
+            render_photos(session, engine, Arc::clone(&cancel)),
+            cancel,
+            work,
+        )
     }
 
     fn run(
@@ -300,12 +308,16 @@ pub fn render_thumbnails(
 /// photos at the same time. A photo that cannot render does not stop the
 /// others. The stream ends with [`Event::SessionLoaded`], or with
 /// [`Event::Done`] and an error.
-pub fn render_photos(session: PrintSession, cancel: Arc<AtomicBool>) -> impl Stream<Item = Event> {
+pub fn render_photos(
+    session: PrintSession,
+    engine: SessionEngine,
+    cancel: Arc<AtomicBool>,
+) -> impl Stream<Item = Event> {
     let (sender, receiver) = mpsc::unbounded();
     thread::spawn(move || {
         let photos: Vec<usize> = (0..session.photos.len()).collect();
         let outcome = collect_thumbnails(|on_photo| {
-            SessionEngine::default().render_thumbnails(
+            engine.render_thumbnails(
                 &session,
                 &photos,
                 THUMBNAIL_LONG_SIDE,
@@ -353,44 +365,61 @@ fn collect_thumbnails<E: std::error::Error + Send + Sync + 'static>(
     Ok(thumbnails)
 }
 
-/// A thumbnail that rendered again after an edit: the frame index, the
+/// A thumbnail that rendered again after an edit: its index, the
 /// edit generation that the render used, and the thumbnail or the error.
 pub type Rerendered = (usize, u64, Result<image::Handle, String>);
 
 /// Renders the thumbnails of `frames` (frame index and edit generation)
-/// again with `engine` on its own thread, several frames at the same time.
-/// Each thumbnail comes as soon as it is ready. A set `cancel` stops it
-/// before the next frame.
+/// again with `engine`, several frames at the same time.
 pub fn rerender_thumbnails(
     roll: Roll,
     frames: Vec<(usize, u64)>,
     engine: Engine,
     cancel: Arc<AtomicBool>,
 ) -> impl Stream<Item = Rerendered> {
+    rerender(frames, move |indices, on_frame| {
+        let size = THUMBNAIL_LONG_SIDE;
+        engine.render_thumbnails(&roll, indices, size, |_| {}, &cancel, on_frame)
+    })
+}
+
+/// Renders the thumbnails of `photos` (photo index and edit generation) of
+/// `session` again, as [`rerender_thumbnails`] does for a roll.
+pub fn rerender_photos(
+    session: PrintSession,
+    photos: Vec<(usize, u64)>,
+    engine: SessionEngine,
+    cancel: Arc<AtomicBool>,
+) -> impl Stream<Item = Rerendered> {
+    rerender(photos, move |indices, on_photo| {
+        let size = THUMBNAIL_LONG_SIDE;
+        engine.render_thumbnails(&session, indices, size, |_| {}, &cancel, on_photo)
+    })
+}
+
+/// Runs `render` for `images` on its own thread. Each thumbnail comes as soon
+/// as it is ready. A cancelled render stops before the next image.
+fn rerender<E: std::error::Error + Send + Sync + 'static>(
+    images: Vec<(usize, u64)>,
+    render: impl FnOnce(&[usize], OnImage<'_, E>) -> Result<(), EngineError> + Send + 'static,
+) -> impl Stream<Item = Rerendered> {
     let (sender, receiver) = mpsc::unbounded();
     thread::spawn(move || {
-        let indices: Vec<usize> = frames.iter().map(|&(index, _)| index).collect();
-        let generations: HashMap<usize, u64> = frames.iter().copied().collect();
-        let outcome = engine.render_thumbnails(
-            &roll,
-            &indices,
-            THUMBNAIL_LONG_SIDE,
-            |_| {},
-            &cancel,
-            |index, result| {
-                let thumbnail = result
-                    .map(|image| thumbnail_handle(&image))
-                    .map_err(error_text);
-                _ = sender.unbounded_send((index, generations[&index], thumbnail));
-            },
-        );
-        // An error of the whole roll, for example a flat field that cannot
+        let indices: Vec<usize> = images.iter().map(|&(index, _)| index).collect();
+        let generations: HashMap<usize, u64> = images.iter().copied().collect();
+        let outcome = render(&indices, &|index, result: Result<LinearImage, E>| {
+            let thumbnail = result
+                .map(|image| thumbnail_handle(&image))
+                .map_err(error_text);
+            _ = sender.unbounded_send((index, generations[&index], thumbnail));
+        });
+        // An error of the whole document, for example a flat field that cannot
         // be used, is the error of each thumbnail.
         match outcome {
             Ok(()) | Err(EngineError::Cancelled) => {}
             Err(error) => {
                 let error = error_text(error);
-                for (index, generation) in frames {
+                for (index, generation) in images {
                     _ = sender.unbounded_send((index, generation, Err(error.clone())));
                 }
             }
@@ -540,9 +569,17 @@ mod tests {
         let photos = [dir.join("missing.raf"), png].map(SessionPhoto::new);
         let session = PrintSession::new(PRINT_ENGINE, photos.to_vec());
 
-        let events: Vec<Event> = block_on(render_photos(session.clone(), Arc::default()).collect());
-        let cancelled: Vec<Event> =
-            block_on(render_photos(session, Arc::new(AtomicBool::new(true))).collect());
+        let events: Vec<Event> = block_on(
+            render_photos(session.clone(), SessionEngine::default(), Arc::default()).collect(),
+        );
+        let cancelled: Vec<Event> = block_on(
+            render_photos(
+                session,
+                SessionEngine::default(),
+                Arc::new(AtomicBool::new(true)),
+            )
+            .collect(),
+        );
 
         let Some(Event::SessionLoaded(thumbnails)) = events.last() else {
             panic!("the stream must end with the photos: {events:?}");

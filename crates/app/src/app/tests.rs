@@ -1,7 +1,8 @@
 use inverso_core::{DensityRange, EndPoints, FilmBase, NegativeParams};
 use inverso_engine::{PRINT_ENGINE, SourceKind};
 use inverso_project::{
-    FilmFormat, FilmType, Frame, Orientation, PrintSession, Roll, SESSION_FILE_NAME, SessionPhoto,
+    FilmFormat, FilmType, Frame, Orientation, PrintOverrides, PrintSession, Roll,
+    SESSION_FILE_NAME, SessionPhoto,
 };
 
 use super::*;
@@ -1010,5 +1011,107 @@ fn a_session_with_an_unknown_film_shows_an_error() {
     assert!(state.error().is_some_and(|e| e.contains("no_such_film")));
     assert!(state.session().is_none());
     assert_eq!(state.destination(), Destination::Welcome);
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+/// A state with the grid of the open session `project`.
+fn state_with_session(project: &SessionProject) -> State {
+    let mut state = loading_state(project);
+    let _ = state.update(photos_loaded());
+    state
+}
+
+fn exposure(value: f32) -> PrintOverrides {
+    PrintOverrides {
+        exposure: Some(value),
+        ..PrintOverrides::default()
+    }
+}
+
+/// Indices of the images that wait for a new thumbnail.
+fn stale(state: &State) -> Vec<usize> {
+    let mut stale: Vec<usize> = state.stale.keys().copied().collect();
+    stale.sort_unstable();
+    stale
+}
+
+#[test]
+fn a_session_edit_undoes_and_makes_only_the_changed_photos_stale() {
+    let mut project = session_project("edit");
+    let mut state = state_with_session(&project);
+    let _ = state.perform(Action::CopySettings(0));
+    let _ = state.perform(Action::SetSessionValues(exposure(0.5)));
+    assert_eq!(stale(&state), [0, 1]);
+    assert!(state.unsaved);
+
+    let _ = state.update(Message::Undo);
+    assert_eq!(state.session(), Some(&project));
+    let _ = state.update(Message::Redo);
+    project.session.settings.print.exposure = 0.5;
+    assert_eq!(state.session(), Some(&project));
+
+    state.stale.clear();
+    let _ = state.perform(Action::Orient(vec![1], Turn::Left));
+    assert_eq!(stale(&state), [1]);
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn copy_and_paste_in_a_session_do_not_use_the_roll_clipboard() {
+    let mut project = session_project("paste");
+    project.session.photos[0].overrides = exposure(1.0);
+    let mut state = open_from_recent(&project);
+    let _ = state.update(photos_loaded());
+    state.clipboard = Some(FrameOverrides::default());
+
+    let _ = state.perform(Action::PasteSettings(vec![1]));
+    assert_eq!(state.session(), Some(&project), "nothing was copied");
+    let _ = state.perform(Action::CopySettings(0));
+    let _ = state.perform(Action::PasteSettings(vec![1]));
+
+    let photos = &state.session().unwrap().session.photos;
+    assert_eq!(photos[1].overrides, exposure(1.0));
+    let _ = state.perform(Action::ResetFrames(vec![0, 1]));
+    let photos = &state.session().unwrap().session.photos;
+    assert!(photos.iter().all(|photo| photo.overrides.is_empty()));
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn session_thumbnails_render_only_after_the_drag() {
+    let project = session_project("drag");
+    let mut state = state_with_session(&project);
+    let _ = state.perform(Action::DragSessionValues(exposure(0.2)));
+    let _ = state.perform(Action::DragSessionValues(exposure(0.4)));
+    let running = Arc::clone(&state.rerender_cancel);
+
+    // The render delay ends while the user holds the slider.
+    let _ = state.update(Message::RenderStale(state.edit_generation));
+    assert!(Arc::ptr_eq(&running, &state.rerender_cancel));
+
+    let _ = state.perform(Action::DragEnd);
+    let _ = state.update(Message::RenderStale(state.edit_generation));
+    assert!(!Arc::ptr_eq(&running, &state.rerender_cancel));
+
+    let _ = state.update(Message::Undo);
+    assert_eq!(state.session(), Some(&project), "one drag is one step");
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_late_thumbnail_does_not_replace_a_newer_one() {
+    let project = session_project("late");
+    let mut state = state_with_session(&project);
+    let _ = state.perform(Action::SetSessionValues(exposure(0.5)));
+    let old = state.edit_generation;
+    let _ = state.perform(Action::SetSessionValues(exposure(1.0)));
+    let handle = || image::Handle::from_rgba(1, 1, vec![9; 4]);
+    let newest = handle();
+
+    let rendered = (0, state.edit_generation, Ok(newest.clone()));
+    let _ = state.update(Message::ThumbnailRendered(rendered));
+    let _ = state.update(Message::ThumbnailRendered((0, old, Ok(handle()))));
+
+    assert_eq!(state.thumbnail(0), Some(&newest));
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
