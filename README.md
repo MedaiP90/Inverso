@@ -57,6 +57,7 @@ You enter the data of the roll one time: camera, lens, film stock, ISO, lab, and
 - **GPU processing** (optional): Off / Auto / On. The CPU pipeline is always available as a fallback.
 - **Batch export** with file name templates and export presets.
 - **Command-line interface** (`inverso-cli`) for batch processing without the GUI.
+- **Color fringe removal** (optional) for color film: removes the chromatic aberration and the purple fringing of the scanning lens.
 - **Undo / redo** for all changes.
 
 ## Install

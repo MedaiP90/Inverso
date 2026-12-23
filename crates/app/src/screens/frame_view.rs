@@ -34,7 +34,7 @@ use crate::edit::{Command, Turn};
 use crate::preview::{encoded_to_rgba, orient_handle, to_display_rgb, to_rgba_preview};
 use crate::theme::{
     self, Icon, MONO, MUTED, icon, icon_button, menu_item, readout, section_label, tool_button,
-    wide_icon_button,
+    value_row, wide_icon_button,
 };
 use crate::widgets::curve_editor::{CurveEvent, luminance_bins};
 use crate::widgets::histogram::{Axis, HistogramEvent, Marker, Markers, Scale};
@@ -2412,16 +2412,6 @@ fn number_field<'a>(
 
 /// A labeled slider of one filmic parameter with its value. Each move
 /// sends the curve that `with` makes from the new value.
-/// A label with its value at the right.
-fn value_row<'a>(label: &'a str, value: String) -> Element<'a, Message> {
-    row![
-        text(label).size(12),
-        space::horizontal(),
-        text(value).font(MONO).size(12),
-    ]
-    .into()
-}
-
 fn filmic_slider<'a>(
     label: &'a str,
     range: std::ops::RangeInclusive<f32>,

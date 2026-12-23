@@ -212,7 +212,7 @@ The app measures the shift when the user turns the switch on for the first time,
 
 1. The user turns on "Remove color fringes".
 2. The switch is disabled and shows "Measuring the lens…" while `Engine::measure_color_shift` runs in a task.
-3. The result goes into the roll with one undoable command. The thumbnails and the frame view render again, as with each roll-level change.
+3. The result goes into the roll with one undoable command. The frame view renders again. The thumbnails do not have the fringe removal, so they do not render again (D-222).
 4. While the setting is on, two sliders show under the switch:
 
    | Slider | Range | Default | Field |

@@ -192,6 +192,8 @@ This step is a roll setting for color film. It is off by default. The design is 
 1. **Color shift.** The app measures the size difference of the red and blue images against green on at most 8 scans of the roll. The crop step corrects it, before the defect detection.
 2. **Purple fringing.** At strong edges, the color must stay between the colors of the two sides of the edge. This rule runs at full resolution, after the defect detection and before the downscale and the dust fill.
 
+The thumbnails of an analyzed roll do not have this step: a fringe is not visible at their size.
+
 ### 3.9 Orientation
 
 The app does not guess the orientation of the picture content. Only the user knows it.
@@ -241,7 +243,7 @@ The app does not guess the orientation of the picture content. Only the user kno
 - Multiple selection, to apply one correction to more than one frame.
 - A **field note** a few pixels under the selected frame, over the strips below (they do not move): the manual edits of the frame as chips (or "Automatic settings"), the reason to check the crop, errors, "Open frame", and "Copy / paste settings" and "Reset to automatic" for the selected frames. The close button or Escape clears the selection and closes the note.
 - The roll name in the top bar.
-- A side panel with the film type and format of the roll, and the editable **roll settings**: the "Show only frames to check" filter. The roll metadata will also go here.
+- A side panel with the film type and format of the roll, and the editable **roll settings**: "Flip all horizontally", the "Remove color fringes" switch (color film only) with its sliders "Purple fringing" and "Color shift" while it is on, and the "Show only frames to check" filter. The roll metadata will also go here.
 - An icon-only "App settings" button in the top bar. There is no menu.
 
 **Single-frame view**

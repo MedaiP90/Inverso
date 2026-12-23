@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removal of the color fringes of the scanning lens (chromatic aberration and
   purple fringing) on color film, with the CLI option
   `convert --remove-fringes`.
+- "Remove color fringes" switch in the side panel of the light table, for
+  color film. The app measures the scanning lens when you turn it on for the
+  first time. The sliders "Purple fringing" and "Color shift" set the amounts.
 
 ### Changed
 

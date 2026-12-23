@@ -13,11 +13,12 @@ use iced::time::{Duration, Instant};
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{
     Text, button, center, column, container, image, mouse_area, opaque, operation, row, scrollable,
-    space, stack, text, toggler, tooltip,
+    slider, space, stack, text, toggler, tooltip,
 };
 use iced::{ContentFit, Element, Fill, Subscription, window};
+use inverso_core::ColorShift;
 use inverso_engine::{DetectionFlag, FrameGeometry};
-use inverso_project::{FilmFormat, FilmType, Frame, FrameOverrides, RollMetadata};
+use inverso_project::{FilmFormat, FilmType, Frame, FrameOverrides, FringeRemoval, RollMetadata};
 
 use super::metadata_form::{self, MetadataForm};
 use super::{Action, Destination, Project, open_folder};
@@ -25,7 +26,8 @@ use crate::edit::{Command, Turn};
 use crate::presets::Presets;
 use crate::theme::{
     self, AMBER, EDGE_PRINT, Icon, LIGHT_TABLE_TEXT, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE,
-    icon, icon_button, icon_only_button, menu_item, readout, section_label, wide_icon_button,
+    icon, icon_button, icon_only_button, menu_item, readout, section_label, value_row,
+    wide_icon_button,
 };
 use crate::widgets::sprocket_band;
 
@@ -61,6 +63,8 @@ const NOTE_GAP: f32 = 6.0;
 const NOTE_MIN_WIDTH: f32 = 340.0;
 /// Width of the metadata dialog.
 const METADATA_DIALOG_WIDTH: f32 = 560.0;
+/// Step of the color fringe sliders: 1%.
+const FRINGE_STEP: f32 = 0.01;
 const GRID_ID: &str = "roll-grid";
 
 /// One frame in the grid.
@@ -141,6 +145,10 @@ pub struct State {
     menu_open: bool,
     film: FilmType,
     format: FilmFormat,
+    /// Copy of the color fringe removal of the roll, for the side panel.
+    fringe_removal: Option<FringeRemoval>,
+    /// The app measures the lens, so the fringe switch is disabled.
+    measuring_lens: bool,
     /// Copy of the roll metadata, for the side panel.
     metadata: RollMetadata,
     /// The metadata dialog with its texts; `None` while it is closed.
@@ -182,6 +190,14 @@ pub enum Message {
     Orient(Turn),
     /// Flips all frames of the roll horizontally, also the hidden ones.
     FlipRoll,
+    /// Turns the color fringe removal of the roll on or off.
+    FringeRemovalToggled(bool),
+    /// The "Purple fringing" slider moved to this strength.
+    FringeAmountChanged(f32),
+    /// The "Color shift" slider moved to this part of the measured shift.
+    ShiftAmountChanged(f32),
+    /// The user released a color fringe slider.
+    FringeSliderReleased,
     /// Opens or closes the drop-down menu of the top bar.
     MenuToggled(bool),
     /// Opens the folder of the roll in the file manager.
@@ -223,6 +239,8 @@ impl State {
             menu_open: false,
             film: project.roll.film,
             format: project.roll.format,
+            fringe_removal: project.roll.fringe_removal,
+            measuring_lens: false,
             metadata: project.roll.metadata.clone(),
             metadata_form: None,
             presets: Presets::default(),
@@ -261,6 +279,31 @@ impl State {
     /// Shows `metadata` in the side panel after a change of the roll.
     pub fn set_metadata(&mut self, metadata: &RollMetadata) {
         self.metadata.clone_from(metadata);
+    }
+
+    /// Shows the color fringe removal of the roll in the side panel.
+    pub fn set_fringe_removal(&mut self, value: Option<FringeRemoval>) {
+        self.fringe_removal = value;
+    }
+
+    /// The color fringe removal that the side panel shows.
+    pub fn fringe_removal(&self) -> Option<FringeRemoval> {
+        self.fringe_removal
+    }
+
+    /// The app measures the lens for the fringe switch.
+    pub fn is_measuring_lens(&self) -> bool {
+        self.measuring_lens
+    }
+
+    /// Turns the fringe switch on again after the measurement of the lens.
+    pub fn end_lens_measurement(&mut self) {
+        self.measuring_lens = false;
+    }
+
+    /// A B&W print has no color, so its roll has no fringe switch.
+    fn has_fringe_switch(&self) -> bool {
+        !self.film.is_gray()
     }
 
     /// Takes the preset library that the metadata dialog suggests.
@@ -349,6 +392,33 @@ impl State {
                 let frames = self.tiles.iter().map(|tile| tile.index).collect();
                 return Action::Orient(frames, Turn::FlipHorizontally);
             }
+            Message::FringeRemovalToggled(enabled) => {
+                return match self.fringe_removal {
+                    Some(setting) => Action::SetFringeRemoval(FringeRemoval { enabled, ..setting }),
+                    None => {
+                        self.measuring_lens = true;
+                        Action::MeasureLens
+                    }
+                };
+            }
+            Message::FringeAmountChanged(fringe_amount) => {
+                if let Some(setting) = self.fringe_removal {
+                    return Action::DragFringeRemoval(FringeRemoval {
+                        fringe_amount,
+                        ..setting
+                    });
+                }
+            }
+            Message::ShiftAmountChanged(shift_amount) => {
+                // An iced slider has no disabled state, so it still sends its moves.
+                if let Some(setting) = self.fringe_removal.filter(has_color_shift) {
+                    return Action::DragFringeRemoval(FringeRemoval {
+                        shift_amount,
+                        ..setting
+                    });
+                }
+            }
+            Message::FringeSliderReleased => return Action::DragEnd,
             Message::Export => return Action::Navigate(Destination::Export),
             Message::EditMetadata => {
                 let mut form = MetadataForm::new(&self.metadata);
@@ -612,6 +682,7 @@ impl State {
                 "Flip all horizontally",
                 Some(Message::FlipRoll),
             ),
+            self.fringe_controls(),
             theme::rule(),
             section_label("Grid"),
             toggler(self.only_to_check)
@@ -628,6 +699,48 @@ impl State {
             .width(PANEL_WIDTH)
             .height(Fill)
             .into()
+    }
+
+    /// The switch of the color fringe removal and, while it is on, its two
+    /// sliders. `None` for a B&W roll.
+    fn fringe_controls(&self) -> Option<Element<'_, Message>> {
+        if !self.has_fringe_switch() {
+            return None;
+        }
+        let active = self.fringe_removal.filter(|setting| setting.enabled);
+        let label = if self.measuring_lens {
+            "Measuring the lens…"
+        } else {
+            "Remove color fringes"
+        };
+        let switch = toggler(active.is_some())
+            .label(label)
+            .on_toggle_maybe((!self.measuring_lens).then_some(Message::FringeRemovalToggled));
+        let sliders = active.map(|setting| {
+            let shift_style = if has_color_shift(&setting) {
+                slider::default
+            } else {
+                theme::disabled_slider
+            };
+            column![
+                fringe_slider(
+                    "Purple fringing",
+                    FringeRemoval::MAX_FRINGE_AMOUNT,
+                    setting.fringe_amount,
+                    Message::FringeAmountChanged,
+                    slider::default,
+                ),
+                fringe_slider(
+                    "Color shift",
+                    FringeRemoval::MAX_SHIFT_AMOUNT,
+                    setting.shift_amount,
+                    Message::ShiftAmountChanged,
+                    shift_style,
+                ),
+            ]
+            .spacing(12)
+        });
+        Some(column![switch, sliders].spacing(12).into())
     }
 
     /// The set metadata values, one line each.
@@ -1034,6 +1147,32 @@ fn edit_list(overrides: &FrameOverrides, film: FilmType) -> Vec<String> {
     edits
 }
 
+/// The measurement found a color shift that the "Color shift" slider can
+/// scale.
+fn has_color_shift(setting: &FringeRemoval) -> bool {
+    setting.shift != ColorShift::default()
+}
+
+/// A slider from 0% to `max` of an amount of the color fringe removal, with
+/// its label and its value.
+fn fringe_slider<'a>(
+    label: &'a str,
+    max: f32,
+    amount: f32,
+    on_change: fn(f32) -> Message,
+    style: fn(&iced::Theme, slider::Status) -> slider::Style,
+) -> Element<'a, Message> {
+    column![
+        value_row(label, format!("{:.0}%", amount * 100.0)),
+        slider(0.0..=max, amount, on_change)
+            .step(FRINGE_STEP)
+            .on_release(Message::FringeSliderReleased)
+            .style(style),
+    ]
+    .spacing(2)
+    .into()
+}
+
 /// A small label with `details` as tooltip.
 fn badge<'a>(
     label: Text<'a>,
@@ -1242,6 +1381,32 @@ mod tests {
         command.clone().apply(&mut roll);
         assert_eq!(roll.metadata.lab, "Local lab");
         assert!(!state.is_editing_metadata());
+    }
+
+    #[test]
+    fn only_color_film_has_the_fringe_switch() {
+        for (film, expected) in [
+            (FilmType::C41, true),
+            (FilmType::E6, true),
+            (FilmType::Bw, false),
+        ] {
+            let mut project = project();
+            project.roll.film = film;
+            let state = State::new(Vec::new(), 1000.0, false, &project);
+            assert_eq!(state.fringe_controls().is_some(), expected, "{film}");
+        }
+    }
+
+    #[test]
+    fn the_color_shift_slider_needs_a_measured_shift() {
+        let mut state = grid();
+        state.set_fringe_removal(Some(FringeRemoval::new(ColorShift::default())));
+
+        let shift = state.update(Message::ShiftAmountChanged(0.5));
+        let fringe = state.update(Message::FringeAmountChanged(0.5));
+
+        assert!(matches!(shift, Action::None));
+        assert!(matches!(fringe, Action::DragFringeRemoval(_)));
     }
 
     #[test]

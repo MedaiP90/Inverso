@@ -11,7 +11,8 @@ use std::sync::LazyLock;
 use iced::font::Weight;
 use iced::theme::Palette;
 use iced::widget::{
-    Text, button, center, column, container, mouse_area, opaque, row, space, stack, text, tooltip,
+    Text, button, center, column, container, mouse_area, opaque, row, slider, space, stack, text,
+    tooltip,
 };
 use iced::{Background, Border, Color, Element, Fill, Font, Shadow, Theme, Vector, color};
 pub use lucide_icons::{Icon, LUCIDE_FONT_BYTES as ICON_FONT_BYTES};
@@ -360,6 +361,25 @@ pub fn section_label(label: &str) -> Text<'_> {
         .size(11)
         .font(SANS_SEMIBOLD)
         .color(MUTED)
+}
+
+/// A label with its value at the right, above a slider.
+pub fn value_row<'a, M: 'a>(label: &'a str, value: String) -> Element<'a, M> {
+    row![
+        text(label).size(12),
+        space::horizontal(),
+        text(value).font(MONO).size(12),
+    ]
+    .into()
+}
+
+/// The style of a slider that the user cannot move.
+pub fn disabled_slider(theme: &Theme, _status: slider::Status) -> slider::Style {
+    let mut style = slider::default(theme, slider::Status::Active);
+    let (_, empty_rail) = style.rail.backgrounds;
+    style.rail.backgrounds.0 = empty_rail;
+    style.handle.background = empty_rail;
+    style
 }
 
 /// A large number in the readout font, in the amber color.

@@ -1189,6 +1189,22 @@ fn a_disabled_fringe_removal_changes_nothing() {
 }
 
 #[test]
+fn thumbnails_ignore_the_fringe_removal() {
+    let dir = test_dir("fringes-thumbnails");
+    let mut roll = textured_roll(&dir, FilmType::C41, SCAN_SHIFT);
+    let thumbnail = |roll: &Roll| {
+        let (_, mut results) = thumbnails(&Engine::default(), roll, &[0], &no_cancel(), |_| {});
+        results.remove(0).1.unwrap()
+    };
+    let expected = thumbnail(&roll);
+
+    roll.fringe_removal = Some(FringeRemoval::new(SCAN_SHIFT));
+
+    assert_eq!(thumbnail(&roll), expected);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn fringe_removal_does_not_change_a_bw_roll() {
     let dir = test_dir("fringes-bw");
     let mut roll = textured_roll(&dir, FilmType::Bw, SCAN_SHIFT);

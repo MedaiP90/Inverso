@@ -464,7 +464,9 @@ impl Engine {
 
     /// Renders the thumbnails of the frames at `frames` (indices in the
     /// roll) of an analyzed roll, with `long_side` pixels on the long side,
-    /// in parallel. They are the same images as [`Engine::render`] gives.
+    /// in parallel. They are the same images as [`Engine::render`] gives, but
+    /// without the fringe removal: a fringe is not visible at this size, and
+    /// its removal needs two to four times as long.
     ///
     /// `on_frame` gets the index and the result of each frame as soon as
     /// it is ready, so in no fixed order. A frame that fails does not stop
@@ -484,7 +486,11 @@ impl Engine {
         cancel: &AtomicBool,
         on_frame: impl Fn(usize, Result<LinearImage, EngineError>) + Sync,
     ) -> Result<(), EngineError> {
-        let pipeline = self.pipeline(roll)?;
+        let roll = Roll {
+            fringe_removal: None,
+            ..roll.clone()
+        };
+        let pipeline = self.pipeline(&roll)?;
         let size = RenderSize::LongSide(long_side);
         let results = self.run_frames(Step::Thumbnails, frames, &progress, cancel, |index| {
             let rendered = pipeline
