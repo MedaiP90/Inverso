@@ -191,7 +191,7 @@ The app does not guess the orientation of the picture content. Only the user kno
 
 1. **No automatic turn.** A frame keeps the shape of its crop. The app does not turn portrait frames to landscape.
 2. **User control.** The user turns a frame by 90° with one click or one keyboard shortcut, frame by frame, or all selected frames in the roll grid. A frame that is correct stays as it is.
-3. **Mirror.** The user flips a frame horizontally or vertically, frame by frame (for example, a frame scanned with the emulsion side to the camera). For a roll scanned from the back of the film, the user flips all frames horizontally at the same time: in the "New roll" dialog or in the side panel of the light table.
+3. **Mirror.** The user flips a frame horizontally or vertically, frame by frame (for example, a frame scanned with the emulsion side to the camera). For a roll scanned from the back of the film, the user flips all frames horizontally at the same time in the side panel of the light table.
 
 ### 3.10 GPU processing (optional)
 

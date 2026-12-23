@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use iced::widget::{
-    button, column, container, pick_list, row, scrollable, space, text, text_input, toggler,
+    button, column, container, pick_list, row, scrollable, space, text, text_input,
 };
 use iced::{Center, Element, Fill, Task};
 use inverso_engine::{DecodeWarning, DetectParams, SourceKind};
@@ -47,8 +47,6 @@ pub struct State {
     bw_source: BwSource,
     bw_output: BwOutput,
     format: FilmFormat,
-    /// Each frame starts mirrored: the scans show the back of the film.
-    mirror: bool,
     flat_field: Option<PathBuf>,
     /// Inner margin in percent, as the user typed it.
     inner_margin: String,
@@ -80,7 +78,6 @@ impl Default for State {
             bw_source: BwSource::default(),
             bw_output: BwOutput::default(),
             format: FilmFormat::default(),
-            mirror: false,
             flat_field: None,
             inner_margin: format!("{:.1}", DetectParams::default().inner_margin * 100.0),
             project_folder: None,
@@ -104,7 +101,6 @@ pub enum Message {
     BwSourceSelected(BwSource),
     BwOutputSelected(BwOutput),
     FormatSelected(FilmFormat),
-    MirrorToggled(bool),
     PickFlatField,
     /// Result of the flat-field dialog: `None` if the user cancelled it.
     FlatFieldPicked(Option<Import>),
@@ -184,10 +180,6 @@ impl State {
                 self.format = format;
                 Action::None
             }
-            Message::MirrorToggled(mirror) => {
-                self.mirror = mirror;
-                Action::None
-            }
             Message::PickFlatField => Action::Run(Task::perform(
                 {
                     let dialog = self.dialog("Select the flat-field photo");
@@ -258,11 +250,7 @@ impl State {
         let file = self.project_file()?;
         let frames: Vec<Frame> = (1..)
             .zip(self.frame_files())
-            .map(|(number, source)| {
-                let mut frame = Frame::new(number, source);
-                frame.overrides.mirror = self.mirror;
-                frame
-            })
+            .map(|(number, source)| Frame::new(number, source))
             .collect();
         if frames.is_empty() {
             return None;
@@ -299,12 +287,6 @@ impl State {
             field(
                 "Format",
                 pick_list(FilmFormat::ALL, Some(self.format), Message::FormatSelected),
-            ),
-            field(
-                "Flip horizontally",
-                toggler(self.mirror)
-                    .label("For scans from the back of the film")
-                    .on_toggle(Message::MirrorToggled),
             ),
             field(
                 "Inner margin (%)",
@@ -547,24 +529,6 @@ mod tests {
         assert_eq!(roll.film, FilmType::Bw);
         assert_eq!(roll.bw_source, BwSource::Green);
         assert_eq!(roll.bw_output, BwOutput::Rgb);
-    }
-
-    #[test]
-    fn mirror_setting_mirrors_each_frame() {
-        let mut state = State::default();
-        let _ = state.update(imported(&[
-            ("/roll/01.RAF", SourceKind::Raw),
-            ("/roll/02.RAF", SourceKind::Raw),
-        ]));
-        let mirrors = |state: &State| -> Vec<bool> {
-            let frames = state.project().unwrap().roll.frames;
-            frames.iter().map(|frame| frame.overrides.mirror).collect()
-        };
-        assert_eq!(mirrors(&state), [false, false]);
-
-        let _ = state.update(Message::MirrorToggled(true));
-
-        assert_eq!(mirrors(&state), [true, true]);
     }
 
     #[test]
