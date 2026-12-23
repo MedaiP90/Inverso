@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Horizontal flip of the full roll, for film that you scan from the back:
+  "Flip horizontally" in the "New roll" dialog, and "Flip all horizontally"
+  in the side panel of the light table.
+
 ## [1.0.0] - 2026-12-19
 
 First stable release of Inverso.

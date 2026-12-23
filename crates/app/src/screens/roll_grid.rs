@@ -180,6 +180,8 @@ pub enum Message {
     ResetToAutomatic,
     /// Changes the orientation of the selected frames.
     Orient(Turn),
+    /// Flips all frames of the roll horizontally, also the hidden ones.
+    FlipRoll,
     /// Opens or closes the drop-down menu of the top bar.
     MenuToggled(bool),
     /// Opens the folder of the roll in the file manager.
@@ -342,6 +344,10 @@ impl State {
             }
             Message::Orient(turn) => {
                 return Action::Orient(self.selection.iter().copied().collect(), turn);
+            }
+            Message::FlipRoll => {
+                let frames = self.tiles.iter().map(|tile| tile.index).collect();
+                return Action::Orient(frames, Turn::FlipHorizontally);
             }
             Message::Export => return Action::Navigate(Destination::Export),
             Message::EditMetadata => {
@@ -600,6 +606,12 @@ impl State {
             section_label("Roll"),
             value("Film type", self.film.to_string()),
             value("Format", self.format.to_string()),
+            wide_icon_button(
+                // The icon shows the axis of the flip, as in the frame view.
+                Icon::FlipVertical2,
+                "Flip all horizontally",
+                Some(Message::FlipRoll),
+            ),
             theme::rule(),
             section_label("Grid"),
             toggler(self.only_to_check)

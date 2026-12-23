@@ -243,6 +243,25 @@ fn grid_rotation_of_three_frames_is_one_undo_step() {
 }
 
 #[test]
+fn flip_of_the_roll_changes_all_frames_in_one_undo_step() {
+    let mut state = state_with_roll(3);
+    state.project.as_mut().unwrap().roll.frames[1]
+        .overrides
+        .orientation = Some(Orientation::Cw90);
+    let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(0)));
+
+    let _ = state.update(Message::RollGrid(roll_grid::Message::FlipRoll));
+
+    assert_eq!(orientation(&state, 0), (Orientation::Upright, true));
+    assert_eq!(orientation(&state, 1), (Orientation::Cw270, true));
+    assert_eq!(orientation(&state, 2), (Orientation::Upright, true));
+    let _ = state.update(Message::Undo);
+    assert_eq!(orientation(&state, 0), (Orientation::Upright, false));
+    assert_eq!(orientation(&state, 1), (Orientation::Cw90, false));
+    assert_eq!(orientation(&state, 2), (Orientation::Upright, false));
+}
+
+#[test]
 fn a_rendered_thumbnail_clears_only_its_own_stale_generation() {
     let mut state = state_with_roll(2);
     state.stale.insert(0, 2);
