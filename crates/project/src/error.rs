@@ -44,6 +44,9 @@ pub enum ProjectError {
     #[error("{path} is a roll, not a session of digital prints")]
     RollNotSession { path: PathBuf },
 
+    #[error("{path} is not a roll and not a session of digital prints")]
+    UnknownKind { path: PathBuf },
+
     #[error("{path} uses the unknown film \"{film}\"")]
     UnknownFilm { path: PathBuf, film: String },
 

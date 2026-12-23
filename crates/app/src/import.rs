@@ -1,42 +1,46 @@
-//! Roll import: turns the files and folders that the user selected or
-//! dropped into the list of scan files.
+//! Import: turns the files and folders that the user selected or dropped into
+//! the list of film scans or digital photos.
 
 use std::path::{Path, PathBuf};
 
-use inverso_engine::SourceKind;
+use inverso_engine::{DecodeError, SourceKind};
 
-/// Result of one import: the scan files and the files that were skipped.
+/// Finds the kind of a file, or refuses it: `probe` for film scans, and
+/// `probe_photo` for digital photos.
+pub type FormatCheck = fn(&Path) -> Result<SourceKind, DecodeError>;
+
+/// Result of one import: the image files and the files that were skipped.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Import {
-    pub scans: Vec<(PathBuf, SourceKind)>,
+    pub files: Vec<(PathBuf, SourceKind)>,
     /// One message for each skipped file, with the reason.
     pub skipped: Vec<String>,
 }
 
-/// Checks `paths` by their content. A folder adds all its files (not its
-/// subfolders). Hidden files are never scans, so they are ignored without a
+/// Checks `paths` by their content with `check`. A folder adds all its files (not its
+/// subfolders). Hidden files are never images, so they are ignored without a
 /// message.
 ///
 /// The files are read, so call this function off the UI thread.
-pub fn import(paths: &[PathBuf]) -> Import {
+pub fn import(paths: &[PathBuf], check: FormatCheck) -> Import {
     let mut result = Import::default();
     for path in paths {
         if path.is_dir() {
             match folder_files(path) {
-                Ok(files) => files.iter().for_each(|file| result.add(file)),
+                Ok(files) => files.iter().for_each(|file| result.add(file, check)),
                 Err(error) => result.skipped.push(error),
             }
         } else {
-            result.add(path);
+            result.add(path, check);
         }
     }
     result
 }
 
 impl Import {
-    fn add(&mut self, file: &Path) {
-        match inverso_engine::probe(file) {
-            Ok(kind) => self.scans.push((file.to_owned(), kind)),
+    fn add(&mut self, file: &Path, check: FormatCheck) {
+        match check(file) {
+            Ok(kind) => self.files.push((file.to_owned(), kind)),
             Err(error) => self.skipped.push(error.to_string()),
         }
     }
@@ -59,11 +63,14 @@ fn is_hidden(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use inverso_engine::{probe, probe_photo};
+
     use super::*;
 
-    #[test]
-    fn import_filters_a_mixed_file_list() {
-        let dir = std::env::temp_dir().join(format!("inverso-import-{}", std::process::id()));
+    /// A folder "roll" with scans and other files, and one RAW file next to it.
+    fn mixed_folder(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("inverso-import-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let folder = dir.join("roll");
         std::fs::create_dir_all(folder.join("subfolder")).unwrap();
@@ -79,11 +86,18 @@ mod tests {
         for (name, bytes) in files {
             std::fs::write(dir.join(name), bytes).unwrap();
         }
+        dir
+    }
 
-        let mut result = import(&[folder.clone(), dir.join("single.RAF")]);
-        result.scans.sort_by(|a, b| a.0.cmp(&b.0));
+    #[test]
+    fn import_filters_a_mixed_file_list() {
+        let dir = mixed_folder("scans");
+        let folder = dir.join("roll");
+
+        let mut result = import(&[folder.clone(), dir.join("single.RAF")], probe);
+        result.files.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
-            result.scans,
+            result.files,
             [
                 (folder.join("01.tif"), SourceKind::Tiff),
                 (folder.join("02.jpg"), SourceKind::Jpeg),
@@ -94,6 +108,20 @@ mod tests {
         assert_eq!(result.skipped.len(), 2);
         assert!(result.skipped[0].contains("notes.txt"));
         assert!(result.skipped[1].contains("photo.png"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn png_is_a_digital_photo() {
+        let dir = mixed_folder("photos");
+        let folder = dir.join("roll");
+
+        let result = import(std::slice::from_ref(&folder), probe_photo);
+
+        let png = (folder.join("photo.png"), SourceKind::Png);
+        assert!(result.files.contains(&png));
+        assert_eq!(result.files.len(), 3);
+        assert_eq!(result.skipped.len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

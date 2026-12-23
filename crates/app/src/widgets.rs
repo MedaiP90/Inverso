@@ -23,7 +23,7 @@ pub use crop_overlay::{Crop, CropEvent, CropOverlay, rotate_inside};
 pub use curve_editor::CurveEditor;
 pub use double_click::on_double_click;
 pub use dust_overlay::{AreaOutline, DiscTool, DustEvent, DustOverlay, Mark, MarkKind, Tool};
-pub use film::{album, canister, film_progress, sprocket_band};
+pub use film::{album, canister, film_progress, sd_card, sprocket_band};
 pub use gpu_view::{Failure, GpuPicture, GpuView, GpuViewEvent};
 pub use histogram::Histogram;
 pub use image_view::{ImageView, Viewport};

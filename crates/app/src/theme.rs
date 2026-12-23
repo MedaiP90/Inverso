@@ -86,6 +86,9 @@ pub const BW_CANISTER: Color = color!(0xd6d2ca);
 /// The band of a slide film canister: a muted blue, so it does not look
 /// like the amber of color negative film.
 pub const E6_CANISTER: Color = color!(0x5f8cb4);
+/// The shell of a memory card: a cool slate, so it does not look like a
+/// film canister.
+pub const SD_CARD: Color = color!(0x46525c);
 /// The edge print on the rebate.
 pub const EDGE_PRINT: Color = color!(0xf0a15a);
 /// The neutral grey around a large image.

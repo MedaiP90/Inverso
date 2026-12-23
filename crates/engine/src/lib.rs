@@ -38,7 +38,7 @@ pub use inverso_gpu::{
 };
 pub use inverso_io::{
     BitDepth, DecodeError, DecodeWarning, DecodedFrame, ExportError, InvalidBitDepth, SourceInfo,
-    SourceKind, TiffCompression, has_photo_extension, has_supported_extension, probe,
+    SourceKind, TiffCompression, has_photo_extension, has_supported_extension, probe, probe_photo,
 };
 pub use inverso_print::{
     ENGINE as PRINT_ENGINE, Film, LutSize, OutputPath, Paper, PaperLabel, films, papers,

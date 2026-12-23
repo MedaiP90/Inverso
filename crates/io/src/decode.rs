@@ -213,6 +213,23 @@ pub fn read_source_info(path: &Path) -> Result<SourceInfo, DecodeError> {
 /// Returns an error if the file cannot be read or is not of a supported format.
 /// A PNG file is not supported for film scans.
 pub fn probe(path: &Path) -> Result<SourceKind, DecodeError> {
+    probe_as(path, scan_kind)
+}
+
+/// Finds the kind of a digital photo like [`probe`], but accepts PNG files.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read or is not of a supported format.
+pub fn probe_photo(path: &Path) -> Result<SourceKind, DecodeError> {
+    probe_as(path, |path, bytes| Ok(detect_kind(path, bytes)))
+}
+
+/// Reads the start of the file `path` and gives it to `find_kind`.
+fn probe_as(
+    path: &Path,
+    find_kind: impl FnOnce(&Path, &[u8]) -> Result<SourceKind, DecodeError>,
+) -> Result<SourceKind, DecodeError> {
     // Enough for the first image directory of a TIFF or DNG file.
     const HEADER_LEN: u64 = 64 * 1024;
 
@@ -224,7 +241,7 @@ pub fn probe(path: &Path) -> Result<SourceKind, DecodeError> {
     fs::File::open(path)
         .and_then(|file| file.take(HEADER_LEN).read_to_end(&mut header))
         .map_err(io_error)?;
-    let kind = scan_kind(path, &header)?;
+    let kind = find_kind(path, &header)?;
     if kind == SourceKind::Raw && !has_raw_extension(path) {
         return Err(DecodeError::unsupported_format(
             path,

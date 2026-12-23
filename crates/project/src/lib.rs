@@ -10,6 +10,7 @@ mod roll;
 mod session;
 mod session_file;
 
+pub use document::{FileKind, file_kind};
 pub use error::ProjectError;
 pub use file::{PROJECT_FILE_NAME, SCHEMA_VERSION, load, load_metadata, save};
 pub use fringe_removal::FringeRemoval;

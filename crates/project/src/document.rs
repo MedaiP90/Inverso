@@ -12,7 +12,7 @@ use crate::error::ProjectError;
 /// The type of a project file. The content tells it, because the user can
 /// give the file another name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FileKind {
+pub enum FileKind {
     Roll,
     Session,
 }
@@ -37,6 +37,20 @@ impl FileKind {
             Self::Session => ProjectError::SessionNotRoll { path },
         }
     }
+}
+
+/// Tells the type of the project file `path` from its content.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be read, if it is not a TOML file, or if
+/// it is neither a roll nor a session.
+pub fn file_kind(path: &Path) -> Result<FileKind, ProjectError> {
+    let text = fs::read_to_string(path).map_err(ProjectError::io(path))?;
+    let table: toml::Table = toml::from_str(&text).map_err(ProjectError::parse(path))?;
+    FileKind::of(&table).ok_or_else(|| ProjectError::UnknownKind {
+        path: path.to_owned(),
+    })
 }
 
 /// Only the version, read first. Thus a newer file gives a clear version

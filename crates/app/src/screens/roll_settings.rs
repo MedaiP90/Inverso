@@ -4,22 +4,20 @@
 
 mod advanced;
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use iced::widget::{
-    button, column, container, pick_list, row, scrollable, space, text, text_input,
-};
+use iced::widget::{button, column, container, pick_list, row, scrollable, text, text_input};
 use iced::{Center, Element, Fill, Task};
-use inverso_engine::{DecodeWarning, DetectParams, SourceKind};
+use inverso_engine::{DetectParams, probe};
 use inverso_project::{BwOutput, BwSource, FilmFormat, FilmType, Frame, PROJECT_FILE_NAME, Roll};
 
 use self::advanced::Advanced;
 use super::metadata_form::{self, MetadataForm};
+use super::source_files::{self, Folder, SourceFiles};
 use super::{Action, Destination, Project, file_dialog};
 use crate::import::{Import, import};
 use crate::presets::Presets;
-use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, readout, rule, section_label};
+use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, rule, section_label};
 
 // Only the film types that the processing supports.
 const FILM_TYPES: [FilmType; 3] = [FilmType::C41, FilmType::Bw, FilmType::E6];
@@ -38,10 +36,7 @@ const LABEL_WIDTH: f32 = 150.0;
 
 #[derive(Debug)]
 pub struct State {
-    /// Scan files sorted by path, so files of one folder are sorted by name.
-    scans: BTreeMap<PathBuf, SourceKind>,
-    /// Messages for the files of the last imports that are not scans.
-    skipped: Vec<String>,
+    scans: SourceFiles,
     film: FilmType,
     /// B&W settings; used only for a B&W film.
     bw_source: BwSource,
@@ -59,21 +54,10 @@ pub struct State {
     default_folder: Option<PathBuf>,
 }
 
-/// A scan folder in the project folder list.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Folder(PathBuf);
-
-impl std::fmt::Display for Folder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.0.display().fmt(f)
-    }
-}
-
 impl Default for State {
     fn default() -> Self {
         Self {
-            scans: BTreeMap::new(),
-            skipped: Vec::new(),
+            scans: SourceFiles::default(),
             film: FilmType::default(),
             bw_source: BwSource::default(),
             bw_output: BwOutput::default(),
@@ -135,33 +119,23 @@ impl State {
         match message {
             Message::Back => Action::Navigate(Destination::Welcome),
             Message::AddFolder => Action::Run(Task::perform(
-                {
-                    let dialog = self.dialog("Import the scans of a folder");
-                    async move {
-                        let folders = dialog.pick_folders().await;
-                        import(&dialog_paths(folders))
-                    }
-                },
+                source_files::pick_folders(self.dialog("Import the scans of a folder"), probe),
                 Message::Imported,
             )),
             Message::AddFiles => Action::Run(Task::perform(
-                {
-                    let dialog = self.dialog("Import scans");
-                    async move { import(&dialog_paths(dialog.pick_files().await)) }
-                },
+                source_files::pick_files(self.dialog("Import scans"), probe),
                 Message::Imported,
             )),
             Message::Dropped(paths) => Action::Run(Task::perform(
-                async move { import(&paths) },
+                async move { import(&paths, probe) },
                 Message::Imported,
             )),
             Message::Imported(result) => {
-                self.add(result);
+                self.scans.add(result);
                 Action::None
             }
             Message::ClearScans => {
                 self.scans.clear();
-                self.skipped.clear();
                 Action::None
             }
             Message::FilmSelected(film) => {
@@ -185,13 +159,13 @@ impl State {
                     let dialog = self.dialog("Select the flat-field photo");
                     async move {
                         let file = dialog.pick_file().await?;
-                        Some(import(&[file.path().to_path_buf()]))
+                        Some(import(&[file.path().to_path_buf()], probe))
                     }
                 },
                 Message::FlatFieldPicked,
             )),
             Message::FlatFieldPicked(None) => Action::None,
-            Message::FlatFieldPicked(Some(mut result)) => match result.scans.pop() {
+            Message::FlatFieldPicked(Some(mut result)) => match result.files.pop() {
                 Some((file, _)) => {
                     self.flat_field = Some(file);
                     Action::None
@@ -235,12 +209,7 @@ impl State {
 
     /// Warning for JPEG scans, `None` if there is no JPEG scan.
     pub fn jpeg_warning(&self) -> Option<String> {
-        let count = self
-            .scans
-            .values()
-            .filter(|kind| **kind == SourceKind::Jpeg)
-            .count();
-        (count > 0).then(|| format!("{count} JPEG scan(s): {}", DecodeWarning::CameraToneCurve))
+        self.scans.jpeg_warning("scan")
     }
 
     /// The new roll and its project file, `None` while the settings are not
@@ -319,7 +288,12 @@ impl State {
         let body = scrollable(
             column![
                 section_label("Scans"),
-                self.scans_view(),
+                self.scans.view(
+                    "scan",
+                    Message::AddFolder,
+                    Message::AddFiles,
+                    Message::ClearScans
+                ),
                 rule(),
                 section_label("Roll"),
                 roll,
@@ -371,44 +345,6 @@ impl State {
         .into()
     }
 
-    fn scans_view(&self) -> Element<'_, Message> {
-        let mut section = column![
-            row![
-                readout(self.scans.len().to_string(), 32.0),
-                text("scans").color(MUTED),
-                space().width(Fill),
-                icon_button(Icon::FolderPlus, "Add folder…", Some(Message::AddFolder)),
-                icon_button(Icon::Files, "Add files…", Some(Message::AddFiles)),
-                icon_button(
-                    Icon::Eraser,
-                    "Clear",
-                    (!self.scans.is_empty() || !self.skipped.is_empty())
-                        .then_some(Message::ClearScans)
-                ),
-            ]
-            .spacing(8)
-            .align_y(Center),
-            text("You can also drop files or folders on the window.")
-                .size(12)
-                .color(MUTED),
-        ]
-        .spacing(8);
-        if let Some(warning) = self.jpeg_warning() {
-            section = section.push(text(warning).size(12).style(text::warning));
-        }
-        if !self.skipped.is_empty() {
-            section = section.push(
-                text(format!("Skipped {} file(s):", self.skipped.len()))
-                    .size(12)
-                    .style(text::warning),
-            );
-            for reason in &self.skipped {
-                section = section.push(text(reason).font(MONO).size(11).color(MUTED));
-            }
-        }
-        section.into()
-    }
-
     fn flat_field_view(&self) -> Element<'_, Message> {
         let name = self.flat_field.as_deref().map_or_else(
             || "None: the frames are not corrected".to_owned(),
@@ -428,39 +364,23 @@ impl State {
         .into()
     }
 
-    /// Adds the scans of an import. The skipped files are those of this import only.
-    fn add(&mut self, result: Import) {
-        self.scans.extend(result.scans);
-        self.skipped = result.skipped;
-    }
-
     /// The scan files without the flat-field photo, which is not a frame.
     fn frame_files(&self) -> impl Iterator<Item = &PathBuf> {
         self.scans
-            .keys()
+            .files()
             .filter(|file| Some(*file) != self.flat_field.as_ref())
     }
 
     fn scan_folders(&self) -> Vec<Folder> {
-        self.frame_files()
-            .filter_map(|file| file.parent().map(|folder| Folder(folder.to_path_buf())))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+        source_files::folders(self.frame_files())
     }
 
     /// The project file in the scan folder, or in the folder that the user
     /// chose when the scans come from more than one folder.
     fn project_file(&self) -> Option<PathBuf> {
-        let folders = self.scan_folders();
-        let folder = match folders.as_slice() {
-            [folder] => folder,
-            _ => self
-                .project_folder
-                .as_ref()
-                .filter(|chosen| folders.contains(chosen))?,
-        };
-        Some(folder.0.join(PROJECT_FILE_NAME))
+        let folder =
+            source_files::project_folder(&self.scan_folders(), self.project_folder.as_ref())?;
+        Some(folder.join(PROJECT_FILE_NAME))
     }
 
     fn inner_margin_fraction(&self) -> Option<f32> {
@@ -479,23 +399,17 @@ fn field<'a>(label: &'a str, input: impl Into<Element<'a, Message>>) -> Element<
         .into()
 }
 
-fn dialog_paths(handles: Option<Vec<rfd::FileHandle>>) -> Vec<PathBuf> {
-    handles
-        .unwrap_or_default()
-        .iter()
-        .map(|handle| handle.path().to_path_buf())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use inverso_engine::SourceKind;
 
     use super::*;
 
     fn imported(scans: &[(&str, SourceKind)]) -> Message {
         Message::Imported(Import {
-            scans: scans
+            files: scans
                 .iter()
                 .map(|(file, kind)| (PathBuf::from(file), *kind))
                 .collect(),
@@ -539,9 +453,8 @@ mod tests {
             ("/roll/01.RAF", SourceKind::Raw),
             ("/roll/flat.RAF", SourceKind::Raw),
         ]));
-        assert_eq!(state.skipped.len(), 1);
         let _ = state.update(Message::FlatFieldPicked(Some(Import {
-            scans: vec![(PathBuf::from("/roll/flat.RAF"), SourceKind::Raw)],
+            files: vec![(PathBuf::from("/roll/flat.RAF"), SourceKind::Raw)],
             skipped: Vec::new(),
         })));
         let _ = state.update(Message::InnerMarginChanged("2".to_owned()));
@@ -596,7 +509,9 @@ mod tests {
             ("/b/02.tif", SourceKind::Tiff),
         ]));
         assert!(state.project().is_none());
-        let _ = state.update(Message::ProjectFolderSelected(Folder(PathBuf::from("/b"))));
+        let _ = state.update(Message::ProjectFolderSelected(Folder::from(Path::new(
+            "/b",
+        ))));
         assert_eq!(
             state.project().map(|project| project.file),
             Some(Path::new("/b").join(PROJECT_FILE_NAME))

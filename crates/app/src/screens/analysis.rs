@@ -1,5 +1,6 @@
 //! Analysis of the roll, with progress. The same screen renders the
-//! thumbnails of an opened project, which is already analyzed.
+//! thumbnails of an opened project, which is already analyzed, and of the
+//! photos of a session.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,8 +12,8 @@ use iced::futures::channel::mpsc;
 use iced::widget::{button, center, column, image, row, text};
 use iced::{Center, Element, Task, task};
 use inverso_core::LinearImage;
-use inverso_engine::{Analysis, Engine, EngineError, Progress, Step};
-use inverso_project::Roll;
+use inverso_engine::{Analysis, Engine, EngineError, Progress, SessionEngine, Step};
+use inverso_project::{PrintSession, Roll};
 
 use super::{Action, Destination, error_text};
 use crate::preview::encoded_to_rgba;
@@ -22,6 +23,48 @@ use crate::widgets::film_progress;
 /// Long side of the roll grid thumbnails in pixels.
 const THUMBNAIL_LONG_SIDE: usize = 320;
 
+/// The work that the screen shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Work {
+    /// The analysis of a new roll.
+    #[default]
+    Analyze,
+    /// The thumbnails of an opened, analyzed roll.
+    OpenRoll,
+    /// The photos of a new session.
+    ImportPhotos,
+    /// The photos of an opened session.
+    OpenSession,
+}
+
+impl Work {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Analyze => "Analysis",
+            Self::OpenRoll => "Opening the project",
+            Self::ImportPhotos => "Loading the photos",
+            Self::OpenSession => "Opening the session",
+        }
+    }
+
+    /// The screen after a cancel: the dialog that started the work keeps its files.
+    fn cancel_destination(self) -> Destination {
+        match self {
+            Self::Analyze => Destination::RollSettings,
+            Self::OpenRoll | Self::OpenSession => Destination::Welcome,
+            Self::ImportPhotos => Destination::PrintImport,
+        }
+    }
+
+    /// One image in the progress text.
+    fn image_noun(self) -> &'static str {
+        match self {
+            Self::Analyze | Self::OpenRoll => "frame",
+            Self::ImportPhotos | Self::OpenSession => "photo",
+        }
+    }
+}
+
 /// State of the analysis screen.
 #[derive(Debug, Default)]
 pub struct State {
@@ -29,9 +72,7 @@ pub struct State {
     /// The error that stopped the analysis.
     error: Option<String>,
     cancel: Arc<AtomicBool>,
-    /// Cancel goes back to the welcome screen (opened project), not to the
-    /// roll settings form (new roll).
-    opened_project: bool,
+    work: Work,
     /// Stops the stream of the analysis when the screen closes, so a late
     /// result cannot reach a newer analysis.
     _task: Option<task::Handle>,
@@ -49,6 +90,17 @@ pub enum Event {
     Progress(Progress),
     /// The analysis ended: the analyzed roll, or the text of the error.
     Done(Result<Box<Analyzed>, String>),
+    /// The photos of a session are loaded.
+    SessionLoaded(Box<Thumbnails>),
+}
+
+/// The thumbnails of one render, in the order of their index.
+#[derive(Debug, Clone, Default)]
+pub struct Thumbnails {
+    /// Images that rendered, with their index.
+    pub ready: Vec<(usize, image::Handle)>,
+    /// Images that failed, with their index and the error text.
+    pub failures: Vec<(usize, String)>,
 }
 
 /// A roll after the analysis, with the thumbnails and the frame errors.
@@ -85,7 +137,11 @@ impl State {
     /// Starts the analysis of `roll` with `engine` in the background.
     pub fn start(roll: Roll, engine: Engine) -> (Self, Task<Message>) {
         let cancel = Arc::new(AtomicBool::new(false));
-        Self::run(analyze(roll, engine, Arc::clone(&cancel)), cancel, false)
+        Self::run(
+            analyze(roll, engine, Arc::clone(&cancel)),
+            cancel,
+            Work::Analyze,
+        )
     }
 
     /// Renders the thumbnails of the analyzed `roll` of an opened project
@@ -95,19 +151,36 @@ impl State {
         Self::run(
             render_thumbnails(roll, engine, Arc::clone(&cancel)),
             cancel,
-            true,
+            Work::OpenRoll,
         )
+    }
+
+    /// Loads the photos of the new `session` in the background and renders
+    /// their thumbnails.
+    pub fn import_photos(session: PrintSession) -> (Self, Task<Message>) {
+        Self::load_photos(session, Work::ImportPhotos)
+    }
+
+    /// Loads the photos of an opened `session` as
+    /// [`State::import_photos`] does.
+    pub fn open_session(session: PrintSession) -> (Self, Task<Message>) {
+        Self::load_photos(session, Work::OpenSession)
+    }
+
+    fn load_photos(session: PrintSession, work: Work) -> (Self, Task<Message>) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        Self::run(render_photos(session, Arc::clone(&cancel)), cancel, work)
     }
 
     fn run(
         stream: impl Stream<Item = Event> + Send + 'static,
         cancel: Arc<AtomicBool>,
-        opened_project: bool,
+        work: Work,
     ) -> (Self, Task<Message>) {
         let (task, handle) = Task::run(stream, Message::Event).abortable();
         let state = Self {
             cancel,
-            opened_project,
+            work,
             _task: Some(handle.abort_on_drop()),
             ..Self::default()
         };
@@ -118,17 +191,14 @@ impl State {
         match message {
             Message::Cancel => {
                 self.cancel.store(true, Ordering::Relaxed);
-                Action::Navigate(if self.opened_project {
-                    Destination::Welcome
-                } else {
-                    Destination::RollSettings
-                })
+                Action::Navigate(self.work.cancel_destination())
             }
             Message::Event(Event::Progress(progress)) => {
                 self.progress = Some(progress);
                 Action::None
             }
             Message::Event(Event::Done(Ok(analyzed))) => Action::Analyzed(analyzed),
+            Message::Event(Event::SessionLoaded(thumbnails)) => Action::SessionLoaded(thumbnails),
             Message::Event(Event::Done(Err(error))) => {
                 self.error = Some(error);
                 Action::None
@@ -139,24 +209,19 @@ impl State {
     pub fn view(&self) -> Element<'_, Message> {
         let (status, back) = match (&self.error, self.progress) {
             (Some(error), _) => (error.clone(), "Back"),
-            (None, Some(progress)) => (progress_text(progress), "Cancel"),
+            (None, Some(progress)) => (progress_text(progress, self.work.image_noun()), "Cancel"),
             (None, None) => ("Starting…".to_owned(), "Cancel"),
         };
         let fraction = self.progress.map_or(0.0, |progress| {
             progress.done as f32 / progress.total.max(1) as f32
         });
-        let title = if self.opened_project {
-            "Opening the project"
-        } else {
-            "Analysis"
-        };
         let counter = self.progress.map_or_else(
             || "--".to_owned(),
             |progress| format!("{:02} / {:02}", progress.done, progress.total),
         );
         center(
             column![
-                text(title).size(24).font(SANS_SEMIBOLD),
+                text(self.work.title()).size(24).font(SANS_SEMIBOLD),
                 readout(counter, 44.0),
                 film_progress(fraction, AMBER),
                 text(status),
@@ -209,42 +274,83 @@ pub fn render_thumbnails(
     let (sender, receiver) = mpsc::unbounded();
     thread::spawn(move || {
         let frames: Vec<usize> = (0..roll.frames.len()).collect();
-        let results = Mutex::new(Vec::with_capacity(frames.len()));
-        let outcome = engine.render_thumbnails(
-            &roll,
-            &frames,
-            THUMBNAIL_LONG_SIDE,
-            |progress| _ = sender.unbounded_send(Event::Progress(progress)),
-            &cancel,
-            |index, result| {
-                let result = result
-                    .map(|image| thumbnail_handle(&image))
-                    .map_err(error_text);
-                results
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push((index, result));
-            },
-        );
-        let done = outcome.map_err(error_text).map(|()| {
-            let mut results = results.into_inner().unwrap_or_else(PoisonError::into_inner);
-            results.sort_unstable_by_key(|(index, _)| *index);
-            let mut analyzed = Analyzed {
+        let outcome = collect_thumbnails(|on_frame| {
+            engine.render_thumbnails(
+                &roll,
+                &frames,
+                THUMBNAIL_LONG_SIDE,
+                |progress| _ = sender.unbounded_send(Event::Progress(progress)),
+                &cancel,
+                on_frame,
+            )
+        });
+        let done = outcome.map(|thumbnails| {
+            Box::new(Analyzed {
                 roll,
-                thumbnails: Vec::new(),
-                failures: Vec::new(),
-            };
-            for (index, result) in results {
-                match result {
-                    Ok(thumbnail) => analyzed.thumbnails.push((index, thumbnail)),
-                    Err(error) => analyzed.failures.push((index, error)),
-                }
-            }
-            Box::new(analyzed)
+                thumbnails: thumbnails.ready,
+                failures: thumbnails.failures,
+            })
         });
         _ = sender.unbounded_send(Event::Done(done));
     });
     receiver
+}
+
+/// Renders a thumbnail of each photo of `session` on its own thread, several
+/// photos at the same time. A photo that cannot render does not stop the
+/// others. The stream ends with [`Event::SessionLoaded`], or with
+/// [`Event::Done`] and an error.
+pub fn render_photos(session: PrintSession, cancel: Arc<AtomicBool>) -> impl Stream<Item = Event> {
+    let (sender, receiver) = mpsc::unbounded();
+    thread::spawn(move || {
+        let photos: Vec<usize> = (0..session.photos.len()).collect();
+        let outcome = collect_thumbnails(|on_photo| {
+            SessionEngine::default().render_thumbnails(
+                &session,
+                &photos,
+                THUMBNAIL_LONG_SIDE,
+                |progress| _ = sender.unbounded_send(Event::Progress(progress)),
+                &cancel,
+                on_photo,
+            )
+        });
+        let done = match outcome {
+            Ok(thumbnails) => Event::SessionLoaded(Box::new(thumbnails)),
+            Err(error) => Event::Done(Err(error)),
+        };
+        _ = sender.unbounded_send(done);
+    });
+    receiver
+}
+
+/// Receives the index and the result of each image, from many threads.
+type OnImage<'a, E> = &'a (dyn Fn(usize, Result<LinearImage, E>) + Sync);
+
+/// Runs `render` and collects its images, sorted by index.
+fn collect_thumbnails<E: std::error::Error + Send + Sync + 'static>(
+    render: impl FnOnce(OnImage<'_, E>) -> Result<(), EngineError>,
+) -> Result<Thumbnails, String> {
+    let results = Mutex::new(Vec::new());
+    render(&|index, result: Result<LinearImage, E>| {
+        let result = result
+            .map(|image| thumbnail_handle(&image))
+            .map_err(error_text);
+        results
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((index, result));
+    })
+    .map_err(error_text)?;
+    let mut results = results.into_inner().unwrap_or_else(PoisonError::into_inner);
+    results.sort_unstable_by_key(|(index, _)| *index);
+    let mut thumbnails = Thumbnails::default();
+    for (index, result) in results {
+        match result {
+            Ok(thumbnail) => thumbnails.ready.push((index, thumbnail)),
+            Err(error) => thumbnails.failures.push((index, error)),
+        }
+    }
+    Ok(thumbnails)
 }
 
 /// A thumbnail that rendered again after an edit: the frame index, the
@@ -299,7 +405,7 @@ fn thumbnail_handle(thumbnail: &LinearImage) -> image::Handle {
     image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels)
 }
 
-fn progress_text(progress: Progress) -> String {
+fn progress_text(progress: Progress, noun: &str) -> String {
     let step = match progress.step {
         Step::Decode => "Decoding",
         Step::Detect => "Detecting frames",
@@ -308,7 +414,7 @@ fn progress_text(progress: Progress) -> String {
         Step::Export => "Exporting",
         Step::Defects => "Detecting defects",
     };
-    format!("{step}: frame {} of {}", progress.done, progress.total)
+    format!("{step}: {noun} {} of {}", progress.done, progress.total)
 }
 
 /// The error with all its causes, on one line.
@@ -317,8 +423,9 @@ mod tests {
     use iced::futures::StreamExt;
     use iced::futures::executor::block_on;
     use inverso_core::LinearImage;
+    use inverso_engine::PRINT_ENGINE;
     use inverso_io::ExportOptions;
-    use inverso_project::{FilmFormat, FilmType, Frame};
+    use inverso_project::{FilmFormat, FilmType, Frame, SessionPhoto};
 
     use super::*;
 
@@ -419,6 +526,32 @@ mod tests {
             "the error must name the file: {}",
             opened.failures[0].1
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_photo_that_fails_does_not_stop_the_session() {
+        let dir = std::env::temp_dir().join(format!("inverso-app-photos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("photo.png");
+        ::image::RgbImage::from_fn(32, 24, |x, _| ::image::Rgb([x as u8 * 8; 3]))
+            .save(&png)
+            .unwrap();
+        let photos = [dir.join("missing.raf"), png].map(SessionPhoto::new);
+        let session = PrintSession::new(PRINT_ENGINE, photos.to_vec());
+
+        let events: Vec<Event> = block_on(render_photos(session.clone(), Arc::default()).collect());
+        let cancelled: Vec<Event> =
+            block_on(render_photos(session, Arc::new(AtomicBool::new(true))).collect());
+
+        let Some(Event::SessionLoaded(thumbnails)) = events.last() else {
+            panic!("the stream must end with the photos: {events:?}");
+        };
+        assert_eq!(thumbnails.ready.len(), 1, "{:?}", thumbnails.failures);
+        assert_eq!(thumbnails.ready[0].0, 1);
+        assert_eq!(thumbnails.failures.len(), 1);
+        assert!(thumbnails.failures[0].1.contains("missing.raf"));
+        assert!(matches!(cancelled.as_slice(), [Event::Done(Err(_))]));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

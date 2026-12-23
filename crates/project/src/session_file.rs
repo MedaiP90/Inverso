@@ -133,6 +133,7 @@ mod tests {
     use inverso_core::{NormRect, PrintSettings};
 
     use super::*;
+    use crate::document::file_kind;
     use crate::session::tests::all_overrides;
     use crate::{
         FilmFormat, FilmType, Orientation, PROJECT_FILE_NAME, PhotoGeometry, PrintOverrides, Roll,
@@ -442,5 +443,21 @@ path = "../c.raf"
             crate::load(&dir.file()),
             Err(ProjectError::SessionNotRoll { .. })
         ));
+    }
+
+    #[test]
+    fn the_content_tells_the_file_type_also_after_a_rename() {
+        let dir = TestDir::new("kind");
+        let file = dir.0.join("renamed.toml");
+        save_session(&PrintSession::new(ENGINE.version, Vec::new()), &file).unwrap();
+        assert_eq!(file_kind(&file).unwrap(), FileKind::Session);
+
+        let roll = Roll::new(FilmType::C41, FilmFormat::Mm35, Vec::new());
+        crate::save(&roll, &file).unwrap();
+        assert_eq!(file_kind(&file).unwrap(), FileKind::Roll);
+
+        fs::write(&file, "schema_version = 1\n").unwrap();
+        let error = file_kind(&file).unwrap_err();
+        assert!(matches!(error, ProjectError::UnknownKind { .. }));
     }
 }

@@ -1,13 +1,13 @@
 //! Film decorations: the sprocket band of a film strip, a 35 mm film
-//! canister, film that unrolls from a canister as a progress bar, and a
-//! photo album. They only draw; they publish no events.
+//! canister, film that unrolls from a canister as a progress bar, a memory
+//! card, and a photo album. They only draw; they publish no events.
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::mouse::Cursor;
 use iced::widget::canvas::{self, Frame, Geometry, Path, Text};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme};
 
-use crate::theme::{self, AMBER, FILM_BASE, MONO};
+use crate::theme::{self, AMBER, FILM_BASE, MONO, SD_CARD};
 
 /// Distance between two sprocket holes in pixels.
 const SPROCKET_PITCH: f32 = 16.0;
@@ -46,6 +46,15 @@ pub fn film_progress<'a, M: 'a>(fraction: f32, band: Color) -> Element<'a, M> {
 /// A closed photo album with a print on its cover, as large as a canister.
 pub fn album<'a, M: 'a>() -> Element<'a, M> {
     canvas::Canvas::new(Album)
+        .width(CANISTER_SIZE.width)
+        .height(CANISTER_SIZE.height)
+        .into()
+}
+
+/// An SD memory card with a short `label`, as large as a canister. It stands
+/// for digital photos.
+pub fn sd_card<'a, M: 'a>(label: String) -> Element<'a, M> {
+    canvas::Canvas::new(SdCard { label })
         .width(CANISTER_SIZE.width)
         .height(CANISTER_SIZE.height)
         .into()
@@ -250,6 +259,75 @@ impl<M> canvas::Program<M> for FilmProgress {
         frame.with_save(|frame| {
             frame.scale(PROGRESS_SCALE);
             draw_canister(frame, self.band, "", CANISTER_BODY.x + CANISTER_BODY.width);
+        });
+        vec![frame.into_geometry()]
+    }
+}
+
+struct SdCard {
+    label: String,
+}
+
+impl<M> canvas::Program<M> for SdCard {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        const CUT_CORNER: f32 = 16.0;
+
+        let mut frame = Frame::new(renderer, bounds.size());
+        let card = Rectangle::new(Point::new(22.0, 6.0), Size::new(66.0, 88.0));
+        let (right, bottom) = (card.x + card.width, card.y + card.height);
+
+        let shell = Path::new(|builder| {
+            builder.move_to(card.position());
+            builder.line_to(Point::new(right - CUT_CORNER, card.y));
+            builder.line_to(Point::new(right, card.y + CUT_CORNER));
+            builder.line_to(Point::new(right, bottom));
+            builder.line_to(Point::new(card.x, bottom));
+            builder.close();
+        });
+        frame.fill(&shell, SD_CARD);
+
+        // The gold contacts at the top edge.
+        for contact in 0..5_u8 {
+            frame.fill_rectangle(
+                Point::new(card.x + 7.0 + f32::from(contact) * 8.0, card.y + 5.0),
+                Size::new(5.0, 13.0),
+                Color::from_rgb8(0xc8, 0x9b, 0x52),
+            );
+        }
+        // The write-protection switch on the left edge.
+        frame.fill_rectangle(
+            Point::new(card.x - 2.0, card.y + 26.0),
+            Size::new(4.0, 11.0),
+            Color::from_rgb8(0xd6, 0xd2, 0xca),
+        );
+
+        let sticker = Rectangle::new(
+            Point::new(card.x + 7.0, card.y + 30.0),
+            Size::new(card.width - 14.0, 48.0),
+        );
+        frame.fill(
+            &Path::rounded_rectangle(sticker.position(), sticker.size(), 3.0.into()),
+            Color::from_rgb8(0xe9, 0xe1, 0xd2),
+        );
+        frame.fill_rectangle(sticker.position(), Size::new(sticker.width, 8.0), AMBER);
+        frame.fill_text(Text {
+            content: self.label.clone(),
+            position: Point::new(sticker.center_x(), sticker.y + 28.0),
+            color: Color::from_rgb8(0x1e, 0x1a, 0x17),
+            size: 14.0.into(),
+            font: MONO,
+            align_x: Horizontal::Center.into(),
+            align_y: Vertical::Center,
+            ..Text::default()
         });
         vec![frame.into_geometry()]
     }

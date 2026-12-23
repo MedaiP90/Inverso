@@ -1,6 +1,8 @@
 use inverso_core::{DensityRange, EndPoints, FilmBase, NegativeParams};
-use inverso_engine::SourceKind;
-use inverso_project::{FilmFormat, FilmType, Frame, Orientation, Roll};
+use inverso_engine::{PRINT_ENGINE, SourceKind};
+use inverso_project::{
+    FilmFormat, FilmType, Frame, Orientation, PrintSession, Roll, SESSION_FILE_NAME, SessionPhoto,
+};
 
 use super::*;
 use crate::import::Import;
@@ -24,7 +26,7 @@ fn placeholder_screens_navigate_through_the_workflow() {
         ),
         (
             Message::RollSettings(roll_settings::Message::Imported(Import {
-                scans: vec![(PathBuf::from("/roll/01.tif"), SourceKind::Tiff)],
+                files: vec![(PathBuf::from("/roll/01.tif"), SourceKind::Tiff)],
                 skipped: Vec::new(),
             })),
             Destination::RollSettings,
@@ -58,7 +60,7 @@ fn placeholder_screens_navigate_through_the_workflow() {
             Destination::RollGrid,
         ),
         (
-            Message::UnsavedAnswered(Leave::CloseRoll, SaveChoice::Discard),
+            Message::UnsavedAnswered(Leave::CloseDocument, SaveChoice::Discard),
             Destination::Welcome,
         ),
     ];
@@ -77,12 +79,19 @@ fn state_with_roll(frames: u32) -> State {
     let frames = (1..=frames)
         .map(|number| Frame::new(number, format!("/roll/{number:02}.tif")))
         .collect();
-    state.project = Some(Project {
+    state.document = Some(Document::Roll(Project {
         roll: Roll::new(FilmType::C41, FilmFormat::Mm35, frames),
         file: PathBuf::from("/roll/roll.inverso.toml"),
-    });
+    }));
     state.navigate(Destination::RollGrid);
     state
+}
+
+fn roll_mut(state: &mut State) -> &mut Roll {
+    match &mut state.document {
+        Some(Document::Roll(project)) => &mut project.roll,
+        _ => panic!("expected an open roll"),
+    }
 }
 
 #[test]
@@ -117,7 +126,7 @@ fn grid(state: &State) -> &roll_grid::State {
 }
 
 fn frame_overrides(state: &State) -> Vec<FrameOverrides> {
-    let roll = &state.project.as_ref().unwrap().roll;
+    let roll = &state.project().unwrap().roll;
     roll.frames
         .iter()
         .map(|frame| frame.overrides.clone())
@@ -127,9 +136,7 @@ fn frame_overrides(state: &State) -> Vec<FrameOverrides> {
 #[test]
 fn paste_to_the_grid_selection_is_one_undo_step() {
     let mut state = state_with_roll(4);
-    state.project.as_mut().unwrap().roll.frames[0]
-        .overrides
-        .tint = Some(0.2);
+    roll_mut(&mut state).frames[0].overrides.tint = Some(0.2);
     let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(0)));
     assert!(!grid(&state).can_paste());
     let _ = state.update(Message::Copy);
@@ -245,9 +252,7 @@ fn grid_rotation_of_three_frames_is_one_undo_step() {
 #[test]
 fn flip_of_the_roll_changes_all_frames_in_one_undo_step() {
     let mut state = state_with_roll(3);
-    state.project.as_mut().unwrap().roll.frames[1]
-        .overrides
-        .orientation = Some(Orientation::Cw90);
+    roll_mut(&mut state).frames[1].overrides.orientation = Some(Orientation::Cw90);
     let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(0)));
 
     let _ = state.update(Message::RollGrid(roll_grid::Message::FlipRoll));
@@ -328,7 +333,7 @@ fn cancel_returns_to_the_filled_roll_settings() {
     let _ = state.update(Message::Welcome(welcome::Message::NewRoll));
     let _ = state.update(Message::RollSettings(roll_settings::Message::Imported(
         Import {
-            scans: vec![(PathBuf::from("/roll/01.tif"), SourceKind::Tiff)],
+            files: vec![(PathBuf::from("/roll/01.tif"), SourceKind::Tiff)],
             skipped: Vec::new(),
         },
     )));
@@ -463,7 +468,7 @@ fn analyzed_project(name: &str) -> Project {
 fn saved_project_opens_with_the_same_roll() {
     let project = analyzed_project("round-trip");
     let mut saved = state();
-    saved.project = Some(project.clone());
+    saved.document = Some(Document::Roll(project.clone()));
 
     let _ = saved.update(Message::Save);
     let mut opened = state();
@@ -490,11 +495,11 @@ fn saved_project_opens_with_the_same_roll() {
 fn only_the_last_change_is_auto_saved() {
     let project = analyzed_project("auto-save");
     let mut state = state();
-    state.project = Some(project.clone());
+    state.document = Some(Document::Roll(project.clone()));
 
-    let _ = state.roll_changed();
+    let _ = state.document_changed();
     let first = state.save_generation;
-    let _ = state.roll_changed();
+    let _ = state.document_changed();
     let _ = state.update(Message::AutoSave(first));
     assert!(!project.file.exists(), "an older change must not save");
 
@@ -509,9 +514,9 @@ fn unsaved_state(name: &str) -> (State, Project) {
     let project = analyzed_project(name);
     let mut state = state();
     state.settings.auto_save = false;
-    state.project = Some(project.clone());
+    state.document = Some(Document::Roll(project.clone()));
     state.navigate(Destination::RollGrid);
-    let _ = state.roll_changed();
+    let _ = state.document_changed();
     (state, project)
 }
 
@@ -525,7 +530,7 @@ fn close_with_unsaved_changes_waits_for_the_answer() {
     assert_eq!(state.destination(), Destination::RollGrid);
     assert!(!project.file.exists());
     let _ = state.update(Message::UnsavedAnswered(
-        Leave::CloseRoll,
+        Leave::CloseDocument,
         SaveChoice::Cancel,
     ));
     assert_eq!(state.destination(), Destination::RollGrid);
@@ -537,7 +542,10 @@ fn close_with_unsaved_changes_waits_for_the_answer() {
 fn save_answer_saves_then_closes_the_roll() {
     let (mut state, project) = unsaved_state("answer-save");
 
-    let _ = state.update(Message::UnsavedAnswered(Leave::CloseRoll, SaveChoice::Save));
+    let _ = state.update(Message::UnsavedAnswered(
+        Leave::CloseDocument,
+        SaveChoice::Save,
+    ));
 
     assert!(project.file.exists());
     assert!(!state.unsaved);
@@ -550,7 +558,7 @@ fn discard_answer_closes_without_save() {
     let (mut state, project) = unsaved_state("answer-discard");
 
     let _ = state.update(Message::UnsavedAnswered(
-        Leave::CloseRoll,
+        Leave::CloseDocument,
         SaveChoice::Discard,
     ));
 
@@ -604,7 +612,7 @@ const LENS_SHIFT: ColorShift = ColorShift {
 };
 
 fn fringe_removal(state: &State) -> Option<FringeRemoval> {
-    state.project.as_ref().unwrap().roll.fringe_removal
+    state.project().unwrap().roll.fringe_removal
 }
 
 /// Moves the fringe switch of the roll grid.
@@ -737,7 +745,7 @@ fn a_change_of_the_fringe_removal_renders_no_thumbnails() {
 fn a_lens_measured_after_the_roll_closed_changes_nothing() {
     let mut state = state_with_roll(2);
     let cancel = start_measurement(&mut state);
-    let _ = state.do_leave(Leave::CloseRoll);
+    let _ = state.do_leave(Leave::CloseDocument);
 
     let _ = state.update(Message::LensMeasured(
         Arc::clone(&cancel),
@@ -782,4 +790,225 @@ fn a_failed_measurement_leaves_the_fringe_removal_off_and_shows_the_error() {
     assert_eq!(fringe_removal(&state), None);
     assert!(!grid(&state).is_measuring_lens());
     assert!(state.error().unwrap().contains("no frame can be read"));
+}
+
+/// A session of two photos in the folder of the test `name`, without a file.
+fn session_project(name: &str) -> SessionProject {
+    let dir = std::env::temp_dir().join(format!("inverso-session-app-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let photos = ["a.png", "b.raf"].map(|file| SessionPhoto::new(dir.join(file)));
+    SessionProject {
+        session: PrintSession::new(PRINT_ENGINE, photos.to_vec()),
+        file: dir.join(SESSION_FILE_NAME),
+    }
+}
+
+/// The message for a loaded session: the first photo is ready, the second failed.
+fn photos_loaded() -> Message {
+    let thumbnails = analysis::Thumbnails {
+        ready: vec![(0, image::Handle::from_rgba(1, 1, vec![0; 4]))],
+        failures: vec![(1, "cannot decode".to_owned())],
+    };
+    let event = analysis::Event::SessionLoaded(Box::new(thumbnails));
+    Message::Analysis(analysis::Message::Event(event))
+}
+
+/// A state that loads the photos of `project`, imported with the dialog.
+fn loading_state(project: &SessionProject) -> State {
+    let mut state = state();
+    state.settings.auto_save = false;
+    let _ = state.update(Message::Welcome(welcome::Message::PrintPhotos));
+    assert_eq!(state.destination(), Destination::PrintImport);
+    let files = project.session.photos.iter();
+    let imported = print_import::Message::Imported(Import {
+        files: files
+            .map(|photo| (photo.path.clone(), SourceKind::Raw))
+            .collect(),
+        skipped: Vec::new(),
+    });
+    let _ = state.update(Message::PrintImport(imported));
+    let _ = state.update(Message::PrintImport(print_import::Message::Continue));
+    assert_eq!(state.destination(), Destination::Analysis);
+    state
+}
+
+#[test]
+fn imported_photos_show_in_the_session_grid_and_back_goes_to_the_welcome_screen() {
+    let project = session_project("import");
+    let mut state = loading_state(&project);
+
+    let _ = state.update(photos_loaded());
+
+    assert_eq!(state.session(), Some(&project));
+    assert!(state.project().is_none());
+    let Screen::SessionGrid(grid) = &state.screen else {
+        panic!("expected the session grid");
+    };
+    let failures: Vec<_> = grid.failures().collect();
+    assert_eq!(failures, [("b.raf", "cannot decode")]);
+
+    let _ = state.update(Message::SessionGrid(session_grid::Message::Back));
+    let _ = state.update(Message::UnsavedAnswered(
+        Leave::CloseDocument,
+        SaveChoice::Discard,
+    ));
+    assert_eq!(state.destination(), Destination::Welcome);
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn cancel_of_the_photo_load_keeps_the_photos_and_saves_nothing() {
+    let project = session_project("cancel");
+    let mut state = loading_state(&project);
+
+    let _ = state.update(Message::Analysis(analysis::Message::Cancel));
+    let _ = state.update(Message::Save);
+
+    let Screen::PrintImport(form, _) = &state.screen else {
+        panic!("expected the import dialog");
+    };
+    assert_eq!(form.new_session(), Some(project.clone()));
+    assert!(state.session().is_none());
+    assert!(!project.file.exists());
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_file_dropped_on_the_photo_dialog_stays_in_it() {
+    let mut state = state();
+    let _ = state.update(Message::Welcome(welcome::Message::PrintPhotos));
+    let _ = state.update(Message::FileDropped(PathBuf::from("photo.png")));
+    assert_eq!(state.destination(), Destination::PrintImport);
+}
+
+/// Writes `project` to its file and opens the file from the recent list.
+fn open_from_recent(project: &SessionProject) -> State {
+    inverso_project::save_session(&project.session, &project.file).unwrap();
+    let mut state = state();
+    let chosen = welcome::Message::ProjectChosen(Some(project.file.clone()));
+    let _ = state.update(Message::Welcome(chosen));
+    state
+}
+
+#[test]
+fn a_saved_session_opens_with_the_changes_of_two_photos() {
+    let mut project = session_project("round-trip");
+    project.session.settings.print.film = "kodak_ektar_100".into();
+    project.session.photos[0].overrides.exposure = Some(0.5);
+    project.session.photos[1].geometry.mirror = true;
+
+    let mut state = open_from_recent(&project);
+
+    assert_eq!(state.error(), None);
+    assert_eq!(state.session(), Some(&project));
+    assert_eq!(state.destination(), Destination::Analysis);
+    assert_eq!(state.settings().recent_projects, [project.file.clone()]);
+    let _ = state.update(photos_loaded());
+    assert_eq!(state.destination(), Destination::SessionGrid);
+    assert!(!state.unsaved, "an opened session has no change");
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_new_session_and_its_edits_are_auto_saved() {
+    let project = session_project("auto-save");
+    let mut state = loading_state(&project);
+    state.settings.auto_save = true;
+    let _ = state.update(photos_loaded());
+    assert!(!project.file.exists());
+    let _ = state.update(Message::AutoSave(state.save_generation));
+    assert!(project.file.exists());
+
+    let Some(Document::Session(open)) = &mut state.document else {
+        panic!("expected an open session");
+    };
+    open.session.photos[1].overrides.tint = Some(0.2);
+    let _ = state.document_changed();
+    let _ = state.update(Message::AutoSave(state.save_generation));
+
+    let saved = load_session(&project.file).unwrap().session;
+    assert_eq!(saved.photos[1].overrides.tint, Some(0.2));
+    assert!(!state.unsaved);
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn back_with_an_unsaved_session_waits_for_the_answer() {
+    let project = session_project("ask");
+    let mut state = loading_state(&project);
+    let _ = state.update(photos_loaded());
+
+    let _ = state.update(Message::SessionGrid(session_grid::Message::Back));
+    assert_eq!(state.destination(), Destination::SessionGrid);
+    assert!(!project.file.exists());
+
+    let save = Message::UnsavedAnswered(Leave::CloseDocument, SaveChoice::Save);
+    let _ = state.update(save);
+    assert!(project.file.exists());
+    assert_eq!(state.destination(), Destination::Welcome);
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn each_open_path_takes_a_renamed_roll_and_a_renamed_session() {
+    let roll = analyzed_project("open-paths");
+    let session = session_project("open-paths");
+    let roll_file = roll.file.with_file_name("my roll.toml");
+    let session_file = session.file.with_file_name("my prints.toml");
+    inverso_project::save(&roll.roll, &roll_file).unwrap();
+    inverso_project::save_session(&session.session, &session_file).unwrap();
+
+    for file in [&roll_file, &session_file] {
+        // The dialog and the recent list send the same message.
+        let mut chosen = state();
+        let message = welcome::Message::ProjectChosen(Some(file.clone()));
+        let _ = chosen.update(Message::Welcome(message));
+        let mut dropped = state();
+        // The file argument of the app takes the same path as a drop.
+        let _ = dropped.update(Message::FileDropped(file.clone()));
+
+        for state in [chosen, dropped] {
+            assert_eq!(state.error(), None);
+            assert_eq!(state.document.as_ref().map(Document::file), Some(&**file));
+            assert_eq!(state.session().is_some(), *file == session_file);
+        }
+    }
+    std::fs::remove_dir_all(roll.file.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(session.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_session_of_another_engine_shows_one_message_and_a_save_removes_it() {
+    let mut project = session_project("engine");
+    project.session.engine = "old engine".into();
+
+    let mut opened = open_from_recent(&project);
+
+    let notice = opened.notice.clone().unwrap();
+    assert!(notice.contains("The colors can change") && notice.contains("old engine"));
+    let _ = opened.update(photos_loaded());
+    assert!(
+        opened.notice.is_some(),
+        "the load must not hide the message"
+    );
+    let _ = opened.update(Message::NoticeDismissed);
+    let _ = opened.update(Message::Save);
+    let mut again = state();
+    let _ = again.update(Message::FileDropped(project.file.clone()));
+    assert_eq!(again.notice, None);
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_session_with_an_unknown_film_shows_an_error() {
+    let mut project = session_project("unknown-film");
+    project.session.settings.print.film = "no_such_film".into();
+
+    let state = open_from_recent(&project);
+
+    assert!(state.error().is_some_and(|e| e.contains("no_such_film")));
+    assert!(state.session().is_none());
+    assert_eq!(state.destination(), Destination::Welcome);
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }

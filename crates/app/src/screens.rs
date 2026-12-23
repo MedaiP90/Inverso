@@ -7,9 +7,12 @@ pub mod analysis;
 pub mod export;
 pub mod frame_view;
 pub mod presets;
+pub mod print_import;
 pub mod roll_grid;
 pub mod roll_settings;
+pub mod session_grid;
 pub mod settings;
+pub mod source_files;
 pub mod welcome;
 
 mod metadata_form;
@@ -17,8 +20,10 @@ mod metadata_form;
 use std::path::{Path, PathBuf};
 
 use iced::Task;
-use inverso_engine::ExportPresets;
-use inverso_project::{FringeRemoval, Roll};
+use inverso_engine::{ExportPresets, Film, PRINT_ENGINE, Paper, films, papers};
+use inverso_project::{
+    FringeRemoval, LoadedSession, PrintEngine, PrintSession, ProjectError, Roll,
+};
 
 use crate::edit::{Command, Turn};
 use crate::settings::Settings;
@@ -37,7 +42,68 @@ impl Project {
     }
 }
 
-/// The name of a roll: the folder that holds its project file `file`.
+/// A session of digital prints and the path of its file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionProject {
+    pub session: PrintSession,
+    pub file: PathBuf,
+}
+
+impl SessionProject {
+    /// The name of the session: the folder that holds its file.
+    pub fn name(&self) -> String {
+        roll_name(&self.file)
+    }
+}
+
+/// The open document. The app has one at a time.
+#[derive(Debug, Clone, PartialEq)]
+#[expect(clippy::large_enum_variant, reason = "only one value exists at a time")]
+pub enum Document {
+    Roll(Project),
+    Session(SessionProject),
+}
+
+impl Document {
+    /// Writes the document to its file.
+    pub fn save(&self) -> Result<(), ProjectError> {
+        match self {
+            Self::Roll(project) => inverso_project::save(&project.roll, &project.file),
+            Self::Session(project) => {
+                inverso_project::save_session(&project.session, &project.file)
+            }
+        }
+    }
+
+    pub fn file(&self) -> &Path {
+        match self {
+            Self::Roll(project) => &project.file,
+            Self::Session(project) => &project.file,
+        }
+    }
+
+    /// The word for the document in a text for the user.
+    pub fn noun(&self) -> &'static str {
+        match self {
+            Self::Roll(_) => "roll",
+            Self::Session(_) => "session",
+        }
+    }
+}
+
+/// Loads the session file `path` for the films and papers of this app.
+pub(crate) fn load_session(path: &Path) -> Result<LoadedSession, ProjectError> {
+    let films: Vec<&str> = films().iter().map(Film::id).collect();
+    let papers: Vec<&str> = papers().iter().map(Paper::id).collect();
+    let engine = PrintEngine {
+        version: PRINT_ENGINE,
+        films: &films,
+        papers: &papers,
+    };
+    inverso_project::load_session(path, &engine)
+}
+
+/// The name of a roll or a session: the folder that holds its file `file`.
 pub fn roll_name(file: &Path) -> String {
     file.parent()
         .and_then(Path::file_name)
@@ -51,9 +117,12 @@ pub fn roll_name(file: &Path) -> String {
 pub enum Destination {
     Welcome,
     RollSettings,
+    /// The "Print digital photos" dialog over the welcome screen.
+    PrintImport,
     Analysis,
     RollGrid,
     FrameView,
+    SessionGrid,
     /// The app settings dialog over the current screen.
     Settings,
     /// The "Manage presets" dialog, in place of the app settings dialog.
@@ -80,21 +149,25 @@ pub enum Action<M> {
     Analyze(Box<Project>),
     /// Keep the analyzed roll and show the roll grid.
     Analyzed(Box<analysis::Analyzed>),
+    /// Keep the new session and load its photos.
+    LoadSession(Box<SessionProject>),
+    /// Show the grid of the open session with these thumbnails.
+    SessionLoaded(Box<analysis::Thumbnails>),
     /// Show the frame view of the frame at this index of the open roll.
     OpenFrame(usize),
     /// Open the project file at this path.
     OpenProject(PathBuf),
     /// Remove the project file at this path from the recent projects.
     ForgetRecentProject(PathBuf),
-    /// Save the open project now.
+    /// Save the open roll or session now.
     SaveProject,
     /// Keep this table as the last export of the open roll and run the
     /// export task. Its messages go back to the dialog.
     StartExport(toml::Table, Task<M>),
     /// Keep and save the changed export presets.
     SaveExportPresets(ExportPresets),
-    /// Close the open roll and show the welcome screen.
-    CloseRoll,
+    /// Close the open roll or session and show the welcome screen.
+    CloseDocument,
     /// Apply an edit of the open roll as one undo step.
     Edit(Command),
     /// Apply one step of a continuous drag; see [`Action::DragEnd`].
@@ -143,13 +216,15 @@ impl<M: Send + 'static> Action<M> {
             Self::SaveSettings(settings) => Action::SaveSettings(settings),
             Self::Analyze(project) => Action::Analyze(project),
             Self::Analyzed(analyzed) => Action::Analyzed(analyzed),
+            Self::LoadSession(project) => Action::LoadSession(project),
+            Self::SessionLoaded(thumbnails) => Action::SessionLoaded(thumbnails),
             Self::OpenFrame(frame) => Action::OpenFrame(frame),
             Self::OpenProject(file) => Action::OpenProject(file),
             Self::ForgetRecentProject(file) => Action::ForgetRecentProject(file),
             Self::SaveProject => Action::SaveProject,
             Self::StartExport(last, task) => Action::StartExport(last, task.map(wrap)),
             Self::SaveExportPresets(presets) => Action::SaveExportPresets(presets),
-            Self::CloseRoll => Action::CloseRoll,
+            Self::CloseDocument => Action::CloseDocument,
             Self::Edit(command) => Action::Edit(command),
             Self::Drag(command) => Action::Drag(command),
             Self::DragEnd => Action::DragEnd,

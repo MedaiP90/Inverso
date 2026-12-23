@@ -32,24 +32,24 @@ use crate::theme::{
 use crate::widgets::sprocket_band;
 
 /// Frames in one strip: film folders keep a 35 mm roll in strips of six.
-const FRAMES_PER_STRIP: usize = 6;
+pub(super) const FRAMES_PER_STRIP: usize = 6;
 /// Largest and smallest width of a tile in logical pixels. The tiles
 /// shrink so that a strip of six fits in the window.
 const MAX_TILE_WIDTH: f32 = 200.0;
 const MIN_TILE_WIDTH: f32 = 100.0;
 /// Space around the thumbnail for the selection outline.
-const TILE_PADDING: f32 = 3.0;
+pub(super) const TILE_PADDING: f32 = 3.0;
 /// Height of the sprocket bands above and below the frames.
-const SPROCKET_HEIGHT: f32 = 16.0;
+pub(super) const SPROCKET_HEIGHT: f32 = 16.0;
 /// Height of the edge print with the frame numbers.
-const EDGE_HEIGHT: f32 = 16.0;
+pub(super) const EDGE_HEIGHT: f32 = 16.0;
 /// Space between the frames of a strip.
-const SPACING: f32 = 10.0;
+pub(super) const SPACING: f32 = 10.0;
 /// Space at the ends of a strip.
-const STRIP_PADDING: f32 = 12.0;
+pub(super) const STRIP_PADDING: f32 = 12.0;
 /// Space between two strips on the light table.
-const STRIP_SPACING: f32 = 20.0;
-const PADDING: f32 = 24.0;
+pub(super) const STRIP_SPACING: f32 = 20.0;
+pub(super) const PADDING: f32 = 24.0;
 /// Width that the scrollbar takes from the grid.
 const SCROLLBAR_WIDTH: f32 = 12.0;
 /// Width of the side panel with the roll settings.
@@ -349,7 +349,7 @@ impl State {
 
     pub fn update(&mut self, message: Message) -> Action<Message> {
         match message {
-            Message::CloseRoll => return Action::CloseRoll,
+            Message::CloseRoll => return Action::CloseDocument,
             Message::Save => return Action::SaveProject,
             Message::Clicked(frame) => {
                 self.select(frame, self.modifiers);
@@ -1024,7 +1024,7 @@ impl State {
 
 /// Width of a tile so that a strip of six frames fits in a window of
 /// `window_width` pixels, in the limits of the tile width.
-fn tile_width(window_width: f32) -> f32 {
+pub(super) fn tile_width(window_width: f32) -> f32 {
     let available = window_width
         - PANEL_WIDTH
         - 1.0
@@ -1036,18 +1036,18 @@ fn tile_width(window_width: f32) -> f32 {
 }
 
 /// Height of a tile: a 3:2 frame at the tile width.
-fn tile_height(tile_width: f32) -> f32 {
+pub(super) fn tile_height(tile_width: f32) -> f32 {
     (tile_width * 2.0 / 3.0).round()
 }
 
 /// Width of a strip of six frames. A short last strip keeps the full
 /// length, as a cut strip in a film folder does.
-fn strip_width(tile_width: f32) -> f32 {
+pub(super) fn strip_width(tile_width: f32) -> f32 {
     FRAMES_PER_STRIP as f32 * (tile_width + SPACING) - SPACING + 2.0 * STRIP_PADDING
 }
 
 /// Height of a strip: the frames, the sprocket bands, and the edge print.
-fn strip_height(tile_width: f32) -> f32 {
+pub(super) fn strip_height(tile_width: f32) -> f32 {
     tile_height(tile_width) + 2.0 * SPROCKET_HEIGHT + EDGE_HEIGHT
 }
 
@@ -1174,11 +1174,11 @@ fn fringe_slider<'a>(
 }
 
 /// A small label with `details` as tooltip.
-fn badge<'a>(
+pub(super) fn badge<'a, M: 'a>(
     label: Text<'a>,
     details: &'a str,
     style: fn(&iced::Theme) -> container::Style,
-) -> Element<'a, Message> {
+) -> Element<'a, M> {
     tooltip(
         container(label.size(12)).padding([2, 6]).style(style),
         container(text(details).size(12))

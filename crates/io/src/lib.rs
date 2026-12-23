@@ -12,7 +12,7 @@ mod xmp;
 
 pub use decode::{
     DecodeWarning, DecodedFrame, SourceInfo, SourceKind, WhiteBalance, decode, decode_photo,
-    has_photo_extension, has_supported_extension, probe, read_source_info,
+    has_photo_extension, has_supported_extension, probe, probe_photo, read_source_info,
 };
 pub use export::{
     BitDepth, DEFAULT_JPEG_QUALITY, ExportError, ExportFormat, ExportOptions, InvalidBitDepth,
