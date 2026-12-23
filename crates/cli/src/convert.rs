@@ -7,8 +7,8 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, bail, ensure};
 use indicatif::ProgressBar;
 use inverso_engine::{
-    Backend, Engine, EngineOptions, ExportJob, ExportPresets, ExportSettings, Progress,
-    has_supported_extension,
+    Backend, Engine, EngineOptions, ExportJob, ExportPresets, ExportReport, ExportSettings,
+    Progress, has_supported_extension,
 };
 use inverso_project::{
     BwOutput, BwSource, DefectSettings, FilmFormat, FilmType, Frame, FringeRemoval, Roll,
@@ -49,13 +49,14 @@ pub fn run(
     if let Some(path) = &args.metadata {
         apply_metadata(&mut roll, path)?;
     }
-    check_out_dir(&roll, &args.out)?;
+    check_out_dir(roll.frames.iter().map(|frame| &frame.source), &args.out)?;
     let job = ExportJob {
         settings: export_settings(&args.export)?,
         folder: args.out.clone(),
-        roll_name: roll_name(&args),
+        roll_name: roll_name(args.project.as_deref(), &args.inputs),
     };
-    let indices = frame_indices(&roll, args.export.frames.as_ref())?;
+    let numbers: Vec<u32> = roll.frames.iter().map(|frame| frame.number).collect();
+    let indices = frame_indices(&numbers, args.export.frames.as_ref())?;
 
     let engine = Engine::new(EngineOptions {
         detect_frames: !args.no_detect,
@@ -86,36 +87,49 @@ pub fn run(
     let report = engine.export(&roll, &indices, &job, show, cancel)?;
     bar.finish_and_clear();
 
+    let outcome = print_report(&report, indices.len(), &args.out, |index| {
+        source_of(&roll, index)
+    });
+    if let Some(notice) = &report.gpu_notice {
+        eprintln!("{}", notice.text());
+    }
+    print_frames_to_check(&roll);
+    Ok(outcome)
+}
+
+/// Tells the user which of the `total` files were written and which failed.
+/// `source_of` gives the input file of an index in the report.
+pub fn print_report<'a>(
+    report: &ExportReport,
+    total: usize,
+    out: &Path,
+    source_of: impl Fn(usize) -> &'a Path,
+) -> Outcome {
     eprintln!(
-        "{} of {} frames written to {}",
+        "{} of {total} frames written to {}",
         report.written.len(),
-        indices.len(),
-        args.out.display()
+        out.display()
     );
     for failure in &report.failures {
         eprintln!(
             "failed: {}: {}",
-            source_of(&roll, failure.index).display(),
+            source_of(failure.index).display(),
             chain(&failure.error)
         );
     }
     if report.cancelled {
         eprintln!("cancelled: the other frames were not converted");
     }
-    if let Some(notice) = &report.gpu_notice {
-        eprintln!("{}", notice.text());
-    }
-    print_frames_to_check(&roll);
-    Ok(if report.failures.is_empty() && !report.cancelled {
+    if report.failures.is_empty() && !report.cancelled {
         Outcome::Complete
     } else {
         Outcome::Incomplete
-    })
+    }
 }
 
 /// The export settings: the preset, or the defaults, with the options of
 /// the command line on top.
-fn export_settings(args: &ExportArgs) -> anyhow::Result<ExportSettings> {
+pub fn export_settings(args: &ExportArgs) -> anyhow::Result<ExportSettings> {
     let mut settings = match &args.preset {
         Some(name) => {
             let presets = ExportPresets::default_path()
@@ -151,26 +165,26 @@ fn export_settings(args: &ExportArgs) -> anyhow::Result<ExportSettings> {
     Ok(settings)
 }
 
-/// The indices of the frames with the given numbers, or of all frames.
-fn frame_indices(roll: &Roll, numbers: Option<&FrameNumbers>) -> anyhow::Result<Vec<usize>> {
-    let Some(FrameNumbers(numbers)) = numbers else {
-        return Ok((0..roll.frames.len()).collect());
+/// The indices of the `selected` frame numbers in `known`, or of all frames.
+pub fn frame_indices(known: &[u32], selected: Option<&FrameNumbers>) -> anyhow::Result<Vec<usize>> {
+    let Some(FrameNumbers(numbers)) = selected else {
+        return Ok((0..known.len()).collect());
     };
     numbers
         .iter()
         .map(|&number| {
-            roll.frames
+            known
                 .iter()
-                .position(|frame| frame.number == number)
-                .with_context(|| format!("the roll has no frame {number}"))
+                .position(|&known| known == number)
+                .with_context(|| format!("there is no frame {number}"))
         })
         .collect()
 }
 
 /// The name of the roll for the file names: the folder of the project
 /// file, or the folder of the scans.
-fn roll_name(args: &ConvertArgs) -> String {
-    let folder = match (&args.project, args.inputs.as_slice()) {
+pub fn roll_name(project: Option<&Path>, inputs: &[PathBuf]) -> String {
+    let folder = match (project, inputs) {
         (Some(project), _) => project.parent(),
         (None, [dir]) if dir.is_dir() => Some(dir.as_path()),
         (None, inputs) => inputs.first().and_then(|file| file.parent()),
@@ -208,7 +222,11 @@ fn load_roll(args: &ConvertArgs, film: Option<FilmType>) -> anyhow::Result<Roll>
     if let Some(path) = &args.project {
         return Ok(inverso_project::load(path)?);
     }
-    let sources = input_files(&args.inputs, args.flat_field.as_deref())?;
+    let sources = input_files(
+        &args.inputs,
+        args.flat_field.as_deref(),
+        has_supported_extension,
+    )?;
     let frames = (1..)
         .zip(sources)
         .map(|(number, source)| Frame::new(number, source))
@@ -234,7 +252,13 @@ fn apply_metadata(roll: &mut Roll, path: &Path) -> anyhow::Result<()> {
 
 /// Lists the scan files: all supported files of one folder sorted by name,
 /// or the given files in their order. The flat-field photo is not a frame.
-pub fn input_files(inputs: &[PathBuf], flat_field: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
+///
+/// `is_supported` tells the files of the folder that the command can read.
+pub fn input_files(
+    inputs: &[PathBuf],
+    flat_field: Option<&Path>,
+    is_supported: fn(&Path) -> bool,
+) -> anyhow::Result<Vec<PathBuf>> {
     let files = match inputs {
         [dir] if dir.is_dir() => {
             let mut files = Vec::new();
@@ -242,7 +266,7 @@ pub fn input_files(inputs: &[PathBuf], flat_field: Option<&Path>) -> anyhow::Res
                 .with_context(|| format!("cannot read the folder {}", dir.display()))?
             {
                 let path = entry?.path();
-                if path.is_file() && !is_hidden(&path) && has_supported_extension(&path) {
+                if path.is_file() && !is_hidden(&path) && is_supported(&path) {
                     files.push(path);
                 }
             }
@@ -378,14 +402,17 @@ fn print_frames_to_check(roll: &Roll) {
     }
 }
 
-/// Refuses an output folder that holds input scans, so the export can
-/// never mix its files with the scans.
-fn check_out_dir(roll: &Roll, out: &Path) -> anyhow::Result<()> {
+/// Refuses an output folder that holds input files, so the export can
+/// never mix its files with them.
+pub fn check_out_dir<'a>(
+    sources: impl IntoIterator<Item = &'a PathBuf>,
+    out: &Path,
+) -> anyhow::Result<()> {
     let Ok(out) = out.canonicalize() else {
-        return Ok(()); // It does not exist yet, so it holds no scan.
+        return Ok(()); // It does not exist yet, so it holds no input file.
     };
-    for frame in &roll.frames {
-        let folder = frame.source.parent().map(|dir| {
+    for source in sources {
+        let folder = source.parent().map(|dir| {
             if dir.as_os_str().is_empty() {
                 Path::new(".")
             } else {
@@ -394,7 +421,7 @@ fn check_out_dir(roll: &Roll, out: &Path) -> anyhow::Result<()> {
         });
         if folder.and_then(|dir| dir.canonicalize().ok()).as_ref() == Some(&out) {
             bail!(
-                "the output folder {} holds input scans; choose another folder",
+                "the output folder {} holds input scans or photos; choose another folder",
                 out.display()
             );
         }

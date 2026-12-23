@@ -121,9 +121,10 @@ The app saves the roll automatically. You can turn this off in **Settings**. To 
 
 ## Command-line usage
 
-`inverso-cli` processes a roll without the GUI. It has three commands:
+`inverso-cli` works without the GUI. It has four commands:
 
 - `convert`: converts a roll (C-41, B&W, or E-6) to TIFF, PNG, or JPEG files. The default is 16-bit sRGB TIFF.
+- `print`: prints digital photos on a simulated film and paper. See [Print digital photos](#print-digital-photos).
 - `detect`: finds the rotation and the crop of each frame, without a conversion.
 - `defects`: writes the debug images of the dust and scratch detection of a project.
 
@@ -155,7 +156,41 @@ inverso-cli convert --project ./roll/roll.inverso.toml --out ./positives
 | `--jobs <n>` | Number of worker threads (default: all cores) |
 | `-v`, `-vv` / `-q`, `-qq` | More or fewer log messages. `RUST_LOG` overrides them. |
 
-The output folder must not be a folder with input scans. Press Ctrl-C one time to stop after the frames in work, two times to quit at once.
+### Print digital photos
+
+`inverso-cli print` simulates a film and a paper for digital photos: RAW, DNG, TIFF, JPEG, and PNG files. It uses the white balance and the orientation from the camera, and sets the exposure automatically.
+
+```sh
+# Show the films, and the papers that fit each film:
+inverso-cli print --list-films
+
+# All photos of a folder on Portra 400, on its recommended paper:
+inverso-cli print ./photos --film kodak_portra_400 --out ./prints
+
+# Another paper, and half a stop more exposure:
+inverso-cli print ./photos --film kodak_gold_200 --paper kodak_supra_endura --exposure 0.5 --out ./prints
+
+# Files in Display P3:
+inverso-cli print ./photos --film kodak_ektar_100 --color-space display-p3 --out ./prints
+```
+
+| Option | Meaning |
+|---|---|
+| `--film <id>`, `--paper <id>` | Film and paper. Without `--paper`, the recommended paper of the film. A slide film has no paper. |
+| `--exposure <stops>` | Exposure of the film, −3 to 3. Positive is brighter. |
+| `--temperature <value>`, `--tint <value>` | White balance, −1 to 1. Positive is warmer, or more magenta. |
+| `--print-exposure <stops>` | Exposure of the print, −2 to 2. Positive is brighter. |
+| `--filter-magenta <value>`, `--filter-yellow <value>` | Filters of the enlarger, −30 to 30. More magenta makes the print greener, and more yellow makes it bluer. |
+| `--film-format <format>` | `35mm`, `6x45`, `6x6`, `6x7`, or `6x9`. A larger film has smaller grain. |
+| `--grain <amount>`, `--halation <amount>` | Amount of the effect: 0 is none, 1 is normal, 2 is double. |
+
+The export options of `convert` work here too, for example `--preset`, `--file-format`, and `--resize`. ProPhoto RGB is not available, so the preset "Archive TIFF" needs `--color-space` with another space.
+
+The command prints one photo at a time. A photo of 26 megapixels needs about 3.4 GB of memory.
+
+### Stop and exit codes
+
+The output folder must not be a folder with input scans or photos. Press Ctrl-C one time to stop after the frames in work, two times to quit at once.
 
 Exit codes: `0` all frames converted, `1` some frames failed or were cancelled (the command lists them), `2` invalid arguments or a fatal error.
 

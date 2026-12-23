@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use inverso_core::{DensityError, FilmBaseError, FlatFieldError};
 use inverso_io::{DecodeError, ExportError};
+use inverso_print::PrintError;
 
 /// Error of one frame. It stops only that frame, not the roll operation.
 #[derive(Debug, thiserror::Error)]
@@ -14,6 +15,9 @@ pub enum FrameError {
 
     #[error("flat-field correction failed")]
     FlatField(#[from] FlatFieldError),
+
+    #[error(transparent)]
+    Print(#[from] PrintError),
 
     #[error(transparent)]
     Export(#[from] ExportError),
@@ -68,6 +72,10 @@ pub enum EngineError {
 
     #[error("cannot find the density end points")]
     Density(#[from] DensityError),
+
+    /// The film, the paper, or the color space of a print cannot be used.
+    #[error(transparent)]
+    Print(#[from] PrintError),
 
     #[error("invalid export settings")]
     ExportSettings(#[source] ExportError),

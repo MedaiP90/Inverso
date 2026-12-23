@@ -1953,6 +1953,7 @@ dependencies = [
  "inverso-detect",
  "inverso-gpu",
  "inverso-io",
+ "inverso-print",
  "inverso-project",
  "inverso-retouch",
  "rayon",

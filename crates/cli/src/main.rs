@@ -1,5 +1,5 @@
 //! Command-line interface for batch conversion of film rolls without a GUI,
-//! and for the frame and defect detection alone.
+//! for the frame and defect detection alone, and for prints of digital photos.
 //!
 //! Exit codes: 0 = all frames converted (or detected), 1 = some frames failed or were
 //! cancelled, 2 = invalid arguments or a fatal error.
@@ -8,6 +8,7 @@ mod args;
 mod convert;
 mod defects;
 mod detect;
+mod print;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -46,6 +47,8 @@ fn main() -> ExitCode {
         Command::Convert(args) => convert::run(*args, gpu_backend(cli.gpu), &bar, &CANCEL),
         // Frame detection runs on the CPU only, so it opens no GPU.
         Command::Detect(args) => detect::run(&args, &bar),
+        // The film simulation runs on the CPU only, so it opens no GPU.
+        Command::Print(args) => print::run(*args, &bar, &CANCEL),
         Command::Defects(args) => defects::run(&args, gpu_backend(cli.gpu), &bar, &CANCEL),
     };
     bar.finish_and_clear();

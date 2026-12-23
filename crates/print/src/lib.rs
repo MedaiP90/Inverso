@@ -4,18 +4,16 @@
 //! shows a type of the engine, so the engine can be replaced.
 
 mod catalog;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "only the tests render until the photo render exists"
-    )
-)]
+mod input;
+mod params;
+mod render;
 mod simulation;
 
 pub use catalog::{
     Film, FilmGroup, OutputPath, Paper, PaperLabel, SuggestedSet, films, papers, suggested_sets,
 };
+pub use input::{auto_exposure, input_matrix};
+pub use render::{Effects, PrintOutput, Printer};
 
 use inverso_core::image::ImageError;
 
@@ -33,6 +31,11 @@ pub enum PrintError {
 
     #[error("unknown paper \"{0}\"")]
     UnknownPaper(String),
+
+    #[error(
+        "the film simulation cannot make ProPhoto RGB files; use sRGB, Display P3, or Adobe RGB"
+    )]
+    UnsupportedColorSpace,
 
     #[error("image size {width}x{height} is too large for the film simulation")]
     ImageTooLarge { width: usize, height: usize },

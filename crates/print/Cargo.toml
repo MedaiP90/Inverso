@@ -10,13 +10,13 @@ publish = false
 
 [dependencies]
 inverso-core = { path = "../core" }
+rayon.workspace = true
 spektrafilm-core.workspace = true
 spektrafilm-gpu.workspace = true
 spektrafilm-math.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-rayon.workspace = true
 toml.workspace = true
 
 [lints]

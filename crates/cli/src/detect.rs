@@ -6,7 +6,9 @@ use std::path::Path;
 
 use anyhow::Context;
 use indicatif::ProgressBar;
-use inverso_engine::{Engine, EngineOptions, FrameGeometry, Polarity, Progress, frame_format};
+use inverso_engine::{
+    Engine, EngineOptions, FrameGeometry, Polarity, Progress, frame_format, has_supported_extension,
+};
 
 use crate::args::{DetectArgs, FilmTypeArg};
 use crate::convert::{Outcome, input_files};
@@ -14,7 +16,7 @@ use crate::convert::{Outcome, input_files};
 /// Runs the `detect` command: prints one line for each frame and writes
 /// the JSON result on request.
 pub fn run(args: &DetectArgs, bar: &ProgressBar) -> anyhow::Result<Outcome> {
-    let sources = input_files(&args.inputs, None)?;
+    let sources = input_files(&args.inputs, None, has_supported_extension)?;
     let polarity = match args.film {
         FilmTypeArg::C41 | FilmTypeArg::Bw => Polarity::Negative,
         FilmTypeArg::E6 => Polarity::Slide,

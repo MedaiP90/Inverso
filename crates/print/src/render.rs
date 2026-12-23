@@ -1,0 +1,428 @@
+//! Full render of a digital photo: film, paper, and encoded output image.
+
+use inverso_core::{CameraImage, LinearImage, OutputColorSpace, PrintSettings};
+use rayon::prelude::*;
+
+use crate::input::{apply_input_matrix, input_matrix};
+use crate::params::runtime_params;
+use crate::simulation::Simulation;
+use crate::{Film, OutputPath, Paper, PrintError};
+
+/// Which effects a render has.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Effects {
+    /// Grain, halation, and all other effects of the film and the paper.
+    #[default]
+    All,
+    /// Each pixel depends only on its own color.
+    ColorsOnly,
+}
+
+/// The picture that a [`Printer`] makes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrintOutput {
+    /// Color space of the picture. ProPhoto RGB is not available.
+    pub color_space: OutputColorSpace,
+    /// Long side of the photo on the film in mm. It sets the size of the
+    /// grain and the halation. A part of a photo has a part of this length.
+    pub film_long_side_mm: f32,
+    pub effects: Effects,
+}
+
+impl Default for PrintOutput {
+    /// An sRGB picture of a full 35mm frame, with all effects.
+    fn default() -> Self {
+        Self {
+            color_space: OutputColorSpace::Srgb,
+            film_long_side_mm: 36.0,
+            effects: Effects::All,
+        }
+    }
+}
+
+/// Prints digital photos with one set of settings.
+pub struct Printer {
+    simulation: Simulation,
+    settings: PrintSettings,
+    color_space: OutputColorSpace,
+}
+
+impl Printer {
+    /// Prepares the film and the paper. This finds each error of the
+    /// settings before the first photo.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the film or the paper is unknown, or if the color
+    /// space is ProPhoto RGB.
+    pub fn new(settings: &PrintSettings, output: &PrintOutput) -> Result<Self, PrintError> {
+        let film = Film::by_id(&settings.film)?;
+        let path = film.output_path();
+        let paper = match (path, &settings.paper) {
+            (OutputPath::DirectScan, _) => None,
+            (OutputPath::Print { .. }, Some(id)) => Some(Paper::by_id(id)?),
+            (OutputPath::Print { default_paper }, None) => Some(default_paper),
+        };
+        let params = runtime_params(settings, path, output)?;
+        Ok(Self {
+            simulation: Simulation::new(film, paper, params)?,
+            settings: settings.clone(),
+            color_space: output.color_space,
+        })
+    }
+
+    /// Prints `photo` and returns the picture with encoded values in 0.0–1.0.
+    ///
+    /// `auto_exposure` is the result of [`auto_exposure`](crate::auto_exposure)
+    /// in stops. A photo of 24 megapixels needs about 3 GB of memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image is too large for the engine.
+    pub fn print(&self, photo: CameraImage, auto_exposure: f32) -> Result<LinearImage, PrintError> {
+        let matrix = input_matrix(photo.camera_to_xyz, &self.settings, auto_exposure);
+        let light = apply_input_matrix(photo.image, &matrix)?;
+        encode(self.simulation.run(light)?, self.color_space)
+    }
+}
+
+/// Applies the transfer function of `space` in place.
+fn encode(image: LinearImage, space: OutputColorSpace) -> Result<LinearImage, PrintError> {
+    let (width, height) = (image.width(), image.height());
+    let mut data = image.into_data();
+    data.par_iter_mut()
+        .for_each(|value| *value = space.encode(value.clamp(0.0, 1.0)));
+    Ok(LinearImage::try_new(width, height, data)?)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use inverso_core::color::SRGB_TO_XYZ;
+
+    use super::*;
+    use crate::films;
+
+    /// Linear value of mid-gray in the engine.
+    pub(crate) const MID_GRAY: f32 = 0.184;
+
+    const NEGATIVE: &str = "kodak_portra_400";
+    const SLIDE: &str = "fujifilm_velvia_100";
+
+    /// Films with reference files.
+    const REFERENCE_FILMS: [&str; 3] = [NEGATIVE, "kodak_vision3_500t", SLIDE];
+    /// The output color spaces with the names of the reference files.
+    const SPACES: [(OutputColorSpace, &str); 3] = [
+        (OutputColorSpace::Srgb, "srgb"),
+        (OutputColorSpace::DisplayP3, "display_p3"),
+        (OutputColorSpace::AdobeRgb, "adobe_rgb"),
+    ];
+    const CHART_SIZE: (usize, usize) = (64, 48);
+
+    // All limits are levels of 255.
+    const ENGINE_LIMIT: f32 = 0.05;
+    const FULL_PATH_LIMIT: f32 = 0.15;
+    const TABLE_LIMIT: f32 = 0.1;
+
+    const COLORS_ONLY: PrintOutput = PrintOutput {
+        color_space: OutputColorSpace::Srgb,
+        film_long_side_mm: 36.0,
+        effects: Effects::ColorsOnly,
+    };
+
+    /// A photo in linear sRGB.
+    pub(crate) fn photo(image: LinearImage) -> CameraImage {
+        CameraImage {
+            image,
+            camera_to_xyz: SRGB_TO_XYZ,
+        }
+    }
+
+    pub(crate) fn gray_photo(width: usize, height: usize, level: f32) -> CameraImage {
+        photo(LinearImage::try_new(width, height, vec![level; width * height * 3]).unwrap())
+    }
+
+    /// Prints one gray pixel for each level with the exact colors.
+    pub(crate) fn print_grays(settings: &PrintSettings, levels: &[f32]) -> Vec<[f32; 3]> {
+        let data = levels.iter().flat_map(|level| [*level; 3]).collect();
+        let row = photo(LinearImage::try_new(levels.len(), 1, data).unwrap());
+        let picture = print(settings, &COLORS_ONLY, row);
+        (0..levels.len())
+            .map(|x| picture.pixel(x, 0).unwrap())
+            .collect()
+    }
+
+    fn print(settings: &PrintSettings, output: &PrintOutput, photo: CameraImage) -> LinearImage {
+        let printer = Printer::new(settings, output).unwrap();
+        printer.print(photo, 0.0).unwrap()
+    }
+
+    /// The output for a part of a 24 megapixel photo with `width` pixels, so
+    /// the grain has its real size.
+    fn photo_part(width: usize) -> PrintOutput {
+        PrintOutput {
+            film_long_side_mm: 36.0 * width as f32 / 6000.0,
+            ..PrintOutput::default()
+        }
+    }
+
+    fn on_film(film: &str) -> PrintSettings {
+        PrintSettings {
+            film: film.into(),
+            ..PrintSettings::default()
+        }
+    }
+
+    pub(crate) fn default_paper(film: &Film) -> Option<&'static Paper> {
+        match film.output_path() {
+            OutputPath::Print { default_paper } => Some(default_paper),
+            OutputPath::DirectScan => None,
+        }
+    }
+
+    fn mid_gray_mean(settings: &PrintSettings) -> f32 {
+        let [rgb] = print_grays(settings, &[MID_GRAY])[..] else {
+            panic!("one gray gives one pixel");
+        };
+        rgb.iter().sum::<f32>() / 3.0
+    }
+
+    fn read_chart(name: &str) -> LinearImage {
+        let path = format!("{}/tests/reference/{name}.f32", env!("CARGO_MANIFEST_DIR"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+        let (values, _) = bytes.as_chunks();
+        let data = values
+            .iter()
+            .map(|value| f32::from_le_bytes(*value))
+            .collect();
+        LinearImage::try_new(CHART_SIZE.0, CHART_SIZE.1, data).unwrap()
+    }
+
+    /// Largest difference in levels of 255. A value that is not a number
+    /// gives an infinite difference.
+    fn max_difference(a: &LinearImage, b: &LinearImage) -> f32 {
+        assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+        let differences = a.data().iter().zip(b.data()).map(|(a, b)| (a - b).abs());
+        differences
+            .map(|d| if d.is_nan() { f32::INFINITY } else { d * 255.0 })
+            .fold(0.0, f32::max)
+    }
+
+    /// Standard deviation of the green channel.
+    fn noise(image: &LinearImage) -> f32 {
+        let green = || image.data().iter().skip(1).step_by(3);
+        let count = green().count() as f32;
+        let mean = green().sum::<f32>() / count;
+        (green().map(|value| (value - mean).powi(2)).sum::<f32>() / count).sqrt()
+    }
+
+    #[test]
+    fn colors_agree_with_the_reference() {
+        let chart = read_chart("input");
+        for id in REFERENCE_FILMS {
+            let film = Film::by_id(id).unwrap();
+            for (color_space, suffix) in SPACES {
+                let output = PrintOutput {
+                    color_space,
+                    ..COLORS_ONLY
+                };
+                let mut params = runtime_params(&on_film(id), film.output_path(), &output).unwrap();
+                params.io.input_color_space = "sRGB".into();
+
+                let actual = Simulation::new(film, default_paper(film), params)
+                    .unwrap()
+                    .run(chart.clone())
+                    .unwrap();
+
+                let difference = max_difference(&actual, &read_chart(&format!("{id}.{suffix}")));
+                println!("{id}, {suffix}: {difference}");
+                assert!(difference <= ENGINE_LIMIT, "{id}, {suffix}: {difference}");
+            }
+        }
+    }
+
+    #[test]
+    fn full_path_agrees_with_the_reference() {
+        let chart = photo(read_chart("input"));
+        for id in REFERENCE_FILMS {
+            for (color_space, suffix) in SPACES {
+                let output = PrintOutput {
+                    color_space,
+                    ..COLORS_ONLY
+                };
+                let actual = print(&on_film(id), &output, chart.clone());
+
+                let reference = read_chart(&format!("{id}.{suffix}"));
+                let expected = encode(reference, color_space).unwrap();
+                let difference = max_difference(&actual, &expected);
+                println!("{id}, {suffix}: {difference}");
+                assert!(
+                    difference <= FULL_PATH_LIMIT,
+                    "{id}, {suffix}: {difference}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tables_give_the_same_picture_as_the_exact_calculation() {
+        for id in [NEGATIVE, SLIDE] {
+            let film = Film::by_id(id).unwrap();
+            // Strong grain at the real pixel size moves the densities to the
+            // ends of the tables.
+            let with_tables =
+                runtime_params(&on_film(id), film.output_path(), &photo_part(CHART_SIZE.0))
+                    .unwrap();
+            for exposure in [-3.0, 0.0, 3.0] {
+                let settings = PrintSettings {
+                    exposure,
+                    ..on_film(id)
+                };
+                let matrix = input_matrix(SRGB_TO_XYZ, &settings, 0.0);
+                let light = apply_input_matrix(read_chart("input"), &matrix).unwrap();
+                let mut exact = with_tables.clone();
+                exact.settings.use_enlarger_lut = false;
+                exact.settings.use_scanner_lut = false;
+
+                let [a, b] = [with_tables.clone(), exact].map(|params| {
+                    let picture = Simulation::new(film, default_paper(film), params)
+                        .unwrap()
+                        .run(light.clone())
+                        .unwrap();
+                    encode(picture, OutputColorSpace::Srgb).unwrap()
+                });
+
+                let difference = max_difference(&a, &b);
+                println!("{id}, {exposure:+} stops: {difference}");
+                assert!(
+                    difference <= TABLE_LIMIT,
+                    "{id}, {exposure} stops: {difference}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn more_exposure_makes_the_picture_brighter_for_each_film() {
+        films().par_iter().for_each(|film| {
+            let normal = on_film(film.id());
+            let brighter = PrintSettings {
+                exposure: 1.0,
+                ..normal.clone()
+            };
+            let (normal, brighter) = (mid_gray_mean(&normal), mid_gray_mean(&brighter));
+            assert!(
+                brighter > normal + 0.01,
+                "{}: {normal}, {brighter}",
+                film.name()
+            );
+        });
+    }
+
+    #[test]
+    fn more_print_exposure_makes_the_print_brighter() {
+        let brighter = PrintSettings {
+            print_exposure: 1.0,
+            ..PrintSettings::default()
+        };
+
+        assert!(mid_gray_mean(&brighter) > mid_gray_mean(&PrintSettings::default()) + 0.1);
+    }
+
+    #[test]
+    fn each_filter_changes_the_print() {
+        let normal = print_grays(&PrintSettings::default(), &[MID_GRAY])[0];
+        let magenta = PrintSettings {
+            filter_magenta: 20.0,
+            ..PrintSettings::default()
+        };
+        let yellow = PrintSettings {
+            filter_yellow: 20.0,
+            ..PrintSettings::default()
+        };
+        // On a negative print, a magenta filter gives green and a yellow filter gives blue.
+        let [_, green, _] = print_grays(&magenta, &[MID_GRAY])[0];
+        let [_, _, blue] = print_grays(&yellow, &[MID_GRAY])[0];
+
+        assert!(green > normal[1] + 0.02, "{green}, {normal:?}");
+        assert!(blue > normal[2] + 0.02, "{blue}, {normal:?}");
+    }
+
+    #[test]
+    fn grain_amount_scales_the_noise() {
+        // The scan of a slide has no glare, so the grain is the only noise.
+        let render = |grain| {
+            let settings = PrintSettings {
+                grain,
+                ..on_film(SLIDE)
+            };
+            print(&settings, &photo_part(128), gray_photo(128, 128, MID_GRAY))
+        };
+        let none = render(0.0);
+
+        assert_eq!(none, render(0.0));
+        assert!(noise(&none) < 1e-4, "{}", noise(&none));
+        let ratio = noise(&render(2.0)) / noise(&render(1.0));
+        assert!((1.8..2.2).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn gray_stays_gray_in_each_color_space() {
+        for (color_space, name) in SPACES {
+            for id in [NEGATIVE, SLIDE] {
+                let output = PrintOutput {
+                    color_space,
+                    ..COLORS_ONLY
+                };
+                let picture = print(&on_film(id), &output, gray_photo(1, 1, MID_GRAY));
+                let rgb = picture.pixel(0, 0).unwrap();
+                let max = rgb.iter().copied().fold(f32::MIN, f32::max);
+                let min = rgb.iter().copied().fold(f32::MAX, f32::min);
+                println!("{id}, {name}: {rgb:?}");
+                assert!((max - min) * 255.0 < 3.0, "{id}, {name}: {rgb:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn prophoto_output_is_an_error() {
+        let output = PrintOutput {
+            color_space: OutputColorSpace::ProPhoto,
+            ..PrintOutput::default()
+        };
+
+        let error = Printer::new(&PrintSettings::default(), &output).err();
+
+        assert!(matches!(error, Some(PrintError::UnsupportedColorSpace)));
+    }
+
+    #[test]
+    fn unknown_film_and_paper_are_errors() {
+        let paper = PrintSettings {
+            paper: Some("no_paper".into()),
+            ..PrintSettings::default()
+        };
+        let output = PrintOutput::default();
+
+        assert!(matches!(
+            Printer::new(&on_film("no_film"), &output).err(),
+            Some(PrintError::UnknownFilm(id)) if id == "no_film"
+        ));
+        assert!(matches!(
+            Printer::new(&paper, &output).err(),
+            Some(PrintError::UnknownPaper(id)) if id == "no_paper"
+        ));
+    }
+
+    #[test]
+    fn a_slide_film_ignores_the_paper() {
+        let with_paper = PrintSettings {
+            paper: Some("kodak_2383".into()),
+            ..on_film(SLIDE)
+        };
+
+        assert_eq!(
+            print_grays(&with_paper, &[MID_GRAY]),
+            print_grays(&on_film(SLIDE), &[MID_GRAY])
+        );
+    }
+}

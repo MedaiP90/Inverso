@@ -19,6 +19,7 @@ inverso-core = { path = "../core" }
 inverso-detect = { path = "../detect" }
 inverso-gpu = { path = "../gpu" }
 inverso-io = { path = "../io" }
+inverso-print = { path = "../print" }
 inverso-project = { path = "../project" }
 inverso-retouch = { path = "../retouch" }
 directories.workspace = true

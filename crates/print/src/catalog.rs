@@ -1,5 +1,6 @@
 //! The films and the papers of the simulation, and which paper fits a film.
 
+use std::fmt;
 use std::sync::LazyLock;
 
 use spektrafilm_core::data_source::EmbeddedSource;
@@ -131,6 +132,19 @@ pub enum PaperLabel {
     /// At least 11% more contrast than the recommended paper.
     MoreContrast,
     Similar,
+}
+
+impl fmt::Display for PaperLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Recommended => "Recommended",
+            Self::StrongColorCast => "Strong color cast",
+            Self::BlackAndWhite => "Black and white",
+            Self::Cinema => "Cinema",
+            Self::MoreContrast => "More contrast",
+            Self::Similar => "Similar",
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -307,10 +321,11 @@ impl SuggestedSet {
 
 #[cfg(test)]
 mod tests {
+    use inverso_core::PrintSettings;
     use rayon::prelude::*;
 
     use super::*;
-    use crate::simulation::{MID_GRAY, colors_only, gray_row, render};
+    use crate::render::tests::{MID_GRAY, default_paper, print_grays};
 
     /// Limit of the label "More contrast".
     const MORE_CONTRAST: f32 = 1.11;
@@ -323,10 +338,14 @@ mod tests {
 
     impl GrayScale {
         fn measure(film: &Film, paper: Option<&Paper>) -> Self {
-            let input = gray_row(&[MID_GRAY / 2.0, MID_GRAY, MID_GRAY * 2.0]);
-            let output = render(film, paper, colors_only(), input).unwrap();
+            let settings = PrintSettings {
+                film: film.id().into(),
+                paper: paper.map(|paper| paper.id().into()),
+                ..PrintSettings::default()
+            };
+            let picture = print_grays(&settings, &[MID_GRAY / 2.0, MID_GRAY, MID_GRAY * 2.0]);
             Self(std::array::from_fn(|x| {
-                output.pixel(x, 0).unwrap().map(|value| value * 255.0)
+                picture[x].map(|value| value * 255.0)
             }))
         }
 
@@ -343,13 +362,6 @@ mod tests {
             let [_, mid, _] = self.0;
             mid.iter().copied().fold(f32::MIN, f32::max)
                 - mid.iter().copied().fold(f32::MAX, f32::min)
-        }
-    }
-
-    fn default_paper(film: &Film) -> Option<&'static Paper> {
-        match film.output_path() {
-            OutputPath::Print { default_paper } => Some(default_paper),
-            OutputPath::DirectScan => None,
         }
     }
 

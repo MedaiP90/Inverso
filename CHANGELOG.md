@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Prints of digital photos on a simulated film and paper, with the CLI command
+  `inverso-cli print`. It has 22 films and 9 papers; `--list-films` shows them.
+
 ### Removed
 
 - macOS packages for Intel Macs. The macOS app and the CLI are now for Apple

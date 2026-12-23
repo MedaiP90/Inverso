@@ -3,11 +3,16 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::PathBuf;
 
+use clap::builder::PossibleValuesParser;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
-use inverso_engine::{BitDepth, FileFormat, FileNameTemplate, GpuMode, OutputColorSpace};
+use inverso_engine::{
+    BitDepth, FileFormat, FileNameTemplate, Film, GpuMode, OutputColorSpace, Paper, PrintSettings,
+    WHITE_BALANCE_RANGE, films, papers,
+};
 use inverso_project::{FilmFormat, NormRect, Sensitivity};
 
-/// Batch conversion of scanned film negatives without the GUI.
+/// Batch conversion of scanned film negatives, and prints of digital photos,
+/// without the GUI.
 #[derive(Debug, Parser)]
 #[command(name = "inverso-cli", version, about)]
 pub struct Cli {
@@ -32,11 +37,117 @@ pub struct Cli {
 pub enum Command {
     /// Convert a roll of negatives to positive TIFF, PNG, or JPEG files.
     Convert(Box<ConvertArgs>),
+    /// Print digital photos on a simulated film and paper.
+    Print(Box<PrintArgs>),
     /// Detect the rotation and the crop of each frame, without a conversion.
     Detect(DetectArgs),
     /// Detect the dust, hairs and scratches of each frame of a project and
     /// write the debug images of the detector, without a conversion.
     Defects(DefectsArgs),
+}
+
+/// Arguments of `print`.
+#[derive(Debug, Args)]
+pub struct PrintArgs {
+    /// One folder (all supported files, sorted by name) or a list of files:
+    /// RAW, DNG, TIFF, JPEG, or PNG.
+    #[arg(required_unless_present = "list_films")]
+    pub inputs: Vec<PathBuf>,
+
+    /// Show each film with its papers, and exit.
+    #[arg(long)]
+    pub list_films: bool,
+
+    /// Film ID; use --list-films to show all.
+    #[arg(
+        long,
+        value_name = "ID",
+        required_unless_present = "list_films",
+        value_parser = PossibleValuesParser::new(films().iter().map(Film::id)),
+        hide_possible_values = true
+    )]
+    pub film: Option<String>,
+
+    /// Paper ID [default: the recommended paper of the film]. A slide film
+    /// has no paper.
+    #[arg(
+        long,
+        value_name = "ID",
+        value_parser = PossibleValuesParser::new(papers().iter().map(Paper::id)),
+        hide_possible_values = true
+    )]
+    pub paper: Option<String>,
+
+    /// Output folder. It is created if it does not exist.
+    #[arg(long, value_name = "DIR", required_unless_present = "list_films")]
+    pub out: Option<PathBuf>,
+
+    /// Exposure of the film in stops, -3 to 3, added to the automatic
+    /// exposure. Positive is brighter.
+    #[arg(
+        long, value_name = "STOPS", default_value = "0", allow_negative_numbers = true,
+        value_parser = |text: &str| parse_in_range(text, PrintSettings::EXPOSURE_RANGE)
+    )]
+    pub exposure: f32,
+
+    /// White balance, -1 (cold) to 1 (warm).
+    #[arg(
+        long, value_name = "VALUE", default_value = "0", allow_negative_numbers = true,
+        value_parser = |text: &str| parse_in_range(text, WHITE_BALANCE_RANGE)
+    )]
+    pub temperature: f32,
+
+    /// White balance, -1 (green) to 1 (magenta).
+    #[arg(
+        long, value_name = "VALUE", default_value = "0", allow_negative_numbers = true,
+        value_parser = |text: &str| parse_in_range(text, WHITE_BALANCE_RANGE)
+    )]
+    pub tint: f32,
+
+    /// Exposure of the print in stops, -2 to 2. Positive is brighter. It has
+    /// no effect on a slide film.
+    #[arg(
+        long, value_name = "STOPS", default_value = "0", allow_negative_numbers = true,
+        value_parser = |text: &str| parse_in_range(text, PrintSettings::PRINT_EXPOSURE_RANGE)
+    )]
+    pub print_exposure: f32,
+
+    /// Magenta filter of the enlarger, -30 to 30. Positive makes the print
+    /// greener. It has no effect on a slide film.
+    #[arg(
+        long, value_name = "VALUE", default_value = "0", allow_negative_numbers = true,
+        value_parser = |text: &str| parse_in_range(text, PrintSettings::FILTER_RANGE)
+    )]
+    pub filter_magenta: f32,
+
+    /// Yellow filter of the enlarger, -30 to 30. Positive makes the print
+    /// bluer. It has no effect on a slide film.
+    #[arg(
+        long, value_name = "VALUE", default_value = "0", allow_negative_numbers = true,
+        value_parser = |text: &str| parse_in_range(text, PrintSettings::FILTER_RANGE)
+    )]
+    pub filter_yellow: f32,
+
+    /// Film format. A larger film has smaller grain and halation.
+    #[arg(long, value_enum, default_value = "35mm")]
+    pub film_format: FormatArg,
+
+    /// Amount of grain, 0 (none) to 2 (200%).
+    #[arg(
+        long, value_name = "AMOUNT", default_value = "1",
+        value_parser = |text: &str| parse_in_range(text, PrintSettings::EFFECT_RANGE)
+    )]
+    pub grain: f32,
+
+    /// Amount of halation, 0 (none) to 2 (200%).
+    #[arg(
+        long, value_name = "AMOUNT", default_value = "1",
+        value_parser = |text: &str| parse_in_range(text, PrintSettings::EFFECT_RANGE)
+    )]
+    pub halation: f32,
+
+    #[command(flatten)]
+    pub export: ExportArgs,
 }
 
 /// Arguments of `defects`.
@@ -174,7 +285,7 @@ pub struct ConvertArgs {
     pub export: ExportArgs,
 }
 
-/// Export settings of `convert`. The options given here replace those of
+/// Export settings of `convert` and `print`. The options given here replace those of
 /// the preset.
 #[derive(Debug, Args)]
 pub struct ExportArgs {
@@ -425,6 +536,14 @@ fn parse_frames(text: &str) -> Result<FrameNumbers, String> {
     numbers.sort_unstable();
     numbers.dedup();
     Ok(FrameNumbers(numbers))
+}
+
+/// Reads a number from `min` to `max`.
+fn parse_in_range(text: &str, (min, max): (f32, f32)) -> Result<f32, String> {
+    match text.parse::<f32>() {
+        Ok(value) if (min..=max).contains(&value) => Ok(value),
+        _ => Err(format!("{text} is not a number from {min} to {max}")),
+    }
 }
 
 fn parse_degrees(text: &str) -> Result<f32, String> {
