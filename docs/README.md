@@ -5,6 +5,7 @@
 | [inverso-development-plan.md](inverso-development-plan.md) | The development plan: goal, architecture, pipeline, UI, milestones. |
 | [inverso-defect-detection.md](inverso-defect-detection.md) | The defect detection design (crate `retouch`): dust, hairs, and scratches in density, features, score, optional dark-field image. |
 | [inverso-color-fringe-plan.md](inverso-color-fringe-plan.md) | The plan for the removal of purple fringing and chromatic aberration of the scanning lens (M11). |
+| [inverso-digital-prints-plan.md](inverso-digital-prints-plan.md) | The plan for digital prints: film and paper simulation for digital photos (M12). Its milestone and decision IDs are out of date; see [the M12 reference](prompts/m12-digital-prints/00-fork-reference.md). |
 | [inverso-frame-detection.md](inverso-frame-detection.md) | The frame detection design (crate `detect`): masks, scan lines, line fit, confidence, roll consensus. |
 | [prompts/00-conventions.md](prompts/00-conventions.md) | Rules for every implementation prompt (workflow, decisions, finish, commit message). |
 | [prompts/](prompts/) | One folder per milestone, one prompt per task. Run them in order, each in a fresh Claude Code session. |
@@ -418,6 +419,23 @@ Plan: [inverso-color-fringe-plan.md](inverso-color-fringe-plan.md). M11-01, M11-
 - [x] [M11-04 Fringe rule for purple fringing](prompts/m11-color-fringes/04-fringe-rule.md) — `remove_fringes` in `core` (`fringe.rs`), with the start constants of the plan. Synthetic edges lose 72% to 79% of the color error. A fringe with a blur below about 1.6 px loses less than 65%, because the correction comes from the 3 × 3 mean. 26 MP takes about 0.85 s on a 6-core laptop. No caller uses it yet (M11-05).
 - [x] [M11-05 Roll setting, pipeline, and CLI](prompts/m11-color-fringes/05-roll-setting-pipeline-cli.md) — `Roll::fringe_removal`, project version 11, `fringe_correction` in `engine`, `convert --remove-fringes` (D-217 to D-220). With the setting off, the exports of 6 real frames have the same pixels as before (only the creation time in the ICC profile differs). Checked on 2 frames each of the Canon, xtra400, and portra160 rolls: the strong Canon fringe is gone, and script, roof tiles, and branches keep their color. The option adds about 0.2 to 1.0 s to an export of 4.4 to 5.8 s for one frame. The user accepted the comparison crops with the default strength of 100%. Side effect of the fringe rule in the open items.
 - [x] [M11-06 "Remove color fringes" switch and sliders in the light table](prompts/m11-color-fringes/06-light-table-switch.md) — `Command::set_fringe_removal`, the switch and the sliders in `roll_grid.rs`, the background measurement in `app.rs` (D-221, D-222). The user checked it in the app.
+
+### M12 — Digital prints
+
+Plan: [inverso-digital-prints-plan.md](inverso-digital-prints-plan.md). Read also the [reference for all M12 prompts](prompts/m12-digital-prints/00-fork-reference.md): it has the match between the plan tasks and the prompts, and the facts about the spektrafilm-rs fork. M12-01 and M12-02 do not depend on another prompt. M12-04 and M12-05 can be done in either order.
+
+- [ ] [M12-01 Crate `inverso-print`, the fork, films, and papers](prompts/m12-digital-prints/01-print-crate-films-and-papers.md)
+- [ ] [M12-02 "As shot" white balance, EXIF orientation, and PNG input](prompts/m12-digital-prints/02-digital-photo-decoding.md)
+- [ ] [M12-03 Full render and `inverso-cli print`](prompts/m12-digital-prints/03-render-and-cli.md) — **stop and decide** after this prompt: the user looks at 20 or more prints.
+- [ ] [M12-04 Print filter ranges and the session file](prompts/m12-digital-prints/04-session-model-and-filter-ranges.md)
+- [ ] [M12-05 Preview LUT on the CPU and the GPU](prompts/m12-digital-prints/05-preview-lut.md)
+- [ ] [M12-06 Session operations in the engine](prompts/m12-digital-prints/06-session-engine.md)
+- [ ] [M12-07 Import, save, and open sessions in the app](prompts/m12-digital-prints/07-import-save-open.md)
+- [ ] [M12-08 Session edits and session screen](prompts/m12-digital-prints/08-session-edits-and-screen.md)
+- [ ] [M12-09 Print view, crop, and before and after](prompts/m12-digital-prints/09-print-view-and-crop.md)
+- [ ] [M12-10 Effect controls and "Preview effects"](prompts/m12-digital-prints/10-effects-preview.md)
+- [ ] [M12-11 Export dialog, metadata, and export time](prompts/m12-digital-prints/11-export-and-metadata.md)
+- [ ] [M12-12 Credits, documentation, and release 1.2.0](prompts/m12-digital-prints/12-credits-docs-release.md) — part A (credits) must be done before any release.
 
 ## Open items
 
