@@ -13,7 +13,8 @@ use inverso_core::test_utils::{
 };
 use inverso_core::{
     CHANNELS, ColorShift, CropGeometry, DensityRange, EndPoints, FilmBase, FilmicCurve,
-    LinearImage, NormRect, OutputColorSpace, ToneCurve, crop_rotate, crop_with_geometry,
+    LinearImage, NegativeParams, NormRect, OutputColorSpace, ToneCurve, crop_rotate,
+    crop_with_geometry,
 };
 use inverso_engine::{
     Backend, Engine, EngineError, EngineOptions, ExportJob, ExportReport, ExportSettings,
@@ -21,7 +22,7 @@ use inverso_engine::{
 };
 use inverso_gpu::{FrameImage, FrameJob};
 use inverso_io::ExportOptions;
-use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, Orientation, Roll};
+use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, FringeRemoval, Orientation, Roll};
 
 mod common;
 
@@ -1000,34 +1001,42 @@ fn gpu_renders_match_the_cpu_for_every_film_type() {
         cpu_engine
             .analyze(&mut roll, None, |_| {}, &no_cancel())
             .unwrap();
-        for index in 0..roll.frames.len() {
-            for size in [RenderSize::Full, RenderSize::LongSide(320)] {
-                let render = |engine: &Engine| match size {
-                    RenderSize::Full => engine.render(&roll, index, size, |_| {}).unwrap(),
-                    RenderSize::LongSide(_) => {
-                        engine
-                            .render_with_histogram(&roll, index, size, |_| {})
-                            .unwrap()
-                            .0
-                    }
-                };
-                let cpu = render(&cpu_engine);
-                let gpu = render(&gpu_engine);
-                let name = format!("{:?} frame {index} {size:?}", roll.film);
-                assert!(gpu.gpu_notice.is_none(), "{name}: {:?}", gpu.gpu_notice);
-                let difference = ChannelDifference::between(&cpu.image, &gpu.image);
-                println!("{name}: {difference:?}");
-                for channel in 0..CHANNELS {
-                    assert!(
-                        difference.max[channel] <= GPU_MAX_DIFFERENCE
-                            && difference.mean[channel] <= GPU_MEAN_DIFFERENCE,
-                        "{name}: {difference:?}"
-                    );
+        assert_gpu_matches_cpu(&cpu_engine, &gpu_engine, &roll);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Renders every frame of `roll` at full size and as a viewer preview with
+/// both engines, and checks that the images are the same within the
+/// tolerance.
+#[track_caller]
+fn assert_gpu_matches_cpu(cpu_engine: &Engine, gpu_engine: &Engine, roll: &Roll) {
+    for index in 0..roll.frames.len() {
+        for size in [RenderSize::Full, RenderSize::LongSide(320)] {
+            let render = |engine: &Engine| match size {
+                RenderSize::Full => engine.render(roll, index, size, |_| {}).unwrap(),
+                RenderSize::LongSide(_) => {
+                    engine
+                        .render_with_histogram(roll, index, size, |_| {})
+                        .unwrap()
+                        .0
                 }
+            };
+            let cpu = render(cpu_engine);
+            let gpu = render(gpu_engine);
+            let name = format!("{:?} frame {index} {size:?}", roll.film);
+            assert!(gpu.gpu_notice.is_none(), "{name}: {:?}", gpu.gpu_notice);
+            let difference = ChannelDifference::between(&cpu.image, &gpu.image);
+            println!("{name}: {difference:?}");
+            for channel in 0..CHANNELS {
+                assert!(
+                    difference.max[channel] <= GPU_MAX_DIFFERENCE
+                        && difference.mean[channel] <= GPU_MEAN_DIFFERENCE,
+                    "{name}: {difference:?}"
+                );
             }
         }
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// The turned crop with a color shift is the same on the GPU and the CPU,
@@ -1080,18 +1089,145 @@ const SCAN_SHIFT: ColorShift = ColorShift {
     blue: 0.001,
 };
 
-/// A roll with two textured scans that have [`SCAN_SHIFT`], and an
-/// unreadable file between them.
-fn shifted_roll(dir: &Path) -> Roll {
-    let channels = [SCAN_SHIFT.red, 0.0, SCAN_SHIFT.blue].map(|shift| TextureChannel {
+/// Writes a textured scan with the color shift `shift` as an sRGB TIFF.
+fn write_textured_scan(path: &Path, shift: ColorShift) {
+    let channels = [shift.red, 0.0, shift.blue].map(|shift| TextureChannel {
         shift,
         ..TextureChannel::default()
     });
     let scan = map(&textured_image(900, 600, &channels, 0.0), srgb_encode);
+    inverso_io::export(&scan, &ExportOptions::default(), None, path, &[]).unwrap();
+}
+
+/// A roll of `film` with one textured scan with the color shift `shift`.
+/// The conversion values are set, so it needs no analysis.
+fn textured_roll(dir: &Path, film: FilmType, shift: ColorShift) -> Roll {
+    let path = dir.join(format!("red-{}.tif", shift.red));
+    write_textured_scan(&path, shift);
+    let mut roll = Roll::new(film, FilmFormat::Mm35, vec![Frame::new(1, path)]);
+    let range = DensityRange::new(-0.2, 1.0);
+    roll.negative = Some(if film.is_gray() {
+        NegativeParams {
+            film_base: FilmBase::try_gray(0.4).unwrap(),
+            end_points: EndPoints::Gray(range),
+            reference_exposure: None,
+        }
+    } else {
+        NegativeParams {
+            film_base: FilmBase::try_new([0.4; 3]).unwrap(),
+            end_points: EndPoints::Rgb([range; 3]),
+            reference_exposure: None,
+        }
+    });
+    roll
+}
+
+fn render_full(roll: &Roll) -> LinearImage {
+    Engine::default()
+        .render(roll, 0, RenderSize::Full, |_| {})
+        .unwrap()
+        .image
+}
+
+/// Checks that the fringe removal brings the render of a shifted scan near
+/// the render of the same scan without a shift. Both use
+/// `crop`.
+#[track_caller]
+fn assert_fringe_removal_reduces_the_color_error(name: &str, crop: Option<NormRect>) {
+    let dir = test_dir(name);
+    let mut exact = textured_roll(&dir, FilmType::C41, ColorShift::default());
+    let mut shifted = textured_roll(&dir, FilmType::C41, SCAN_SHIFT);
+    exact.crop = crop;
+    shifted.crop = crop;
+    let expected = render_full(&exact);
+    let error = |roll: &Roll| ChannelDifference::between(&render_full(roll), &expected).mean;
+
+    let before = error(&shifted);
+    shifted.fringe_removal = Some(FringeRemoval::new(SCAN_SHIFT));
+    let after = error(&shifted);
+
+    println!("{name}: {before:?}, then {after:?}");
+    for channel in [0, 2] {
+        assert!(
+            after[channel] < 0.5 * before[channel],
+            "{before:?}, then {after:?}"
+        );
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn fringe_removal_reduces_the_color_error_of_a_full_scan() {
+    assert_fringe_removal_reduces_the_color_error("fringes-full", None);
+}
+
+#[test]
+fn fringe_removal_reduces_the_color_error_of_a_cropped_frame() {
+    // Not in the center of the scan, where the shift is zero.
+    let crop = NormRect {
+        x: 0.4,
+        y: 0.05,
+        width: 0.55,
+        height: 0.6,
+    };
+    assert_fringe_removal_reduces_the_color_error("fringes-crop", Some(crop));
+}
+
+#[test]
+fn a_disabled_fringe_removal_changes_nothing() {
+    let dir = test_dir("fringes-disabled");
+    let mut roll = textured_roll(&dir, FilmType::C41, SCAN_SHIFT);
+    let expected = render_full(&roll);
+
+    roll.fringe_removal = Some(FringeRemoval {
+        enabled: false,
+        ..FringeRemoval::new(SCAN_SHIFT)
+    });
+
+    assert_eq!(render_full(&roll), expected);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn fringe_removal_does_not_change_a_bw_roll() {
+    let dir = test_dir("fringes-bw");
+    let mut roll = textured_roll(&dir, FilmType::Bw, SCAN_SHIFT);
+    let expected = render_full(&roll);
+
+    roll.fringe_removal = Some(FringeRemoval::new(SCAN_SHIFT));
+
+    assert_eq!(render_full(&roll), expected);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The fringe removal gives the same image on both backends, with and
+/// without the fringe rule: without it, the full size is one GPU chain.
+#[test]
+fn gpu_fringe_removal_matches_the_cpu() {
+    let Some(gpu) = common::usable_gpu() else {
+        return;
+    };
+    let cpu_engine = Engine::default();
+    let gpu_engine = Engine::default().with_backend(Backend::Gpu(gpu));
+    let dir = test_dir("fringes-gpu");
+    let mut roll = textured_roll(&dir, FilmType::C41, SCAN_SHIFT);
+    for fringe_amount in [1.0, 0.0] {
+        roll.fringe_removal = Some(FringeRemoval {
+            fringe_amount,
+            ..FringeRemoval::new(SCAN_SHIFT)
+        });
+        assert_gpu_matches_cpu(&cpu_engine, &gpu_engine, &roll);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A roll with two textured scans that have [`SCAN_SHIFT`], and an
+/// unreadable file between them.
+fn shifted_roll(dir: &Path) -> Roll {
     let paths = ["first.tif", "broken.tif", "last.tif"].map(|name| dir.join(name));
     fs::write(&paths[1], "not an image").unwrap();
     for path in [&paths[0], &paths[2]] {
-        inverso_io::export(&scan, &ExportOptions::default(), None, path, &[]).unwrap();
+        write_textured_scan(path, SCAN_SHIFT);
     }
     let frames = (1..).zip(paths).map(|(n, path)| Frame::new(n, path));
     Roll::new(FilmType::C41, FilmFormat::Mm35, frames.collect())

@@ -102,6 +102,7 @@ fn help_lists_the_convert_options() {
         "--bw-output",
         "--bw-channel",
         "--gray-world",
+        "--remove-fringes",
         "--metadata",
         "--preset",
         "--file-format",
@@ -269,6 +270,46 @@ fn bw_roll_converts_with_its_settings() {
     ] {
         assert!(text.contains(expected), "{expected} is not in {text}");
     }
+}
+
+/// Converts a roll of `film` with `--remove-fringes`, and returns the saved
+/// project and the messages.
+fn convert_without_fringes(film: &str) -> (String, String) {
+    let dir = test_dir(&format!("fringes-{film}"));
+    let scans = write_roll(&dir);
+    let out = dir.join("positives");
+    let project = dir.join("roll.inverso.toml");
+    let output = cli()
+        .arg("convert")
+        .arg(&scans)
+        .args(["--type", film, "--remove-fringes", "--out"])
+        .arg(&out)
+        .arg("--save-project")
+        .arg(&project)
+        .assert()
+        .code(0);
+    assert_eq!(tif_count(&out), FRAME_COUNT);
+    let messages = String::from_utf8_lossy(&output.get_output().stderr).into_owned();
+    (fs::read_to_string(&project).unwrap(), messages)
+}
+
+#[test]
+fn remove_fringes_turns_the_setting_on_in_the_saved_project() {
+    let (project, _) = convert_without_fringes("c41");
+    assert!(
+        project.contains(
+            "[fringe_removal]\nenabled = true\nshift_amount = 1.0\nfringe_amount = 1.0\n"
+        ),
+        "{project}"
+    );
+    assert!(project.contains("[fringe_removal.shift]"), "{project}");
+}
+
+#[test]
+fn remove_fringes_on_a_bw_roll_only_warns() {
+    let (project, messages) = convert_without_fringes("bw");
+    assert!(!project.contains("fringe_removal"), "{project}");
+    assert!(messages.contains("no effect on a B&W roll"), "{messages}");
 }
 
 #[test]

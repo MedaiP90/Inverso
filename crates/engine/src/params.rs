@@ -2,12 +2,13 @@
 //! frame overrides merged into one value.
 
 use inverso_core::{
-    Corrections, EndPoints, FilmBase, NegativeParams, NormRect, ToneCurve, rebase_slide_points,
+    ColorShift, Corrections, EndPoints, FilmBase, NegativeParams, NormRect, ToneCurve,
+    rebase_slide_points,
 };
 use inverso_project::{CropOffset, Frame, Orientation, Roll};
 
 /// The whole scan as a crop.
-const FULL_SCAN: NormRect = NormRect {
+pub(crate) const FULL_SCAN: NormRect = NormRect {
     x: 0.0,
     y: 0.0,
     width: 1.0,
@@ -67,6 +68,32 @@ pub fn effective_params(roll: &Roll, frame: &Frame) -> FrameParams {
         end_points: overrides.end_points.or(roll.end_points),
         gray_world: overrides.gray_world.unwrap_or_default(),
     }
+}
+
+/// The active values of the fringe removal of a roll. The default changes
+/// nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct FringeCorrection {
+    /// The color shift to correct in the crop.
+    pub shift: ColorShift,
+    /// Strength of the fringe rule, 0.0 to 1.0.
+    pub strength: f32,
+}
+
+/// The fringe removal that the pipeline runs on the frames of `roll`, or
+/// `None` if it is off or if the film is B&W: a gray image has no color
+/// fringes.
+pub(crate) fn fringe_correction(roll: &Roll) -> Option<FringeCorrection> {
+    let setting = roll
+        .fringe_removal
+        .filter(|setting| setting.enabled && !roll.film.is_gray())?;
+    Some(FringeCorrection {
+        shift: ColorShift {
+            red: setting.shift.red * setting.shift_amount,
+            blue: setting.shift.blue * setting.shift_amount,
+        },
+        strength: setting.fringe_amount,
+    })
 }
 
 /// Density end points of the conversion of `frame`: the manual ones of the

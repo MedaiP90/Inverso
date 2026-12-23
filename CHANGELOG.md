@@ -11,6 +11,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Horizontal flip of the full roll, for film that you scan from the back:
   "Flip all horizontally" in the side panel of the light table.
+- Removal of the color fringes of the scanning lens (chromatic aberration and
+  purple fringing) on color film, with the CLI option
+  `convert --remove-fringes`.
+
+### Changed
+
+- The project file has format version 11. Older versions of Inverso cannot
+  open a project that this version saved.
 
 ## [1.0.0] - 2026-12-19
 

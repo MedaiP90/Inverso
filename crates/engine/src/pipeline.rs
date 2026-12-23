@@ -5,11 +5,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use inverso_core::{
-    BwSource, CropGeometry, DEFAULT_BASE_PERCENTILE, DefectSettings, DensityError,
+    BwSource, ColorShift, CropGeometry, DEFAULT_BASE_PERCENTILE, DefectSettings, DensityError,
     DensityHistogram, EndPointPercentiles, EndPoints, FilmBase, FlatField, LinearImage,
     MIN_SLIDE_VALUE, Matrix3, NegativeParams, NormRect, OutputColorSpace, OutputTransform,
-    SLIDE_BLACK_PERCENTILE, ToneLut, crop_rotate, density, downscale, frame_sample_in_rect,
-    frame_sample_percentile, gray_world, levels, log_values, normalize, orient, slide_end_points,
+    SLIDE_BLACK_PERCENTILE, ToneLut, crop_with_geometry, density, downscale, frame_sample_in_rect,
+    frame_sample_percentile, gray_world, levels, log_values, normalize, orient, remove_fringes,
+    slide_end_points,
 };
 use inverso_gpu::{Conversion, FrameImage, FrameJob, GpuError, GpuImage, Inversion};
 use inverso_project::{BwOutput, FilmType, Frame, Roll};
@@ -24,7 +25,9 @@ use crate::dust::{DustSpots, needs_dust_fill, remove_dust};
 use crate::engine::{Progress, Step};
 use crate::error::{EngineError, FrameError};
 use crate::frame_cache::{ConversionInput, FrameCache, InputKey};
-use crate::params::{effective_params, frame_curve, frame_end_points};
+use crate::params::{
+    FULL_SCAN, effective_params, frame_curve, frame_end_points, fringe_correction,
+};
 use crate::view::FrameView;
 
 /// Size of a rendered image.
@@ -184,18 +187,21 @@ pub(crate) fn frame_stats(
 }
 
 /// The pixel geometry of the crop of `frame` in a scan of `scan_size`
-/// pixels, or `None` if the frame has no crop.
+/// pixels, with the color shift to correct. Returns `None` if there is
+/// nothing to do: the frame has no crop and the roll has no active shift.
 fn crop_geometry(roll: &Roll, frame: &Frame, scan_size: (usize, usize)) -> Option<CropGeometry> {
     let (width, height) = scan_size;
-    let crop = effective_params(roll, frame).crop;
-    crop.map(|(rect, angle_deg)| CropGeometry::new(width, height, rect, angle_deg))
+    let shift = fringe_correction(roll).unwrap_or_default().shift;
+    let full_scan = (shift != ColorShift::default()).then_some((FULL_SCAN, 0.0));
+    let (rect, angle_deg) = effective_params(roll, frame).crop.or(full_scan)?;
+    Some(CropGeometry::new(width, height, rect, angle_deg).with_color_shift(shift))
 }
 
-/// Cuts the crop of `frame` (see [`effective_params`]) from `image`, a full scan
+/// Cuts the crop of `frame` (see [`crop_geometry`]) from `image`, a full scan
 /// at any scale. The crop keeps its shape: only the user turns a frame.
 pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> LinearImage {
-    match effective_params(roll, frame).crop {
-        Some((rect, angle_deg)) => crop_rotate(&image, rect, angle_deg),
+    match crop_geometry(roll, frame, (image.width(), image.height())) {
+        Some(crop) => crop_with_geometry(&image, &crop),
         None => image,
     }
 }
@@ -539,8 +545,9 @@ impl<'a> Pipeline<'a> {
     }
 
     /// The steps of `scan` of `frame` before the conversion, on the
-    /// backend: the flat field, the crop, the defect detection, the
-    /// downscale to `size`, the dust fill, and the exposure gain of a slide.
+    /// backend: the flat field, the crop with the color shift, the defect
+    /// detection, the fringe rule, the downscale to `size`, the dust fill,
+    /// and the exposure gain of a slide.
     fn conversion_input(
         &self,
         frame: &Frame,
@@ -557,6 +564,10 @@ impl<'a> Pipeline<'a> {
         } = self.crop_scan(frame, scan)?;
         let (detected, defect_notice) =
             self.detected_defects(frame, &image, scan_size, gain, progress);
+        // The width of a fringe is in scan pixels, so the rule needs the full
+        // resolution. It comes after the detection, so a change of its
+        // strength keeps the detected defects.
+        let image = remove_fringes(image, self.fringe_strength());
         let rendered = Rendered::new(image, size);
         // Dust is repaired on the linear data at the rendered size: on the
         // proxy for a preview, at full resolution for the export.
@@ -714,13 +725,19 @@ impl<'a> Pipeline<'a> {
     }
 
     /// Returns `true` if nothing between the crop and the conversion of
-    /// `frame` needs the CPU: a full-size render without a histogram, dust
-    /// to fill, or the gray world of a slide.
+    /// `frame` needs the CPU: a full-size render without a histogram, the
+    /// fringe rule, dust to fill, or the gray world of a slide.
     fn needs_no_cpu_step(&self, frame: &Frame, size: RenderSize, histogram: bool) -> bool {
         size == RenderSize::Full
             && !histogram
+            && self.fringe_strength() == 0.0
             && !needs_dust_fill(frame)
             && !needs_frame_image(self.roll, frame)
+    }
+
+    /// Strength of the fringe rule on the frames of the roll, 0.0 = off.
+    fn fringe_strength(&self) -> f32 {
+        fringe_correction(self.roll).unwrap_or_default().strength
     }
 
     /// Converts `scan` of `frame` at full size in one GPU chain, from the

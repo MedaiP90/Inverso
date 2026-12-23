@@ -149,6 +149,12 @@ pub struct ConvertArgs {
     #[arg(long, value_enum, value_name = "SENSITIVITY")]
     pub defects: Option<SensitivityArg>,
 
+    /// Measure the color shift of the scanning lens and remove the color
+    /// fringes (chromatic aberration and purple fringing) of every frame.
+    /// Without it, a project keeps its own setting. No effect on a B&W roll.
+    #[arg(long)]
+    pub remove_fringes: bool,
+
     /// Roll metadata file (TOML) with the keys `camera_make`,
     /// `camera_model`, `lens_make`, `lens_model`, `iso`, `film_stock`, `lab`,
     /// `author`, `copyright`, and `capture_date` (YYYY-MM-DD). It replaces

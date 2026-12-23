@@ -5,13 +5,13 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use inverso_core::{DefectSettings, NormRect};
+use inverso_core::{ColorShift, DefectSettings, NormRect};
 use inverso_detect::{FrameGeometry, Side};
 use inverso_project::{FilmFormat, FilmType, Frame, Roll};
 use inverso_retouch::{DustMask, FilmAxis, PixelScale};
 
 use crate::engine::frame_format;
-use crate::params::effective_params;
+use crate::params::{effective_params, fringe_correction};
 
 /// Largest number of detected masks that the engine keeps. A detection
 /// takes about 2 s at 24 MP, and a viewer goes back and forth between a few
@@ -168,6 +168,9 @@ pub(crate) struct DefectKey {
     source: PathBuf,
     flat_field: Option<PathBuf>,
     crop: Option<(NormRect, f32)>,
+    /// The detector sees the corrected shift. The strength of the fringe
+    /// rule is not in the key, because the rule runs after the detection.
+    color_shift: ColorShift,
     film: FilmType,
     format: FilmFormat,
     /// Factor of the pixel scale in thousandths: a smaller change does not
@@ -184,6 +187,7 @@ impl DefectKey {
             source: frame.source.clone(),
             flat_field: roll.flat_field.clone(),
             crop: effective_params(roll, frame).crop,
+            color_shift: fringe_correction(roll).unwrap_or_default().shift,
             film: roll.film,
             format: roll.format,
             scale: (scale.factor() * 1000.0).round() as u32,

@@ -12,7 +12,7 @@ use inverso_gpu::GpuImage;
 use inverso_project::{FilmFormat, FilmType, Frame, ManualDust, Roll};
 
 use crate::error::FrameError;
-use crate::params::effective_params;
+use crate::params::{FringeCorrection, effective_params, fringe_correction};
 use crate::pipeline::{RenderSize, Rendered};
 
 /// Largest long side of the image that gives the density histogram. The
@@ -31,6 +31,7 @@ pub(crate) struct InputKey {
     source: PathBuf,
     flat_field: Option<PathBuf>,
     crop: Option<(NormRect, f32)>,
+    fringes: Option<FringeCorrection>,
     size: RenderSize,
     /// The film sets the slide gain and the defect detection.
     film: FilmType,
@@ -53,6 +54,7 @@ impl InputKey {
             source: frame.source.clone(),
             flat_field: roll.flat_field.clone(),
             crop: effective_params(roll, frame).crop,
+            fringes: fringe_correction(roll),
             size,
             film: roll.film,
             format: roll.format,
@@ -65,7 +67,8 @@ impl InputKey {
 }
 
 /// The linear frame just before the conversion: after the flat field, the
-/// crop, the dust fill, the downscale, and the slide exposure gain.
+/// crop, the fringe removal, the downscale, the dust fill, and the slide
+/// exposure gain.
 #[derive(Debug)]
 pub(crate) struct ConversionInput {
     /// The image at its rendered size, with the full size, the dust spots,
@@ -158,9 +161,11 @@ mod tests {
 
     use inverso_core::color::srgb_encode;
     use inverso_core::test_utils::speckled_negative;
-    use inverso_core::{DensityRange, EndPoints, FilmBase, LinearImage, NegativeParams};
+    use inverso_core::{
+        ColorShift, DensityRange, EndPoints, FilmBase, LinearImage, NegativeParams,
+    };
     use inverso_io::ExportOptions;
-    use inverso_project::{DustSpot, FilmFormat, FilmType, Frame, Roll};
+    use inverso_project::{DustSpot, FilmFormat, FilmType, Frame, FringeRemoval, Roll};
 
     use crate::pipeline::DECODES;
     use crate::{Engine, RenderSize};
@@ -257,6 +262,30 @@ mod tests {
             0,
             "the entry of the other size stays"
         );
+    }
+
+    #[test]
+    fn each_fringe_amount_changes_the_input() {
+        let mut roll = roll("fringes");
+        let engine = Engine::default();
+        cached_render(&engine, &roll, PREVIEW);
+
+        let mut setting = FringeRemoval::new(ColorShift {
+            red: 0.001,
+            blue: -0.001,
+        });
+        roll.fringe_removal = Some(setting);
+        assert_eq!(cached_render(&engine, &roll, PREVIEW).1, 1, "turned on");
+
+        setting.shift_amount = 0.5;
+        roll.fringe_removal = Some(setting);
+        assert_eq!(cached_render(&engine, &roll, PREVIEW).1, 1, "shift amount");
+
+        setting.fringe_amount = 0.5;
+        roll.fringe_removal = Some(setting);
+        assert_eq!(cached_render(&engine, &roll, PREVIEW).1, 1, "fringe amount");
+
+        assert_eq!(cached_render(&engine, &roll, PREVIEW).1, 0, "no change");
     }
 
     #[test]

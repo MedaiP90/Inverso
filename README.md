@@ -147,6 +147,7 @@ inverso-cli convert --project ./roll/roll.inverso.toml --out ./positives
 |---|---|
 | `--preset <name>` | Export preset: "Archive TIFF", "Hi-res JPEG", "Web JPEG", or a preset saved in the app |
 | `--defects <low\|medium\|high>` | Detect and repair dust, hairs, and scratches on all frames |
+| `--remove-fringes` | Remove the color fringes of the scanning lens (chromatic aberration and purple fringing) on all frames of a color roll |
 | `--metadata <file>` | Roll metadata (camera, lens, film, ISO, author) for the exported files |
 | `--gpu <off\|auto\|on>` | GPU processing (default: auto) |
 | `--jobs <n>` | Number of worker threads (default: all cores) |

@@ -11,7 +11,8 @@ use inverso_engine::{
     has_supported_extension,
 };
 use inverso_project::{
-    BwOutput, BwSource, DefectSettings, FilmFormat, FilmType, Frame, Roll, RollMetadata,
+    BwOutput, BwSource, DefectSettings, FilmFormat, FilmType, Frame, FringeRemoval, Roll,
+    RollMetadata,
 };
 
 use crate::args::{
@@ -70,6 +71,10 @@ pub fn run(
         // The engine logs the frames that the analysis skips; the export
         // fails on them again and lists them at the end.
         engine.analyze(&mut roll, None, show, cancel)?;
+    }
+    if args.remove_fringes {
+        bar.set_message("measuring the lens");
+        turn_on_fringe_removal(&mut roll, &engine, cancel)?;
     }
     if let Some(path) = &args.save_project {
         inverso_project::save(&roll, path)?;
@@ -335,6 +340,22 @@ fn apply_settings(
         "--rotate needs a crop (--crop)"
     );
     ensure!(!roll.frames.is_empty(), "the roll has no frames");
+    Ok(())
+}
+
+/// Measures the color shift of the lens and turns the fringe removal of
+/// `roll` on. The stored analysis stays valid.
+fn turn_on_fringe_removal(
+    roll: &mut Roll,
+    engine: &Engine,
+    cancel: &AtomicBool,
+) -> anyhow::Result<()> {
+    if roll.film.is_gray() {
+        tracing::warn!("--remove-fringes has no effect on a B&W roll");
+        return Ok(());
+    }
+    let shift = engine.measure_color_shift(roll, cancel)?;
+    roll.fringe_removal = Some(FringeRemoval::new(shift));
     Ok(())
 }
 

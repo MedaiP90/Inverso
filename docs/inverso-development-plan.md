@@ -185,6 +185,13 @@ The app does this step on the linear data, before the inversion. Without an infr
 
 Dust, hair, and base scratches add density in the scan for all film types; emulsion scratches remove density.
 
+#### Color fringes of the scanning lens
+
+This step is a roll setting for color film. It is off by default. The design is in [inverso-color-fringe-plan.md](inverso-color-fringe-plan.md).
+
+1. **Color shift.** The app measures the size difference of the red and blue images against green on at most 8 scans of the roll. The crop step corrects it, before the defect detection.
+2. **Purple fringing.** At strong edges, the color must stay between the colors of the two sides of the edge. This rule runs at full resolution, after the defect detection and before the downscale and the dust fill.
+
 ### 3.9 Orientation
 
 The app does not guess the orientation of the picture content. Only the user knows it.
@@ -202,15 +209,15 @@ The app does not guess the orientation of the picture content. Only the user kno
 - The GPU makes previews faster at full resolution and makes the export of a full roll faster.
 - The GPU is used only where it is faster than the CPU. The data transfer to and from the GPU costs time, so:
   - The GPU buffers are reused from frame to frame (no new buffer and no zero clear for each frame).
-  - While the user edits a frame, the input of the conversion (the frame after the flat field, the crop, and the dust fill) stays in memory: on the GPU for the GPU backend. A slider change (exposure, white balance, curve, end points, film base) runs only the conversion again, not the decode and the steps before it.
+  - While the user edits a frame, the input of the conversion (the frame after the flat field, the crop, the color fringe removal, and the dust fill) stays in memory: on the GPU for the GPU backend. A slider change (exposure, white balance, curve, end points, film base) runs only the conversion again, not the decode and the steps before it.
   - The filter steps of the defect detection run on the GPU: they are the slowest per-pixel step on the CPU (seconds per frame).
-  - Frame detection, the dust fill, and the statistics on proxies stay on the CPU: they are cheap or do not fit the GPU.
+  - Frame detection, the fringe rule, the dust fill, and the statistics on proxies stay on the CPU: they are cheap or do not fit the GPU.
 - The `gpu` crate uses the same wgpu version as iced. The app shows the output texture with the iced `Shader` widget, without a copy to memory. If iced uses the `tiny-skia` software renderer, the app copies the result to memory and shows it with the `image` widget.
 - **Automatic tests** compare the GPU output with the CPU output. The difference must be less than a small tolerance.
 
 ### 3.11 Two levels of parameters
 
-- **Roll parameters**: film type, format, film base, channel end points, curve, median rotation and crop.
+- **Roll parameters**: film type, format, film base, channel end points, curve, median rotation and crop, color fringe removal.
 - **Per-frame overrides**: save only the differences (rotation, crop, orientation and mirror, exposure, fine white balance, defect detection settings, manual dust corrections).
 - Save the project in a sidecar file (`roll.inverso.toml`). Processing is non-destructive. The app never changes the original files.
 
