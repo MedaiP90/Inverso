@@ -197,17 +197,28 @@ engine = "spektrafilm-rs 0.1.2-inverso.1"
 
 [print]
 film = "kodak_portra_400"
-paper = "kodak_portra_endura"
+paper = "kodak_2383"
 exposure = 0.0
+temperature = 0.0
+tint = 0.0
 print_exposure = 0.0
 filter_magenta = 0.0
 filter_yellow = 0.0
-film_format = "35mm"
 grain = 1.0
 halation = 1.0
+film_format = "35mm"
 
 [[photos]]
 path = "DSCF0123.RAF"
+rotation = -0.5
+mirror = true
+orientation = "cw90"
+
+[photos.crop]
+x = 0.05
+y = 0.1
+width = 0.9
+height = 0.8
 
 [photos.print]
 exposure = 0.5

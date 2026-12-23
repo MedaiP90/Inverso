@@ -59,6 +59,7 @@ fn default_amount() -> f32 {
     1.0
 }
 
-fn finite_or(value: f32, default: f32) -> f32 {
+/// `value`, or `default` if `value` is not finite.
+pub(crate) fn finite_or(value: f32, default: f32) -> f32 {
     if value.is_finite() { value } else { default }
 }

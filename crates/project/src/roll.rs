@@ -13,6 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::fringe_removal::FringeRemoval;
 use crate::metadata::RollMetadata;
 
+/// Largest rotation of the crop in degrees, both ways. The detection finds
+/// at most ±7°, so the user can go a little past it.
+pub const MAX_ROTATION_DEGREES: f32 = 10.0;
+
 /// Channels of the exported TIFF of a B&W roll.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -377,16 +381,16 @@ impl Roll {
     }
 }
 
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
 /// Lets the project file omit a value of zero.
-fn is_false(value: &bool) -> bool {
+pub(crate) fn is_false(value: &bool) -> bool {
     !value
 }
 
-fn is_zero(value: &f32) -> bool {
+pub(crate) fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
 
