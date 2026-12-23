@@ -1,6 +1,6 @@
 //! Full render of a digital photo: film, paper, and encoded output image.
 
-use inverso_core::{CameraImage, LinearImage, OutputColorSpace, PrintSettings};
+use inverso_core::{CameraImage, LinearImage, OutputColorSpace, PrintSettings, downscale};
 use rayon::prelude::*;
 
 use crate::input::{apply_input_matrix, input_matrix};
@@ -27,6 +27,9 @@ pub struct PrintOutput {
     /// grain and the halation. A part of a photo has a part of this length.
     pub film_long_side_mm: f32,
     pub effects: Effects,
+    /// Largest long side of the picture in pixels, or `None` for the size of
+    /// the photo. The effects do not depend on it.
+    pub long_side: Option<usize>,
 }
 
 impl Default for PrintOutput {
@@ -36,6 +39,7 @@ impl Default for PrintOutput {
             color_space: OutputColorSpace::Srgb,
             film_long_side_mm: 36.0,
             effects: Effects::All,
+            long_side: None,
         }
     }
 }
@@ -45,6 +49,7 @@ pub struct Printer {
     simulation: Simulation,
     settings: PrintSettings,
     color_space: OutputColorSpace,
+    long_side: Option<usize>,
 }
 
 impl Printer {
@@ -62,7 +67,20 @@ impl Printer {
             simulation: Simulation::new(film, paper, params)?,
             settings: settings.clone(),
             color_space: output.color_space,
+            long_side: output.long_side,
         })
+    }
+
+    /// Finds the same errors as [`Printer::new`], without the time that the
+    /// preparation needs.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Printer::new`].
+    pub fn check(settings: &PrintSettings, output: &PrintOutput) -> Result<(), PrintError> {
+        let (film, _) = film_and_paper(settings)?;
+        runtime_params(settings, film.output_path(), output)?;
+        Ok(())
     }
 
     /// Prints `photo` and returns the picture with encoded values in 0.0–1.0.
@@ -81,7 +99,8 @@ impl Printer {
     /// Prints `light`, linear ProPhoto RGB with no negative value, and returns
     /// the picture with encoded values.
     pub(crate) fn expose(&self, light: LinearImage) -> Result<LinearImage, PrintError> {
-        encode(self.simulation.run(light)?, self.color_space)
+        let picture = self.simulation.run(light)?;
+        encode(limit_size(picture, self.long_side), self.color_space)
     }
 }
 
@@ -99,6 +118,19 @@ pub(crate) fn film_and_paper(
     Ok((film, paper))
 }
 
+/// Downscales the linear `picture` if it is larger than `long_side`. Encoded
+/// values would make fine bright details too dark.
+fn limit_size(picture: LinearImage, long_side: Option<usize>) -> LinearImage {
+    match long_side {
+        Some(long_side) if picture.width().max(picture.height()) > long_side => {
+            // The large picture has these limits too, so both sizes agree.
+            let limited = picture.map_pixels(|rgb| rgb.map(|value| value.clamp(0.0, 1.0)));
+            downscale(&limited, long_side)
+        }
+        _ => picture,
+    }
+}
+
 /// Applies the transfer function of `space` in place.
 fn encode(image: LinearImage, space: OutputColorSpace) -> Result<LinearImage, PrintError> {
     let (width, height) = (image.width(), image.height());
@@ -110,7 +142,7 @@ fn encode(image: LinearImage, space: OutputColorSpace) -> Result<LinearImage, Pr
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use inverso_core::color::SRGB_TO_XYZ;
+    use inverso_core::color::{SRGB_TO_XYZ, srgb_decode};
 
     use super::*;
     use crate::{films, papers};
@@ -140,6 +172,7 @@ pub(crate) mod tests {
         color_space: OutputColorSpace::Srgb,
         film_long_side_mm: 36.0,
         effects: Effects::ColorsOnly,
+        long_side: None,
     };
 
     /// A photo in linear sRGB.
@@ -417,6 +450,27 @@ pub(crate) mod tests {
         assert!(noise(&none) < 1e-4, "{}", noise(&none));
         let ratio = noise(&render(2.0)) / noise(&render(1.0));
         assert!((1.8..2.2).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn small_picture_is_the_large_picture_downscaled_in_linear_light() {
+        let space = OutputColorSpace::Srgb;
+        // Columns of black and white: encoded values have another mean.
+        let data = (0..64 * 32).flat_map(|i| [(i % 2) as f32; 3]).collect();
+        let stripes = photo(LinearImage::try_new(64, 32, data).unwrap());
+        let small = PrintOutput {
+            long_side: Some(16),
+            ..photo_part(64)
+        };
+
+        let large = print(&on_film(NEGATIVE), &photo_part(64), stripes.clone());
+        let actual = print(&on_film(NEGATIVE), &small, stripes);
+
+        let linear = large.map_pixels(|rgb| rgb.map(srgb_decode));
+        let expected = encode(downscale(&linear, 16), space).unwrap();
+        assert_eq!((actual.width(), actual.height()), (16, 8));
+        let difference = max_difference(&actual, &expected);
+        assert!(difference < 0.01, "{difference}");
     }
 
     #[test]

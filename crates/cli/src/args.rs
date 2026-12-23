@@ -38,6 +38,8 @@ pub enum Command {
     /// Convert a roll of negatives to positive TIFF, PNG, or JPEG files.
     Convert(Box<ConvertArgs>),
     /// Print digital photos on a simulated film and paper.
+    ///
+    /// In the file names, {film} is the simulated film and {roll} is empty.
     Print(Box<PrintArgs>),
     /// Detect the rotation and the crop of each frame, without a conversion.
     Detect(DetectArgs),

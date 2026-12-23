@@ -7,17 +7,18 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, bail};
 use indicatif::ProgressBar;
 use inverso_engine::{
-    ExportJob, Film, OutputPath, PrintJob, PrintSettings, Progress, export_prints, films,
+    ExportJob, Film, OutputPath, PRINT_ENGINE, PrintSettings, Progress, SessionEngine, films,
     has_photo_extension, papers,
 };
+use inverso_project::{PrintSession, SessionPhoto, SessionSettings};
 
 use crate::args::PrintArgs;
 use crate::convert::{
-    Outcome, check_out_dir, export_settings, frame_indices, input_files, print_report, roll_name,
+    Outcome, check_out_dir, export_settings, frame_indices, input_files, print_report,
 };
 
 /// Runs the `print` command. `bar` shows the progress, `cancel` stops it
-/// after the photo that is in work.
+/// after the present step of the photo that is in work.
 pub fn run(args: PrintArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow::Result<Outcome> {
     if args.list_films {
         io::stdout()
@@ -33,7 +34,7 @@ pub fn run(args: PrintArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow::R
     if is_scan && args.paper.is_some() {
         bail!("the film {film} is already a positive and has no print; remove --paper");
     }
-    let settings = PrintSettings {
+    let print = PrintSettings {
         film,
         paper: args.paper,
         exposure: args.exposure,
@@ -49,26 +50,26 @@ pub fn run(args: PrintArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow::R
     check_out_dir(&photos, &out)?;
     let numbers: Vec<u32> = (1..).take(photos.len()).collect();
     let selected = frame_indices(&numbers, args.export.frames.as_ref())?;
-    let job = PrintJob {
-        photos,
-        selected,
-        settings,
+    let photos = photos.into_iter().map(SessionPhoto::new).collect();
+    let mut session = PrintSession::new(PRINT_ENGINE, photos);
+    session.settings = SessionSettings {
+        print,
         film_format: args.film_format.film_format(),
-        export: ExportJob {
-            settings: export_settings(&args.export)?,
-            roll_name: roll_name(None, &args.inputs),
-            folder: out,
-        },
+    };
+    let job = ExportJob {
+        settings: export_settings(&args.export)?,
+        folder: out,
+        ..ExportJob::default()
     };
 
-    let total = job.selected.len();
+    let total = selected.len();
     bar.set_message("printing");
     bar.set_length(total as u64);
     let show = |progress: Progress| bar.set_position(progress.done as u64);
-    let report = export_prints(&job, show, cancel)?;
+    let report = SessionEngine::default().export(&session, &selected, &job, show, cancel)?;
     bar.finish_and_clear();
-    Ok(print_report(&report, total, &job.export.folder, |index| {
-        &job.photos[index]
+    Ok(print_report(&report, total, &job.folder, |index| {
+        &session.photos[index].path
     }))
 }
 

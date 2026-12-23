@@ -718,10 +718,7 @@ impl Engine {
         }))
     }
 
-    /// Runs `work` for each frame index and returns the results in the
-    /// order of `indices`. At most `max_parallel_frames` frames run at the
-    /// same time, to limit the memory. The steps inside each frame still use
-    /// all threads. A frame does not start after `cancel` is set.
+    /// [`run_frames`] with the frame limit of the engine options.
     fn run_frames<T: Send>(
         &self,
         step: Step,
@@ -730,23 +727,39 @@ impl Engine {
         cancel: &AtomicBool,
         work: impl Fn(usize) -> T + Sync,
     ) -> Vec<(usize, T)> {
-        let total = indices.len();
-        let done = AtomicUsize::new(0);
-        let mut results = Vec::with_capacity(total);
-        // shortcut: each chunk waits for its slowest frame; use a work queue if mixed frame sizes make this slow.
-        for chunk in indices.chunks(self.options.max_parallel_frames.max(1)) {
-            results.par_extend(chunk.par_iter().filter_map(|&index| {
-                if cancel.load(Ordering::Relaxed) {
-                    return None;
-                }
-                let result = work(index);
-                let done = done.fetch_add(1, Ordering::Relaxed) + 1;
-                progress(Progress { step, done, total });
-                Some((index, result))
-            }));
-        }
-        results
+        let max_parallel = self.options.max_parallel_frames;
+        run_frames(max_parallel, step, indices, progress, cancel, work)
     }
+}
+
+/// Runs `work` for each frame index and returns the results in the
+/// order of `indices`. At most `max_parallel` frames run at the
+/// same time, to limit the memory. The steps inside each frame still use
+/// all threads. A frame does not start after `cancel` is set.
+pub(crate) fn run_frames<T: Send>(
+    max_parallel: usize,
+    step: Step,
+    indices: &[usize],
+    progress: &(impl Fn(Progress) + Sync),
+    cancel: &AtomicBool,
+    work: impl Fn(usize) -> T + Sync,
+) -> Vec<(usize, T)> {
+    let total = indices.len();
+    let done = AtomicUsize::new(0);
+    let mut results = Vec::with_capacity(total);
+    // shortcut: each chunk waits for its slowest frame; use a work queue if mixed frame sizes make this slow.
+    for chunk in indices.chunks(max_parallel.max(1)) {
+        results.par_extend(chunk.par_iter().filter_map(|&index| {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let result = work(index);
+            let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+            progress(Progress { step, done, total });
+            Some((index, result))
+        }));
+    }
+    results
 }
 
 /// Indices of the frames that give the color shift of a roll with `count`
@@ -828,7 +841,7 @@ fn render_thumbnails(
 }
 
 /// Returns [`EngineError::Cancelled`] if `cancel` is set.
-fn check_cancel(cancel: &AtomicBool) -> Result<(), EngineError> {
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), EngineError> {
     if cancel.load(Ordering::Relaxed) {
         Err(EngineError::Cancelled)
     } else {

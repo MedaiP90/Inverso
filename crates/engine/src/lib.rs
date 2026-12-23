@@ -1,5 +1,5 @@
 //! Operations shared by the command line and the app: analyze, render, and
-//! export a roll, and print digital photos.
+//! export a roll, and preview and export a session of digital photos.
 
 mod backend;
 mod config;
@@ -12,7 +12,7 @@ mod file_name;
 mod frame_cache;
 mod params;
 mod pipeline;
-mod prints;
+mod session;
 mod view;
 
 use std::path::Path;
@@ -33,17 +33,21 @@ pub use inverso_detect::{
     ConfidenceFactors, DetectParams, DetectionFlag, FrameFormat, FrameGeometry, FrameMasks, Mask,
     Polarity, RollDetection, RollMedians, Side,
 };
-pub use inverso_gpu::{Conversion, GpuContext, GpuError, GpuInfo, ViewPipeline, ViewTile};
+pub use inverso_gpu::{
+    Conversion, GpuContext, GpuError, GpuInfo, PrintConversion, ViewPipeline, ViewTile,
+};
 pub use inverso_io::{
     BitDepth, DecodeError, DecodeWarning, DecodedFrame, ExportError, InvalidBitDepth, SourceInfo,
     SourceKind, TiffCompression, has_photo_extension, has_supported_extension, probe,
 };
-pub use inverso_print::{Film, OutputPath, Paper, PaperLabel, films, papers};
+pub use inverso_print::{
+    ENGINE as PRINT_ENGINE, Film, LutSize, OutputPath, Paper, PaperLabel, films, papers,
+};
 pub use inverso_retouch::{DefectClass, DefectFlag, DefectMap, Disc, FilmAxis, ScratchKind};
 pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_end_points};
 pub use pipeline::{DefectScan, RenderSize, Rendered, exposure_gain, reference_exposure};
-pub use prints::{PrintJob, export_prints};
-pub use view::{FrameView, ViewInput};
+pub use session::SessionEngine;
+pub use view::{FrameView, PrintView, ViewInput};
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.
 ///

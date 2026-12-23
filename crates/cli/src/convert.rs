@@ -183,7 +183,7 @@ pub fn frame_indices(known: &[u32], selected: Option<&FrameNumbers>) -> anyhow::
 
 /// The name of the roll for the file names: the folder of the project
 /// file, or the folder of the scans.
-pub fn roll_name(project: Option<&Path>, inputs: &[PathBuf]) -> String {
+fn roll_name(project: Option<&Path>, inputs: &[PathBuf]) -> String {
     let folder = match (project, inputs) {
         (Some(project), _) => project.parent(),
         (None, [dir]) if dir.is_dir() => Some(dir.as_path()),

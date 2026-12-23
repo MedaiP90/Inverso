@@ -1,0 +1,569 @@
+//! The operations on a session of digital photos: preview, thumbnails, and
+//! export.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Instant, SystemTime};
+
+use inverso_core::{
+    CameraImage, LinearImage, NormRect, PrintSettings, crop_rotate, downscale, orient,
+};
+use inverso_io::{ExportOptions, WhiteBalance};
+use inverso_print::{
+    Film, LutCache, LutSize, PreviewLut, PrintOutput, Printer, auto_exposure, input_matrix,
+};
+use inverso_project::{PhotoGeometry, PrintSession, SessionPhoto, SessionSettings};
+
+use crate::engine::{
+    EngineOptions, ExportJob, ExportReport, Progress, Step, check_cancel, frame_format, run_frames,
+};
+use crate::error::{EngineError, FrameError, FrameFailure};
+use crate::file_name::{FileNameValues, unique_names};
+use crate::frame_cache::ConversionInput;
+use crate::params::FULL_SCAN;
+use crate::pipeline::{RenderSize, Rendered};
+use crate::view::PrintView;
+
+/// Runs the operations on a session. It keeps the decoded photo on screen, the
+/// last LUTs, and the exposure of each photo, so a new setting needs no new
+/// decode. Clones share them.
+#[derive(Clone, Debug, Default)]
+pub struct SessionEngine {
+    exposures: AutoExposures,
+    luts: Arc<Mutex<LutCache>>,
+    on_screen: Arc<Mutex<Option<PhotoOnScreen>>>,
+}
+
+impl SessionEngine {
+    /// The print of the photo at `index` with the colors of its film and paper,
+    /// but without grain, halation, and other effects.
+    ///
+    /// Only another photo is decoded. A new crop or `size` makes a new input,
+    /// and a new film, paper, print light, or `lut_size` makes a new LUT. All
+    /// other settings change neither of them.
+    ///
+    /// The locks stay held during the work. Thus do not call this from a rayon
+    /// task.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index is out of range, if the film or the paper
+    /// is unknown, or if the photo cannot be decoded.
+    pub fn view(
+        &self,
+        session: &PrintSession,
+        index: usize,
+        size: RenderSize,
+        lut_size: LutSize,
+    ) -> Result<PrintView, EngineError> {
+        let photo = photo_at(session, index)?;
+        let settings = session.effective_settings(photo).print;
+        // A panic leaves the two caches in a usable state, so a poisoned lock
+        // is safe to use.
+        let lut = self
+            .luts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .lut(&settings, lut_size)?;
+        let mut on_screen = self
+            .on_screen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let current = match on_screen.take() {
+            Some(current) if current.path == photo.path => current,
+            other => {
+                // Free the old photo before the new one takes memory.
+                drop(other);
+                PhotoOnScreen::load(&photo.path, &self.exposures)?
+            }
+        };
+        let current = on_screen.insert(current);
+        let input = current.input(&photo.geometry, size);
+        let exposure = current.photo.auto_exposure;
+        Ok(print_view(input, exposure, &photo.geometry, &settings, lut))
+    }
+
+    /// Renders the thumbnails of the photos at `photos` (indices in the session)
+    /// with `long_side` pixels on the long side, in parallel. They have the colors
+    /// of [`SessionEngine::view`] with a draft LUT.
+    ///
+    /// `on_photo` gets the index and the result of each photo as soon as it is
+    /// ready, so in no fixed order. A photo that fails does not stop the others. A
+    /// photo does not start after `cancel` is set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error before the first photo if an index is out of range or if a
+    /// film or a paper is unknown. Returns [`EngineError::Cancelled`] if `cancel`
+    /// stopped the work before all photos.
+    pub fn render_thumbnails(
+        &self,
+        session: &PrintSession,
+        photos: &[usize],
+        long_side: usize,
+        progress: impl Fn(Progress) + Sync,
+        cancel: &AtomicBool,
+        on_photo: impl Fn(usize, Result<LinearImage, FrameError>) + Sync,
+    ) -> Result<(), EngineError> {
+        // Made before the parallel part: a lock on a shared cache could block the
+        // threads that calculate a LUT.
+        let mut cache = LutCache::default();
+        let mut prints = HashMap::with_capacity(photos.len());
+        for &index in photos {
+            check_cancel(cancel)?;
+            let photo = photo_at(session, index)?;
+            let settings = session.effective_settings(photo).print;
+            let lut = cache.lut(&settings, LutSize::Draft)?;
+            prints.insert(index, (photo, settings, lut));
+        }
+        let max_parallel = EngineOptions::default().max_parallel_frames;
+        let results = run_frames(
+            max_parallel,
+            Step::Thumbnails,
+            photos,
+            &progress,
+            cancel,
+            |index| {
+                let (photo, settings, lut) = &prints[&index];
+                let thumbnail = Photo::load(&photo.path, &self.exposures).map(|loaded| {
+                    let geometry = &photo.geometry;
+                    let input =
+                        Arc::new(loaded.view_input(geometry, RenderSize::LongSide(long_side)));
+                    print_view(input, loaded.auto_exposure, geometry, settings, lut.clone())
+                        .render()
+                });
+                on_photo(index, thumbnail);
+            },
+        );
+        if results.len() < photos.len() {
+            return Err(EngineError::Cancelled);
+        }
+        Ok(())
+    }
+
+    /// Prints the photos at `photos` (indices in the session) with all effects and
+    /// writes the files.
+    ///
+    /// One photo is in work at a time, because a photo of 24 megapixels needs
+    /// about 3 GB of memory. A photo that fails does not stop the others. The
+    /// function checks `cancel` before each photo and between its steps; a photo
+    /// that is not complete then gives no file.
+    ///
+    /// In the file names, `{film}` is the simulated film of the photo and
+    /// `{number}` is the position in the session, from 1. A session is not a roll,
+    /// so `{roll}` is empty and the `roll_name` of `job` is not used.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error before the first photo if an index is out of range, if a
+    /// film, a paper, or the color space cannot be used, if the settings cannot
+    /// make a file, or if the output folder cannot be created.
+    pub fn export(
+        &self,
+        session: &PrintSession,
+        photos: &[usize],
+        job: &ExportJob,
+        progress: impl Fn(Progress),
+        cancel: &AtomicBool,
+    ) -> Result<ExportReport, EngineError> {
+        let photo_export = PhotoExport {
+            options: job.settings.options(false),
+            long_side: job.settings.long_side.map(|side| side.get() as usize),
+            sources: session.photos.iter().map(|p| p.path.as_path()).collect(),
+            exposures: &self.exposures,
+            cancel,
+        };
+        let mut prints = Vec::with_capacity(photos.len());
+        for &index in photos {
+            let photo = photo_at(session, index)?;
+            let settings = session.effective_settings(photo);
+            Printer::check(&settings.print, &photo_export.output(&settings, 1.0))?;
+            prints.push((index, photo, settings));
+        }
+        let options = &photo_export.options;
+        options.validate().map_err(EngineError::ExportSettings)?;
+        let paths = output_paths(&prints, job, options.format.extension())?;
+        fs::create_dir_all(&job.folder).map_err(|source| EngineError::OutputDir {
+            path: job.folder.clone(),
+            source,
+        })?;
+
+        let mut report = ExportReport::default();
+        let total = prints.len();
+        for (done, ((index, photo, settings), path)) in (1..).zip(prints.into_iter().zip(paths)) {
+            if photo_export.is_cancelled() {
+                report.cancelled = true;
+                break;
+            }
+            match photo_export.run(photo, &settings, &path) {
+                Ok(Outcome::Written) => report.written.push(path),
+                Ok(Outcome::Cancelled) => {
+                    report.cancelled = true;
+                    break;
+                }
+                Err(error) => {
+                    tracing::warn!(index, %error, "photo failed");
+                    report.failures.push(FrameFailure { index, error });
+                }
+            }
+            progress(Progress {
+                step: Step::Export,
+                done,
+                total,
+            });
+        }
+        Ok(report)
+    }
+}
+
+/// The path of a photo and the time of its last change, so a file that another
+/// program replaced is measured again.
+type FileVersion = (PathBuf, Option<SystemTime>);
+
+/// The automatic exposure of each photo in stops, measured one time for each
+/// file and then used for the preview, the thumbnails, and the export.
+#[derive(Clone, Debug, Default)]
+struct AutoExposures(Arc<Mutex<HashMap<FileVersion, f32>>>);
+
+impl AutoExposures {
+    /// The exposure of `photo`, the full photo of the file at `path`.
+    fn of(&self, path: &Path, photo: &CameraImage) -> Result<f32, FrameError> {
+        let modified = fs::metadata(path).and_then(|data| data.modified()).ok();
+        let file = (path.to_owned(), modified);
+        if let Some(stops) = self.lock().get(&file) {
+            return Ok(*stops);
+        }
+        // Measured without the lock, because the thumbnails call this from
+        // rayon tasks and the measurement uses rayon too.
+        let stops = auto_exposure(photo)?;
+        self.lock().insert(file, stops);
+        Ok(stops)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<FileVersion, f32>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A decoded photo and the input of its last view.
+#[derive(Debug)]
+struct PhotoOnScreen {
+    path: PathBuf,
+    photo: Photo,
+    input: Option<(InputKey, Arc<ConversionInput>)>,
+}
+
+/// Everything that changes the input of a photo: crop, rotation, and size.
+type InputKey = (Option<NormRect>, f32, RenderSize);
+
+impl PhotoOnScreen {
+    fn load(path: &Path, exposures: &AutoExposures) -> Result<Self, FrameError> {
+        Ok(Self {
+            path: path.to_owned(),
+            photo: Photo::load(path, exposures)?,
+            input: None,
+        })
+    }
+
+    fn input(&mut self, geometry: &PhotoGeometry, size: RenderSize) -> Arc<ConversionInput> {
+        let key = (geometry.crop, geometry.rotation, size);
+        // `take` frees an old input before the new one takes memory.
+        let input = match self.input.take() {
+            Some((known, input)) if known == key => input,
+            _ => Arc::new(self.photo.view_input(geometry, size)),
+        };
+        self.input = Some((key, Arc::clone(&input)));
+        input
+    }
+}
+
+/// A decoded photo with the white balance of the camera, upright as its EXIF
+/// orientation says.
+#[derive(Debug)]
+struct Photo {
+    image: CameraImage,
+    /// Measured on the full photo, so a crop does not change the brightness.
+    auto_exposure: f32,
+}
+
+impl Photo {
+    fn load(path: &Path, exposures: &AutoExposures) -> Result<Self, FrameError> {
+        let frame = inverso_io::decode_photo(path, WhiteBalance::AsShot)?;
+        let orientation = frame.orientation;
+        let image = CameraImage {
+            image: orient(
+                frame.camera_image.image,
+                orientation.mirror,
+                orientation.quarter_turns,
+            ),
+            camera_to_xyz: frame.camera_image.camera_to_xyz,
+        };
+        let auto_exposure = exposures.of(path, &image)?;
+        Ok(Self {
+            image,
+            auto_exposure,
+        })
+    }
+
+    fn view_input(&self, geometry: &PhotoGeometry, size: RenderSize) -> ConversionInput {
+        let CameraImage {
+            image,
+            camera_to_xyz,
+        } = &self.image;
+        let cropped = crop(image, geometry);
+        let source = cropped.as_ref().unwrap_or(image);
+        let (full_width, full_height) = (source.width(), source.height());
+        let image = match size {
+            RenderSize::Full => cropped.unwrap_or_else(|| image.clone()),
+            RenderSize::LongSide(long_side) => downscale(source, long_side),
+        };
+        let rendered = Rendered {
+            image,
+            full_width,
+            full_height,
+            dust: None,
+            gpu_notice: None,
+        };
+        // The exposure of a photo is in its matrix, so the input has no gain.
+        ConversionInput::new(rendered, 1.0, *camera_to_xyz)
+    }
+}
+
+/// Cuts the crop of `geometry` from `image`, or returns `None` for the full
+/// photo. The mirror and the turn are not applied.
+fn crop(image: &LinearImage, geometry: &PhotoGeometry) -> Option<LinearImage> {
+    if geometry.crop.is_none() && geometry.rotation == 0.0 {
+        return None;
+    }
+    let rect = geometry.crop.unwrap_or(FULL_SCAN);
+    Some(crop_rotate(image, rect, geometry.rotation))
+}
+
+fn print_view(
+    input: Arc<ConversionInput>,
+    auto_exposure: f32,
+    geometry: &PhotoGeometry,
+    settings: &PrintSettings,
+    lut: PreviewLut,
+) -> PrintView {
+    let camera_to_light = input_matrix(input.camera_to_xyz, settings, auto_exposure);
+    let orientation = (geometry.mirror, geometry.orientation.quarter_turns());
+    PrintView::new(input, lut, camera_to_light, orientation)
+}
+
+fn photo_at(session: &PrintSession, index: usize) -> Result<&SessionPhoto, EngineError> {
+    let count = session.photos.len();
+    session
+        .photos
+        .get(index)
+        .ok_or(EngineError::FrameIndex { index, count })
+}
+
+/// How the export of one photo ended without an error.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Outcome {
+    Written,
+    Cancelled,
+}
+
+/// What the export of each photo shares.
+struct PhotoExport<'a> {
+    options: ExportOptions,
+    /// Long side of the files, or `None` for the full size.
+    long_side: Option<usize>,
+    /// All photos of the session: the print of one can have the name of
+    /// another.
+    sources: Vec<&'a Path>,
+    exposures: &'a AutoExposures,
+    cancel: &'a AtomicBool,
+}
+
+impl PhotoExport<'_> {
+    /// Prints `photo` and writes it to `path`, if no cancel comes between two
+    /// steps.
+    fn run(
+        &self,
+        photo: &SessionPhoto,
+        settings: &SessionSettings,
+        path: &Path,
+    ) -> Result<Outcome, FrameError> {
+        let start = Instant::now();
+        let Photo {
+            image: CameraImage {
+                image,
+                camera_to_xyz,
+            },
+            auto_exposure,
+        } = Photo::load(&photo.path, self.exposures)?;
+        let full_long_side = long_side(&image);
+        let image = crop(&image, &photo.geometry).unwrap_or(image);
+        let film_part = long_side(&image) as f32 / full_long_side as f32;
+        if self.is_cancelled() {
+            return Ok(Outcome::Cancelled);
+        }
+        let printer = Printer::new(&settings.print, &self.output(settings, film_part))?;
+        let input = CameraImage {
+            image,
+            camera_to_xyz,
+        };
+        let print = printer.print(input, auto_exposure)?;
+        if self.is_cancelled() {
+            return Ok(Outcome::Cancelled);
+        }
+        let PhotoGeometry {
+            mirror,
+            orientation,
+            ..
+        } = photo.geometry;
+        let print = orient(print, mirror, orientation.quarter_turns());
+        inverso_io::export(&print, &self.options, None, path, &self.sources)?;
+        tracing::info!(
+            photo = %photo.path.display(),
+            auto_exposure = %format_args!("{auto_exposure:+.2} stops"),
+            seconds = %format_args!("{:.1}", start.elapsed().as_secs_f32()),
+            "photo printed"
+        );
+        Ok(Outcome::Written)
+    }
+
+    /// The picture of a crop. `film_part` is its long side as a part of the
+    /// long side of the photo: a crop is a smaller piece of the film, so its
+    /// grain is larger.
+    fn output(&self, settings: &SessionSettings, film_part: f32) -> PrintOutput {
+        let (film_long_side_mm, _) = frame_format(settings.film_format).size_mm();
+        PrintOutput {
+            color_space: self.options.color_space,
+            film_long_side_mm: film_long_side_mm * film_part,
+            long_side: self.long_side,
+            ..PrintOutput::default()
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+fn long_side(image: &LinearImage) -> usize {
+    image.width().max(image.height())
+}
+
+/// The output file of each print, unique in the export.
+fn output_paths(
+    prints: &[(usize, &SessionPhoto, SessionSettings)],
+    job: &ExportJob,
+    extension: &str,
+) -> Result<Vec<PathBuf>, EngineError> {
+    let mut names = Vec::with_capacity(prints.len());
+    for (index, photo, settings) in prints {
+        let original = photo.path.file_stem().unwrap_or_default();
+        names.push(job.settings.template.render(&FileNameValues {
+            number: *index as u32 + 1,
+            film: Film::by_id(&settings.print.film)?.name().to_owned(),
+            original: original.to_string_lossy().into_owned(),
+            ..FileNameValues::default()
+        }));
+    }
+    Ok(unique_names(names)
+        .into_iter()
+        .map(|name| job.folder.join(format!("{name}.{extension}")))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use inverso_core::test_utils::gradient_positive;
+
+    use super::*;
+
+    #[test]
+    fn cancel_after_the_decode_writes_no_file() {
+        let dir = std::env::temp_dir().join("inverso-engine-session-cancel-step");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let options = ExportOptions::default();
+        let photo = dir.join("photo.tif");
+        inverso_io::export(&gradient_positive(24, 16), &options, None, &photo, &[]).unwrap();
+        let export = PhotoExport {
+            options,
+            long_side: None,
+            sources: Vec::new(),
+            exposures: &AutoExposures::default(),
+            cancel: &AtomicBool::new(true),
+        };
+        let print = dir.join("print.tif");
+
+        let outcome = export.run(
+            &SessionPhoto::new(photo),
+            &SessionSettings::default(),
+            &print,
+        );
+
+        assert_eq!(outcome.unwrap(), Outcome::Cancelled);
+        assert!(!print.exists());
+    }
+
+    #[test]
+    fn all_operations_use_the_exposure_that_was_measured_first() {
+        let dir = std::env::temp_dir().join("inverso-engine-session-exposure");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("photo.tif");
+        let options = ExportOptions::default();
+        inverso_io::export(&gradient_positive(24, 16), &options, None, &photo, &[]).unwrap();
+        let session = PrintSession::new("engine", vec![SessionPhoto::new(photo)]);
+        let job = ExportJob {
+            folder: dir.join("out"),
+            ..ExportJob::default()
+        };
+        let brightness = |image: &LinearImage| image.data().iter().sum::<f32>();
+        // Each operation runs with an empty photo cache, so it loads the file.
+        let run_all = |exposures: &AutoExposures| {
+            let engine = SessionEngine {
+                exposures: exposures.clone(),
+                ..SessionEngine::default()
+            };
+            let cancel = AtomicBool::new(false);
+            let thumbnail = Mutex::new(0.0);
+            engine
+                .render_thumbnails(
+                    &session,
+                    &[0],
+                    24,
+                    |_| {},
+                    &cancel,
+                    |_, image| {
+                        *thumbnail.lock().unwrap() = brightness(&image.unwrap());
+                    },
+                )
+                .unwrap();
+            let view = engine
+                .view(&session, 0, RenderSize::Full, LutSize::Draft)
+                .unwrap();
+            let report = engine
+                .export(&session, &[0], &job, |_| {}, &cancel)
+                .unwrap();
+            let file = inverso_io::decode(&report.written[0]).unwrap();
+            [
+                thumbnail.into_inner().unwrap(),
+                brightness(&view.render()),
+                brightness(&file.camera_image.image),
+            ]
+        };
+        let exposures = AutoExposures::default();
+        let measured = run_all(&exposures);
+        assert_eq!(exposures.lock().len(), 1);
+
+        // A new measurement would not have this change.
+        for stops in exposures.lock().values_mut() {
+            *stops += 1.0;
+        }
+
+        for (before, after) in measured.into_iter().zip(run_all(&exposures)) {
+            assert!(after > before * 1.05, "{before} {after}");
+        }
+    }
+}
