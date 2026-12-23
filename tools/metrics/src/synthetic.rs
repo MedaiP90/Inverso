@@ -1,7 +1,11 @@
 //! Synthetic defects painted in density on a clean tile (design 12.1),
 //! with their ground truth. Seeded, so a run is reproducible.
+//!
+//! The sizes of the defects are in pixels of the original scan. On a scan
+//! that is scaled down, the defects keep their size in mm; the optics blur
+//! keeps its size in pixels, as in a real scan of a larger format.
 
-use inverso_core::{CHANNELS, LinearImage};
+use inverso_core::{CHANNELS, LinearImage, downscale};
 use inverso_engine::FilmAxis;
 
 /// Defects of each kind on one tile.
@@ -21,6 +25,66 @@ const OPTICS_SIGMA_PX: f32 = 1.2;
 /// truth of a defect: the visible footprint after the blur.
 const TRUTH_COVERAGE: f32 = 0.25;
 
+/// Scales a scan down to `ratio` of its size, as a scan of the same film
+/// with fewer pixels per mm. The blur of the optics shrinks with the image,
+/// so the missing part is added again.
+pub fn rescan(image: &LinearImage, ratio: f32) -> LinearImage {
+    let long_side = image.width().max(image.height()) as f32 * ratio;
+    let small = downscale(image, long_side.round() as usize);
+    let missing = OPTICS_SIGMA_PX * (1.0 - ratio * ratio).max(0.0).sqrt();
+    if missing <= 0.0 {
+        return small;
+    }
+    let kernel = gaussian_kernel(missing);
+    let (width, height) = (small.width(), small.height());
+    let rows = convolve(small.data(), &kernel, (width, height), CHANNELS);
+    let columns = convolve(&rows, &kernel, (width, height), width * CHANNELS);
+    LinearImage::try_new(width, height, columns).expect("same size as the scaled image")
+}
+
+/// Normalized Gaussian weights from `-3σ` to `3σ`.
+fn gaussian_kernel(sigma: f32) -> Vec<f32> {
+    let reach = (3.0 * sigma).ceil() as usize;
+    let weights: Vec<f32> = (0..=2 * reach)
+        .map(|i| (-((i as f32 - reach as f32) / sigma).powi(2) / 2.0).exp())
+        .collect();
+    let total: f32 = weights.iter().sum();
+    weights.iter().map(|weight| weight / total).collect()
+}
+
+/// Convolves interleaved RGB rows of `size` with `kernel` in one direction:
+/// `stride` is the distance in values between two neighbors, one pixel for
+/// the rows and one row for the columns. Edge pixels repeat outward.
+fn convolve(
+    data: &[f32],
+    kernel: &[f32],
+    (width, height): (usize, usize),
+    stride: usize,
+) -> Vec<f32> {
+    let reach = kernel.len() / 2;
+    let along_row = stride == CHANNELS;
+    let length = if along_row { width } else { height };
+    (0..data.len())
+        .map(|index| {
+            let pixel = index / CHANNELS;
+            let at = if along_row {
+                pixel % width
+            } else {
+                pixel / width
+            };
+            let line_start = index - at * stride;
+            kernel
+                .iter()
+                .enumerate()
+                .map(|(i, weight)| {
+                    let neighbor = (at + i).saturating_sub(reach).min(length - 1);
+                    weight * data[line_start + neighbor * stride]
+                })
+                .sum()
+        })
+        .collect()
+}
+
 /// Kind of a synthetic defect.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -36,6 +100,7 @@ pub struct Defect {
     pub kind: Kind,
     /// Mean painted density change of the strongest channel.
     pub delta_d: f32,
+    /// Width in pixels of the original scan.
     pub width_px: f32,
     /// Pixels with at least a quarter of the peak coverage, after the blur.
     pub pixels: Vec<(usize, usize)>,
@@ -65,6 +130,36 @@ impl Random {
 
     fn chance(&mut self, probability: f32) -> bool {
         self.range(0.0, 1.0) < probability
+    }
+}
+
+/// The tile that gets the defects.
+#[derive(Copy, Clone, Debug)]
+struct Canvas {
+    size: (usize, usize),
+    /// Size of the tile as a part of the original.
+    ratio: f32,
+}
+
+impl Canvas {
+    /// Size of the tile in pixels of the original scan.
+    fn original_size(self) -> (f32, f32) {
+        (
+            self.size.0 as f32 / self.ratio,
+            self.size.1 as f32 / self.ratio,
+        )
+    }
+
+    /// Stamp of a line of `half_width` through `points` with a soft edge of
+    /// `edge`, all in pixels of the original scan. The edge on the tile is
+    /// at least one pixel.
+    fn line(self, points: &[(f32, f32)], half_width: f32, edge: f32) -> Option<Stamp> {
+        let points: Vec<(f32, f32)> = points
+            .iter()
+            .map(|&(x, y)| (x * self.ratio, y * self.ratio))
+            .collect();
+        let edge = (edge * self.ratio).max(1.0);
+        Stamp::line(&points, half_width * self.ratio, edge, self.size)
     }
 }
 
@@ -150,12 +245,8 @@ impl Stamp {
     /// The coverage after the blur of the scan optics, in a box grown by
     /// three `σ` and clipped to the tile of `size`.
     fn blurred(&self, size: (usize, usize)) -> Self {
-        let reach = (3.0 * OPTICS_SIGMA_PX).ceil() as usize;
-        let kernel: Vec<f32> = (0..=2 * reach)
-            .map(|i| (-((i as f32 - reach as f32) / OPTICS_SIGMA_PX).powi(2) / 2.0).exp())
-            .collect();
-        let total: f32 = kernel.iter().sum();
-        let kernel: Vec<f32> = kernel.iter().map(|k| k / total).collect();
+        let kernel = gaussian_kernel(OPTICS_SIGMA_PX);
+        let reach = kernel.len() / 2;
         let left = self.left.saturating_sub(reach);
         let top = self.top.saturating_sub(reach);
         let right = (self.left + self.width + reach).min(size.0);
@@ -221,13 +312,13 @@ impl Stamp {
             .collect()
     }
 
-    /// Box grown by the spacing, as `[left, top, right, bottom]`.
-    fn spaced_box(&self) -> [f32; 4] {
+    /// Box grown by `spacing`, as `[left, top, right, bottom]`.
+    fn spaced_box(&self, spacing: f32) -> [f32; 4] {
         [
-            self.left as f32 - SPACING_PX,
-            self.top as f32 - SPACING_PX,
-            (self.left + self.width) as f32 + SPACING_PX,
-            (self.top + self.height) as f32 + SPACING_PX,
+            self.left as f32 - spacing,
+            self.top as f32 - spacing,
+            (self.left + self.width) as f32 + spacing,
+            (self.top + self.height) as f32 + spacing,
         ]
     }
 
@@ -263,14 +354,17 @@ impl Stamp {
 
 /// Paints the synthetic defects of one `seed` on `tile` and returns the
 /// changed tile with the ground truth. `film_base` is the linear value of
-/// the clear film; `axis` the film transport direction.
+/// the clear film; `axis` the film transport direction; `ratio` the size of
+/// the tile as a part of the original scan.
 pub fn paint(
     tile: &LinearImage,
     film_base: [f32; CHANNELS],
     axis: FilmAxis,
+    ratio: f32,
     seed: u64,
 ) -> (LinearImage, Vec<Defect>) {
     let size = (tile.width(), tile.height());
+    let canvas = Canvas { size, ratio };
     let mut random = Random::new(seed);
     let mut data = tile.clone().into_data();
     let mut placed: Vec<[f32; 4]> = Vec::new();
@@ -284,10 +378,10 @@ pub fn paint(
     for (kind, count) in plan {
         for _ in 0..count {
             for _ in 0..PLACE_TRIES {
-                let Some(shape) = Shape::random(kind, &mut random, size, axis) else {
+                let Some(shape) = Shape::random(kind, &mut random, canvas, axis) else {
                     continue;
                 };
-                let spaced = shape.stamp.spaced_box();
+                let spaced = shape.stamp.spaced_box(SPACING_PX * ratio);
                 if placed.iter().any(|other| overlaps(other, &spaced)) {
                     continue;
                 }
@@ -352,27 +446,23 @@ struct Shape {
 }
 
 impl Shape {
-    fn random(
-        kind: Kind,
-        random: &mut Random,
-        size: (usize, usize),
-        axis: FilmAxis,
-    ) -> Option<Self> {
+    fn random(kind: Kind, random: &mut Random, canvas: Canvas, axis: FilmAxis) -> Option<Self> {
         match kind {
-            Kind::Dust => Self::dust(random, size),
-            Kind::Hair => Self::hair(random, size),
-            Kind::EmulsionScratch => Self::emulsion_scratch(random, size, axis),
-            Kind::BaseScratch => Self::base_scratch(random, size, axis),
+            Kind::Dust => Self::dust(random, canvas),
+            Kind::Hair => Self::hair(random, canvas),
+            Kind::EmulsionScratch => Self::emulsion_scratch(random, canvas, axis),
+            Kind::BaseScratch => Self::base_scratch(random, canvas, axis),
         }
     }
 
     /// An irregular blob of 2 to 15 px with a soft edge of 1 px and a
     /// neutral density rise of 0.1 to 1.5.
-    fn dust(random: &mut Random, size: (usize, usize)) -> Option<Self> {
-        let radius = random.range(1.0, 7.5);
+    fn dust(random: &mut Random, canvas: Canvas) -> Option<Self> {
+        let original_radius = random.range(1.0, 7.5);
+        let radius = original_radius * canvas.ratio;
         let (cx, cy) = (
-            random.range(0.0, size.0 as f32),
-            random.range(0.0, size.1 as f32),
+            random.range(0.0, canvas.size.0 as f32),
+            random.range(0.0, canvas.size.1 as f32),
         );
         let harmonics = [
             (
@@ -385,7 +475,10 @@ impl Shape {
             ),
         ];
         let reach = radius * 1.5 + 1.0;
-        let mut stamp = Stamp::empty([cx - reach, cy - reach, cx + reach, cy + reach], size)?;
+        let mut stamp = Stamp::empty(
+            [cx - reach, cy - reach, cx + reach, cy + reach],
+            canvas.size,
+        )?;
         stamp.paint(|x, y| {
             let (dx, dy) = (x - cx, y - cy);
             let angle = dy.atan2(dx);
@@ -399,19 +492,17 @@ impl Shape {
         Some(Self {
             stamp,
             delta: [delta; CHANNELS],
-            width_px: 2.0 * radius,
+            width_px: 2.0 * original_radius,
             side_lines: Vec::new(),
         })
     }
 
     /// A Bézier curve of 60 px up to the tile size, 3 to 15 px wide (lint
     /// to human hair at 24 MP), with a neutral density rise.
-    fn hair(random: &mut Random, size: (usize, usize)) -> Option<Self> {
-        let length = random.range(60.0, size.0.max(size.1) as f32);
-        let start = (
-            random.range(0.0, size.0 as f32),
-            random.range(0.0, size.1 as f32),
-        );
+    fn hair(random: &mut Random, canvas: Canvas) -> Option<Self> {
+        let size = canvas.original_size();
+        let length = random.range(60.0, size.0.max(size.1));
+        let start = (random.range(0.0, size.0), random.range(0.0, size.1));
         let angle = random.range(0.0, std::f32::consts::TAU);
         let (dx, dy) = (angle.cos(), angle.sin());
         let bend = |t: f32, random: &mut Random| {
@@ -427,8 +518,7 @@ impl Shape {
             bend(2.0 / 3.0, random),
             bend(1.0, random),
         ];
-        let inside =
-            |&(x, y): &(f32, f32)| x >= 0.0 && y >= 0.0 && x < size.0 as f32 && y < size.1 as f32;
+        let inside = |&(x, y): &(f32, f32)| x >= 0.0 && y >= 0.0 && x < size.0 && y < size.1;
         if !controls.iter().all(inside) {
             return None;
         }
@@ -437,7 +527,7 @@ impl Shape {
             .map(|i| bezier(&controls, i as f32 / steps as f32))
             .collect();
         let width = random.range(3.0, 15.0);
-        let stamp = Stamp::line(&points, width / 2.0, 1.0, size)?;
+        let stamp = canvas.line(&points, width / 2.0, 1.0)?;
         let delta = random.range(0.15, 1.0);
         Some(Self {
             stamp,
@@ -449,10 +539,10 @@ impl Shape {
 
     /// A straight line along the film axis (±2°), 1 to 6 px wide, that
     /// lowers the density of one or more channels.
-    fn emulsion_scratch(random: &mut Random, size: (usize, usize), axis: FilmAxis) -> Option<Self> {
+    fn emulsion_scratch(random: &mut Random, canvas: Canvas, axis: FilmAxis) -> Option<Self> {
         let width = random.range(1.0, 6.0);
-        let points = straight_points(random, size, axis);
-        let stamp = Stamp::line(&points, width / 2.0, 1.0, size)?;
+        let points = straight_points(random, canvas.original_size(), axis);
+        let stamp = canvas.line(&points, width / 2.0, 1.0)?;
         let depth = random.range(0.1, 0.6);
         let mut delta = [0.0; CHANNELS];
         let first = (random.range(0.0, CHANNELS as f32) as usize).min(CHANNELS - 1);
@@ -472,10 +562,10 @@ impl Shape {
     /// A straight line along the film axis (±2°), 2 to 8 px wide, with a
     /// soft edge and a neutral density rise; half of them have a weak
     /// density drop on one side.
-    fn base_scratch(random: &mut Random, size: (usize, usize), axis: FilmAxis) -> Option<Self> {
+    fn base_scratch(random: &mut Random, canvas: Canvas, axis: FilmAxis) -> Option<Self> {
         let width = random.range(2.0, 8.0);
-        let points = straight_points(random, size, axis);
-        let stamp = Stamp::line(&points, width / 2.0, 3.0, size)?;
+        let points = straight_points(random, canvas.original_size(), axis);
+        let stamp = canvas.line(&points, width / 2.0, 3.0)?;
         let delta = random.range(0.05, 0.4);
         let mut side_lines = Vec::new();
         if random.chance(0.5) {
@@ -485,7 +575,7 @@ impl Shape {
                 .iter()
                 .map(|&(x, y)| (x - dy * shift, y + dx * shift))
                 .collect();
-            if let Some(side) = Stamp::line(&side, 1.0, 2.0, size) {
+            if let Some(side) = canvas.line(&side, 1.0, 2.0) {
                 side_lines.push((side, [-0.3 * delta; CHANNELS]));
             }
         }
@@ -500,11 +590,11 @@ impl Shape {
 
 /// Points of a straight line along the film axis within ±2°, 30% to all
 /// of the tile long.
-fn straight_points(random: &mut Random, size: (usize, usize), axis: FilmAxis) -> Vec<(f32, f32)> {
+fn straight_points(random: &mut Random, size: (f32, f32), axis: FilmAxis) -> Vec<(f32, f32)> {
     let tilt = random.range(-2.0, 2.0).to_radians();
     let (along, across) = match axis {
-        FilmAxis::Horizontal => (size.0 as f32, size.1 as f32),
-        FilmAxis::Vertical => (size.1 as f32, size.0 as f32),
+        FilmAxis::Horizontal => (size.0, size.1),
+        FilmAxis::Vertical => (size.1, size.0),
     };
     let length = random.range(0.3, 1.0) * along;
     let start = random.range(0.0, along - length);
@@ -548,11 +638,49 @@ mod tests {
 
     #[test]
     fn the_same_seed_paints_the_same_defects() {
-        let (a, truth_a) = paint(&gray_tile(), [0.8; CHANNELS], FilmAxis::Horizontal, 7);
-        let (b, truth_b) = paint(&gray_tile(), [0.8; CHANNELS], FilmAxis::Horizontal, 7);
+        let (a, truth_a) = paint(&gray_tile(), [0.8; CHANNELS], FilmAxis::Horizontal, 1.0, 7);
+        let (b, truth_b) = paint(&gray_tile(), [0.8; CHANNELS], FilmAxis::Horizontal, 1.0, 7);
         assert_eq!(a, b);
         assert_eq!(truth_a.len(), truth_b.len());
         assert!(truth_a.iter().any(|d| d.kind == Kind::Dust));
+    }
+
+    #[test]
+    fn a_shape_at_half_the_scale_has_half_the_size() {
+        let shape = |kind, ratio: f32| {
+            let side = (1024.0 * ratio) as usize;
+            let canvas = Canvas {
+                size: (side, side),
+                ratio,
+            };
+            Shape::random(kind, &mut Random::new(7), canvas, FilmAxis::Horizontal).unwrap()
+        };
+        for kind in [Kind::Dust, Kind::EmulsionScratch] {
+            let (full, half) = (shape(kind, 1.0), shape(kind, 0.5));
+            assert!((full.width_px - half.width_px).abs() < 1e-4);
+            let area = |shape: &Shape| shape.stamp.coverage.iter().sum::<f32>();
+            let ratio = area(&half) / area(&full);
+            assert!((ratio - 0.25).abs() < 0.03, "{kind:?}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn a_rescan_keeps_the_mean_and_adds_the_optics_blur() {
+        let mut data = vec![0.0; 80 * 80 * CHANNELS];
+        for y in 40..42 {
+            for x in 40..42 {
+                data[(y * 80 + x) * CHANNELS..][..CHANNELS].fill(1.0);
+            }
+        }
+        let image = LinearImage::try_new(80, 80, data).unwrap();
+        let small = rescan(&image, 0.5);
+        assert_eq!((small.width(), small.height()), (40, 40));
+        let green = |x, y| small.pixel(x, y).unwrap()[1];
+        let total: f32 = small.data().iter().skip(1).step_by(CHANNELS).sum();
+        assert!((total - 1.0).abs() < 1e-4, "{total}");
+        assert!(green(20, 20) > green(21, 20) && green(21, 20) > 0.05);
+        assert!((green(21, 20) - green(20, 21)).abs() < 1e-6);
+        assert_eq!(rescan(&image, 1.0), image);
     }
 
     #[test]
@@ -588,7 +716,7 @@ mod tests {
 
     #[test]
     fn defects_keep_their_spacing() {
-        let (_, truth) = paint(&gray_tile(), [0.8; CHANNELS], FilmAxis::Vertical, 3);
+        let (_, truth) = paint(&gray_tile(), [0.8; CHANNELS], FilmAxis::Vertical, 1.0, 3);
         let boxes: Vec<[usize; 4]> = truth
             .iter()
             .map(|d| {

@@ -2,7 +2,9 @@
 
 use std::time::Instant;
 
-use inverso_core::{ClassSettings, DefectSettings, FilmBase, FilmType, LinearImage, Sensitivity};
+use inverso_core::{
+    ClassSettings, DefectSettings, FilmBase, FilmType, LinearImage, Sensitivity, downscale,
+};
 
 use super::test_support::{Random, negative};
 use super::*;
@@ -158,7 +160,10 @@ impl Frame {
             let dust: f32 = self
                 .dust
                 .iter()
-                .filter(|d| (d.x - px).abs() < 12.0 && (d.y - py).abs() < 12.0)
+                .filter(|d| {
+                    let reach = 1.2 * d.radius + 1.0;
+                    (d.x - px).abs() < reach && (d.y - py).abs() < reach
+                })
                 .map(|d| d.delta * d.coverage(px, py))
                 .fold(0.0, f32::max);
             scene + dust + lines[y * WIDTH + x] + 0.012 * random.gaussian()
@@ -185,12 +190,21 @@ fn found(map: &DefectMap, class: DefectClass, targets: &[(usize, usize)]) -> usi
 }
 
 fn detect(image: &LinearImage, film_type: FilmType, settings: &DefectSettings) -> DefectMap {
+    detect_at(image, film_type, settings, scan_scale())
+}
+
+fn detect_at(
+    image: &LinearImage,
+    film_type: FilmType,
+    settings: &DefectSettings,
+    scale: PixelScale,
+) -> DefectMap {
     detect_defects(&DetectInput {
         image,
         film_base: &base(),
         film_type,
         film_axis: FilmAxis::Horizontal,
-        scale: scan_scale(),
+        scale,
         settings,
     })
 }
@@ -251,6 +265,75 @@ fn textured_frame_gives_the_dust_hairs_and_scratches_with_their_class() {
         .count();
     assert!(false_regions <= 2, "{:?}", summary());
     assert!(map.dust_mask().area() > 0);
+}
+
+/// A 6x6 frame on a 24 MP scan has 0.43 times the pixels per mm of a 35mm
+/// frame. The area average keeps the size in mm of the defects and the grain.
+#[test]
+fn the_same_film_at_a_smaller_scale_gives_the_same_regions() {
+    const FACTOR: f32 = 0.43;
+    const AREA_TOLERANCE: f32 = 0.2;
+    // The detected footprint has an edge of about 0.7 px at each scale, so
+    // the area of a smaller spot does not follow the square of the factor.
+    let dust = [
+        (200.0, 200.0, 12.0),
+        (500.0, 300.0, 13.0),
+        (300.0, 700.0, 14.0),
+    ];
+    let frame = Frame {
+        dust: dust
+            .map(|(x, y, radius)| Dust {
+                x,
+                y,
+                radius,
+                delta: 0.6,
+            })
+            .into(),
+        hairs: vec![Line::bezier(
+            (950.0, 450.0),
+            (1200.0, 650.0),
+            (1500.0, 420.0),
+            12.0,
+            0.6,
+        )],
+        scratches: vec![Line::straight(
+            (100.0, 1050.5),
+            (1500.0, 1050.5),
+            6.0,
+            -0.35,
+        )],
+    };
+    let full = frame.image(false);
+    let small = downscale(&full, (WIDTH as f32 * FACTOR).round() as usize);
+    let settings = DefectSettings::default();
+    let small_scale = PixelScale::from_px_per_mm(FACTOR * PixelScale::REFERENCE_PX_PER_MM);
+    let full_map = detect(&full, FilmType::C41, &settings);
+    let small_map = detect_at(&small, FilmType::C41, &settings, small_scale);
+
+    let targets: Vec<(usize, usize)> = frame
+        .dust
+        .iter()
+        .map(|d| (d.x as usize, d.y as usize))
+        .chain(frame.hairs.iter().chain(&frame.scratches).map(Line::middle))
+        .collect();
+    assert_eq!(full_map.regions.len(), targets.len());
+    assert_eq!(small_map.regions.len(), targets.len());
+    let region_at = |map: &DefectMap, target| {
+        let region = map.regions.iter().find(|region| holds(region, target));
+        let region = region.unwrap_or_else(|| panic!("no region at {target:?}"));
+        (region.class, region.area_px as f32)
+    };
+    for (x, y) in targets {
+        let (full_class, full_area) = region_at(&full_map, (x, y));
+        let small_target = ((x as f32 * FACTOR) as usize, (y as f32 * FACTOR) as usize);
+        let (small_class, small_area) = region_at(&small_map, small_target);
+        assert_eq!(small_class, full_class, "at ({x}, {y})");
+        let ratio = small_area / (full_area * FACTOR * FACTOR);
+        assert!(
+            (ratio - 1.0).abs() <= AREA_TOLERANCE,
+            "{full_class:?} at ({x}, {y}): area ratio {ratio}"
+        );
+    }
 }
 
 #[test]

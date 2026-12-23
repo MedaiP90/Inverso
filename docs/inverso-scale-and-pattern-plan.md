@@ -5,7 +5,7 @@ It is based on the repository at commit `c52c7dc` (19 Dec 2026).
 
 | Part | Change | Proposed decision |
 |---|---|---|
-| A | The pixel scale of the detector comes from the film size in mm, not from the scan megapixels. | D-200 |
+| A | The pixel scale of the detector comes from the film size in mm, not from the scan megapixels. | D-210 |
 | B | A new hard-case rule lowers the dust score of repeated spots with the same size, contrast and spacing (polka dots, fabric, mesh). | D-201 |
 
 Do Part A first. Part B uses the scale of Part A for its search radius.
@@ -101,7 +101,7 @@ impl PixelScale {
     /// Scale from the pixels per mm of the frame on the film.
     pub fn from_px_per_mm(px_per_mm: f32) -> Self;
 
-    /// Scale from the full scan size: the rule before D-200. For callers
+    /// Scale from the full scan size: the rule before D-210. For callers
     /// that do not know the film size.
     pub fn from_scan_size(width: usize, height: usize) -> Self;
 
@@ -171,7 +171,7 @@ Add the floors in the scaling helpers, not in the call sites, so every use gets 
 ## A.8 Documentation
 
 - `docs/inverso-defect-detection.md` section 10: replace the last line with the reference scale and the source order of A.4.
-- `docs/README.md`: new decision D-200.
+- `docs/README.md`: new decision D-210.
 
 ---
 
@@ -324,7 +324,7 @@ Tune these values with the synthetic test set (B.7).
 | 5 | Feature, weight, score tests | 4 |
 | 6 | Flag and app message | 5 |
 | 7 | Synthetic pattern frames, metrics, tuning | 3, 6 |
-| 8 | Documentation (D-200, D-201) | 7 |
+| 8 | Documentation (D-210, D-201) | 7 |
 
 ---
 

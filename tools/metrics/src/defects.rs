@@ -6,6 +6,9 @@
 //! positives, and once per seed with painted defects, for the recall and
 //! the precision. The scans stay on the computer of the user, so CI does
 //! not run this metric.
+//!
+//! The scans can be scaled down to a smaller number of pixels per mm, to
+//! measure a larger film format with defects of the same size in mm.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -16,11 +19,12 @@ use inverso_core::{CHANNELS, DefectSettings, LinearImage, Sensitivity};
 use inverso_engine::{DefectScan, Engine, EngineOptions};
 use inverso_project::FilmType;
 use inverso_retouch::{
-    DefectClass, DefectMap, DefectRegion, DetectInput, Run, detect_defects, write_debug_images,
+    DefectClass, DefectMap, DefectRegion, DetectInput, PixelScale, Run, detect_defects,
+    write_debug_images,
 };
 use serde::Deserialize;
 
-use crate::synthetic::{Defect, Kind, paint};
+use crate::synthetic::{Defect, Kind, paint, rescan};
 
 /// Smallest IoU of a region and a defect that counts as a match.
 const MIN_IOU: f64 = 0.3;
@@ -60,6 +64,26 @@ struct TileSpec {
 }
 
 impl TileSpec {
+    /// The same square in a scan of `ratio` times the size.
+    fn scaled(&self, ratio: f32) -> Self {
+        let px = |v: usize| (v as f32 * ratio) as usize;
+        Self {
+            x: px(self.x),
+            y: px(self.y),
+            size: px(self.size),
+            real_lines: self
+                .real_lines
+                .iter()
+                .map(|&[left, top, right, bottom]| {
+                    let low = |v: u32| (v as f32 * ratio).floor() as u32;
+                    let high = |v: u32| (v as f32 * ratio).ceil() as u32;
+                    [low(left), low(top), high(right), high(bottom)]
+                })
+                .collect(),
+            ..self.clone()
+        }
+    }
+
     fn is_real_line(&self, region: &DefectRegion) -> bool {
         let b = region.bbox;
         self.real_lines.iter().any(|&[left, top, right, bottom]| {
@@ -76,6 +100,8 @@ struct Counts {
     found: BTreeMap<&'static str, (usize, usize)>,
     /// Clean regions of each class: dust, hair, scratch.
     clean_by_class: [usize; 3],
+    /// Clean area in pixels of the original scan, so that the counts per
+    /// megapixel compare per film area.
     clean_px: usize,
     time: Duration,
     detected_px: usize,
@@ -138,11 +164,12 @@ fn ratio(part: usize, whole: usize) -> f64 {
 
 /// Measures the detector on the tiles of `list_path` with `seeds` painted
 /// variants per tile, prints a table per film type and class, and returns
-/// `true` if all targets pass.
+/// `true` if all targets pass. `px_per_mm` scales the scans down first.
 pub fn run(
     list_path: &Path,
     seeds: u64,
     sensitivity: Sensitivity,
+    px_per_mm: Option<f32>,
     debug: Option<&Path>,
 ) -> anyhow::Result<bool> {
     let text = std::fs::read_to_string(list_path)
@@ -162,7 +189,11 @@ pub fn run(
             .iter()
             .position(|frame| frame.number == number)
             .with_context(|| format!("no frame {number} in {}", project.display()))?;
-        let scan = engine.defect_scan(&roll, index)?;
+        let mut scan = engine.defect_scan(&roll, index)?;
+        let ratio = match px_per_mm {
+            Some(px_per_mm) => scale_down(&mut scan, px_per_mm)?,
+            None => 1.0,
+        };
         let film_counts = by_film.entry(film_name(roll.film)).or_default();
         // The time is that of the whole frame: the detector has a fixed
         // cost per frame that tiles would hide.
@@ -171,10 +202,12 @@ pub fn run(
         film_counts.time += start.elapsed();
         film_counts.detected_px += scan.image.width() * scan.image.height();
         for spec in specs {
+            let spec = spec.scaled(ratio);
             let tile = Tile {
                 spec: &spec,
                 image: cut(&scan.image, &spec)?,
                 scan: &scan,
+                ratio,
                 film: roll.film,
                 settings: &settings,
             };
@@ -197,6 +230,19 @@ pub fn run(
     }
     print_table("all", &all);
     Ok(check_targets(&all))
+}
+
+/// Scales `scan` down to `px_per_mm` and returns its new size as a part of
+/// the old one.
+fn scale_down(scan: &mut DefectScan, px_per_mm: f32) -> anyhow::Result<f32> {
+    let current = scan.scale.factor() * PixelScale::REFERENCE_PX_PER_MM;
+    if !(px_per_mm > 0.0 && px_per_mm <= current) {
+        bail!("{px_per_mm} px/mm is not in the range of the scan, 0 to {current:.1} px/mm");
+    }
+    let ratio = px_per_mm / current;
+    scan.image = rescan(&scan.image, ratio);
+    scan.scale = PixelScale::from_px_per_mm(px_per_mm);
+    Ok(ratio)
 }
 
 /// Tiles grouped by project and frame, so each scan is decoded once.
@@ -239,7 +285,8 @@ fn measure_tile(tile: &Tile<'_>, seeds: u64, debug: Option<&Path>) -> anyhow::Re
         };
         counts.clean_by_class[class] += 1;
     }
-    counts.clean_px = tile.image.width() * tile.image.height();
+    let original_side = tile.image.width() as f32 / tile.ratio;
+    counts.clean_px = original_side.powi(2).round() as usize;
     if let Some(dir) = debug {
         tile.write_debug(
             &tile.image,
@@ -252,6 +299,7 @@ fn measure_tile(tile: &Tile<'_>, seeds: u64, debug: Option<&Path>) -> anyhow::Re
             &tile.image,
             tile.scan.film_base.channels(),
             tile.scan.film_axis,
+            tile.ratio,
             tile_seed(&tile.spec.name, variant),
         );
         let map = tile.detect(&painted);
@@ -272,6 +320,8 @@ struct Tile<'a> {
     spec: &'a TileSpec,
     image: LinearImage,
     scan: &'a DefectScan,
+    /// Size of the scan as a part of the original scan.
+    ratio: f32,
     film: FilmType,
     settings: &'a DefectSettings,
 }
@@ -554,6 +604,18 @@ mod tests {
         };
         assert!(spec.is_real_line(&line(18, 5)));
         assert!(!spec.is_real_line(&line(20, 5)));
+    }
+
+    #[test]
+    fn a_scaled_tile_keeps_its_place_and_its_real_lines() {
+        let spec: TileSpec = serde_json::from_str(
+            r#"{"name": "t", "project": "p", "frame": 1, "x": 100, "y": 40, "size": 64,
+                "real_lines": [[11, 10, 21, 40]]}"#,
+        )
+        .unwrap();
+        let half = spec.scaled(0.5);
+        assert_eq!((half.x, half.y, half.size), (50, 20, 32));
+        assert_eq!(half.real_lines, vec![[5, 5, 11, 20]]);
     }
 
     #[test]

@@ -36,6 +36,8 @@ The defect metric (`cargo run --release -p inverso-metrics -- defects`)
 paints synthetic defects on clean squares of full-resolution scans. The
 scans stay on this computer, so the tile list is local only:
 `testdata/local/defects/tiles.json`. CI does not run this metric.
+Add `--px-per-mm 71.4` to measure the tiles at the scale of a 6x6 frame on a
+24 MP scan.
 
 ```json
 {

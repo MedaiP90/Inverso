@@ -472,7 +472,15 @@ The settings are per frame only (D-150). There is no roll value and no app defau
 | `df_add_min_p` | 0.7 | 8.5 |
 | `df_add_min_scan_z` | 2.0 | 8.5 |
 
-All pixel values are for a 24 MP scan. For other sizes, scale them by `sqrt(megapixels / 24)`.
+All pixel values are for the reference scale of 166.7 px/mm on the film: a 35mm frame (36 mm) on the 6000 px side of a 24 MP scan. For another scale, multiply the lengths by `px_per_mm / 166.7` and the areas by its square. The factor stays in 0.25 to 4.0.
+
+The engine takes the px/mm of a frame from the first source that is available (D-210):
+
+1. The detected image area and the nominal size of the film format. A dimension that a fallback side limits is not used (D-207).
+2. The crop, if its aspect ratio is that of the format within 4%. The inner margin of the roll is added back (D-208).
+3. The scan size, if the film size is not known: the factor is `sqrt(megapixels / 24)`.
+
+Three values have a floor for small scales: `noise_block_px` 16 px, the line scales 0.7 px (half resolution), and `min_area_px` 2 px².
 
 ---
 
