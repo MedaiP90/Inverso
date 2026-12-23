@@ -4,6 +4,7 @@
 |---|---|
 | [inverso-development-plan.md](inverso-development-plan.md) | The development plan: goal, architecture, pipeline, UI, milestones. |
 | [inverso-defect-detection.md](inverso-defect-detection.md) | The defect detection design (crate `retouch`): dust, hairs, and scratches in density, features, score, optional dark-field image. |
+| [inverso-color-fringe-plan.md](inverso-color-fringe-plan.md) | The plan for the removal of purple fringing and chromatic aberration of the scanning lens (M11). |
 | [inverso-frame-detection.md](inverso-frame-detection.md) | The frame detection design (crate `detect`): masks, scan lines, line fit, confidence, roll consensus. |
 | [prompts/00-conventions.md](prompts/00-conventions.md) | Rules for every implementation prompt (workflow, decisions, finish, commit message). |
 | [prompts/](prompts/) | One folder per milestone, one prompt per task. Run them in order, each in a fresh Claude Code session. |
@@ -397,6 +398,17 @@ Plan: [inverso-scale-and-pattern-plan.md](inverso-scale-and-pattern-plan.md). M1
     | the same with relief 0.5 | 2 / 1.000 | 234 / 1.000 | 11 / 1.000 | 0.985 | 0.980 |
 
     The first row is from frames with more free space between the spots. With weight 5, the gray dots of the B&W detection test still pass.
+
+### M11 — Color fringe removal
+
+Plan: [inverso-color-fringe-plan.md](inverso-color-fringe-plan.md). M11-01, M11-02, and M11-04 do not depend on another prompt.
+
+- [ ] [M11-01 Remove "Flip horizontally" from the "New roll" dialog](prompts/m11-color-fringes/01-remove-flip-from-new-roll.md)
+- [ ] [M11-02 Color shift in the crop step](prompts/m11-color-fringes/02-color-shift-in-crop.md)
+- [ ] [M11-03 Measure the color shift of a roll](prompts/m11-color-fringes/03-measure-color-shift.md)
+- [ ] [M11-04 Fringe rule for purple fringing](prompts/m11-color-fringes/04-fringe-rule.md)
+- [ ] [M11-05 Roll setting, pipeline, and CLI](prompts/m11-color-fringes/05-roll-setting-pipeline-cli.md)
+- [ ] [M11-06 "Remove color fringes" switch and sliders in the light table](prompts/m11-color-fringes/06-light-table-switch.md)
 
 ## Open items
 
