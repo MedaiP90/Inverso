@@ -166,38 +166,22 @@ jobs:
 
   macos:
     needs: check
+    # Apple Silicon only: there is no package for Intel Macs.
     runs-on: macos-latest
     env:
       VERSION: ${{ needs.check.outputs.version }}
-      # Same as LSMinimumSystemVersion in packaging/macos/Info.plist, for both architectures.
+      # Same as LSMinimumSystemVersion in packaging/macos/Info.plist.
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup-rust
-      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - name: Build both architectures
-        shell: bash
-        run: |
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --release --locked --target "$target" -p inverso-app -p inverso-cli
-          done
-      - name: Join the architectures
-        shell: bash
-        run: |
-          mkdir -p universal
-          for bin in inverso inverso-cli; do
-            lipo -create -output "universal/$bin" \
-              "target/aarch64-apple-darwin/release/$bin" \
-              "target/x86_64-apple-darwin/release/$bin"
-            lipo "universal/$bin" -verify_arch x86_64 arm64
-            lipo -info "universal/$bin"
-          done
+      - run: cargo build --release --locked --target aarch64-apple-darwin -p inverso-app -p inverso-cli
       - name: Make and sign Inverso.app
         shell: bash
         run: |
           app=Inverso.app/Contents
           mkdir -p "$app/MacOS" "$app/Resources"
-          cp universal/inverso "$app/MacOS/inverso"
+          cp target/aarch64-apple-darwin/release/inverso "$app/MacOS/inverso"
           cp LICENSE THIRD-PARTY-NOTICES.txt "$app/Resources/"
           # Bundle versions must be numbers only, so drop the pre-release suffix.
           sed "s/@VERSION@/${VERSION%%-*}/g" packaging/macos/Info.plist > "$app/Info.plist"
@@ -216,17 +200,17 @@ jobs:
           # so Gatekeeper blocks the first start; README.md tells users how to open the app.
           codesign --force --deep -s - Inverso.app
           codesign --verify --deep --strict --verbose=2 Inverso.app
-          codesign --force -s - universal/inverso-cli
+          codesign --force -s - target/aarch64-apple-darwin/release/inverso-cli
       - name: Make the DMG
         shell: bash
         run: |
           mkdir dmg
           cp -R Inverso.app dmg/
           ln -s /Applications dmg/Applications
-          hdiutil create -volname Inverso -srcfolder dmg -format UDZO -ov "Inverso-$VERSION-universal.dmg"
+          hdiutil create -volname Inverso -srcfolder dmg -format UDZO -ov "Inverso-$VERSION-arm64.dmg"
       - name: Archive the CLI
         shell: bash
-        run: tar -czf "inverso-cli-$VERSION-macos-universal.tar.gz" -C universal inverso-cli -C .. LICENSE THIRD-PARTY-NOTICES.txt
+        run: tar -czf "inverso-cli-$VERSION-macos-arm64.tar.gz" -C target/aarch64-apple-darwin/release inverso-cli -C ../../.. LICENSE THIRD-PARTY-NOTICES.txt
       - uses: actions/upload-artifact@v7
         with:
           name: macos

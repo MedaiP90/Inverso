@@ -40,7 +40,7 @@ Inverso uses [Semantic Versioning](https://semver.org/). Only these forms are va
 5. **Check the release.** Open the "Release" workflow run in the Actions tab. When it is done, open the release and check:
    - The title and the tag are `v<version>`, and "Pre-release" is set only for a version with a suffix.
    - The notes have the changelog section, the pre-release warning (pre-releases only), the install notes for Windows and macOS, and the `SHA256SUMS` content.
-   - The files: `Inverso-<version>-x86_64.AppImage`, `.AppImage.zsync`, `-x86_64.msi`, `-universal.dmg`, the three `inverso-cli-<version>-*` archives, and `SHA256SUMS`.
+   - The files: `Inverso-<version>-x86_64.AppImage`, `.AppImage.zsync`, `-x86_64.msi`, `-arm64.dmg`, the three `inverso-cli-<version>-*` archives, and `SHA256SUMS`.
    - For a release (no suffix): it is marked as "Latest".
 
 A manual run of the workflow ("Run workflow" in the Actions tab) builds all packages but does not publish a release. Use it to test the builds before you tag.

@@ -69,7 +69,7 @@ Download the package for your system from the [latest release](https://github.co
 |---|---|
 | Linux (x86_64, glibc 2.35 or later) | `Inverso-<version>-x86_64.AppImage` |
 | Windows 10 22H2 or Windows 11 (x86_64) | `Inverso-<version>-x86_64.msi` |
-| macOS 13 or later (x86_64 and Apple Silicon) | `Inverso-<version>-universal.dmg` |
+| macOS 13 or later (Apple Silicon only) | `Inverso-<version>-arm64.dmg` |
 | Command line only | `inverso-cli-<version>-<system>` archive |
 
 The packages are not signed. Windows and macOS show a warning the first time you open the app. Do the steps below for your system.
