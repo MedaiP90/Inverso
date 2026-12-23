@@ -160,18 +160,6 @@ impl ScoreRule {
 
     /// Score from 0 to 1, or `None` if the contrast gate fails.
     pub(crate) fn score(&self, features: &Features) -> Option<f32> {
-        self.score_with_texture(features, features.texture)
-    }
-
-    /// Returns `true` if the region is rejected only because of its
-    /// background texture: it would pass with no texture.
-    pub(crate) fn fails_by_texture(&self, features: &Features, threshold: f32) -> bool {
-        let rejected = self.score(features).is_some_and(|score| score < threshold);
-        let without = self.score_with_texture(features, 0.0);
-        rejected && without.is_some_and(|score| score >= threshold)
-    }
-
-    fn score_with_texture(&self, features: &Features, texture: f32) -> Option<f32> {
         let w = &self.weights;
         if features.contrast < w.gate {
             return None;
@@ -185,11 +173,38 @@ impl ScoreRule {
             + w.axis * features.axis
             + w.length * features.length
             + w.ridge * features.ridge
-            - w.texture * texture
+            - w.texture * features.texture
             - w.context * features.context
             - w.pattern * features.pattern * pattern_relief
             - w.bias;
         Some(1.0 / (1.0 + (-sum).exp()))
+    }
+
+    /// Returns `true` if the region is rejected only because of its
+    /// background texture: it would pass with no texture.
+    pub(crate) fn fails_by_texture(&self, features: &Features, threshold: f32) -> bool {
+        let without_texture = Features {
+            texture: 0.0,
+            ..*features
+        };
+        self.passes_only_as(&without_texture, features, threshold)
+    }
+
+    /// Returns `true` if the region is rejected only because it is a
+    /// pattern member: it would pass outside a pattern.
+    pub(crate) fn fails_by_pattern(&self, features: &Features, threshold: f32) -> bool {
+        let without_pattern = Features {
+            pattern: 0.0,
+            ..*features
+        };
+        self.passes_only_as(&without_pattern, features, threshold)
+    }
+
+    /// Returns `true` if the region is rejected with its `features`, but
+    /// passes with the `changed` ones.
+    fn passes_only_as(&self, changed: &Features, features: &Features, threshold: f32) -> bool {
+        let rejected = self.score(features).is_some_and(|score| score < threshold);
+        rejected && self.score(changed).is_some_and(|score| score >= threshold)
     }
 }
 
@@ -326,6 +341,20 @@ mod tests {
         };
         assert!(!rule.fails_by_texture(&with_neutrality(0.0), 0.5));
         assert!(rule.fails_by_texture(&with_neutrality(1.0), 0.5));
+    }
+
+    #[test]
+    fn pattern_failure_needs_a_pass_without_pattern() {
+        let rule = ScoreRule::new(DefectClass::Dust, FilmType::C41, Sensitivity::Medium, false);
+        let with_pattern = |contrast, pattern| Features {
+            neutrality: Some(0.3),
+            pattern,
+            ..features(contrast, 0.0)
+        };
+        assert!(!rule.fails_by_pattern(&with_pattern(0.8, 0.0), 0.5));
+        assert!(rule.fails_by_pattern(&with_pattern(0.8, 1.0), 0.5));
+        // The contrast gate rejects this spot also without the pattern.
+        assert!(!rule.fails_by_pattern(&with_pattern(0.3, 1.0), 0.5));
     }
 
     #[test]

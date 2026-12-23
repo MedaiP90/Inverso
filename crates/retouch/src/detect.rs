@@ -170,6 +170,7 @@ struct Scored {
     features: Features,
     score: Option<f32>,
     fails_by_texture: bool,
+    fails_by_pattern: bool,
 }
 
 /// All results of one detection, also the intermediate ones for the debug
@@ -255,6 +256,7 @@ impl Detection {
                 Scored {
                     score,
                     fails_by_texture: rule.fails_by_texture(&features, threshold),
+                    fails_by_pattern: rule.fails_by_pattern(&features, threshold),
                     region,
                     features,
                 }
@@ -269,6 +271,9 @@ impl Detection {
         let texture_failures = scored.iter().filter(|s| s.fails_by_texture).count();
         if gated > 0 && texture_failures as f32 > params.high_texture_fraction * gated as f32 {
             flags.push(DefectFlag::HighTextureFrame);
+        }
+        if scored.iter().any(|s| s.fails_by_pattern) {
+            flags.push(DefectFlag::PatternSuspected);
         }
         Ok(Some(Self {
             candidates,

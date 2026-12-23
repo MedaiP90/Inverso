@@ -50,6 +50,9 @@ pub enum DefectFlag {
     StarFieldSuspected,
     /// Many candidates were rejected because of the background texture.
     HighTextureFrame,
+    /// One or more dust spots were rejected only because they repeat like
+    /// a pattern (fabric, mesh).
+    PatternSuspected,
 }
 
 /// One accepted defect.

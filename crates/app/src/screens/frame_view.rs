@@ -2254,6 +2254,7 @@ fn flag_text(flag: DefectFlag) -> &'static str {
     match flag {
         DefectFlag::StarFieldSuspected => "Many small spots in dark areas: some dust may stay.",
         DefectFlag::HighTextureFrame => "Busy texture: some defects may be missed.",
+        DefectFlag::PatternSuspected => "Repeated small spots (fabric, mesh): some dust may stay.",
     }
 }
 

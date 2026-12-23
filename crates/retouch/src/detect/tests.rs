@@ -336,15 +336,61 @@ fn the_same_film_at_a_smaller_scale_gives_the_same_regions() {
     }
 }
 
+/// Flat frame of `side` × `side` px with grain and colored `spots`: they
+/// change mostly one channel. Colored spots pass without the pattern rule,
+/// but a pattern member fails, so the frame shows each wrong member.
+fn colored_spot_frame(side: usize, spots: &[Dust]) -> LinearImage {
+    const SPOT_COLOR: [f32; 3] = [0.1, 1.0, 0.1];
+    let mut random = Random::new(5);
+    negative(side, side, &base(), |x, y, c| {
+        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+        let density = spots.iter().map(|spot| spot.delta * spot.coverage(px, py));
+        0.7 + SPOT_COLOR[c] * density.fold(0.0, f32::max) + 0.01 * random.gaussian()
+    })
+}
+
+/// Square grid of 36 equal dots on a frame of 360 px.
+fn dot_pattern_frame() -> LinearImage {
+    let dots: Vec<Dust> = (0..36)
+        .map(|k| Dust {
+            x: 30.0 + 60.0 * (k % 6) as f32,
+            y: 30.0 + 60.0 * (k / 6) as f32,
+            radius: 5.0,
+            delta: 0.8,
+        })
+        .collect();
+    colored_spot_frame(360, &dots)
+}
+
+#[test]
+fn a_dot_pattern_sets_the_pattern_flag() {
+    let settings = DefectSettings::default();
+    let map = detect(&dot_pattern_frame(), FilmType::C41, &settings);
+    assert_eq!(map.flags, [DefectFlag::PatternSuspected]);
+}
+
+#[test]
+fn random_spots_do_not_set_the_pattern_flag() {
+    const SIDE: usize = 800;
+    let mut random = Random::new(7);
+    let mut between = |low: f32, high: f32| low + (high - low) * random.uniform();
+    let spots: Vec<Dust> = (0..25)
+        .map(|_| Dust {
+            x: between(20.0, SIDE as f32 - 20.0),
+            y: between(20.0, SIDE as f32 - 20.0),
+            radius: between(3.0, 8.0),
+            delta: between(0.3, 1.2),
+        })
+        .collect();
+    let settings = DefectSettings::default();
+    let map = detect(&colored_spot_frame(SIDE, &spots), FilmType::C41, &settings);
+    assert!(map.regions.len() >= 20, "{} regions", map.regions.len());
+    assert!(!map.flags.contains(&DefectFlag::PatternSuspected));
+}
+
 #[test]
 fn the_spot_pattern_holds_the_dots_at_each_sensitivity() {
-    const DOT_SPACING: usize = 60;
-    let mut random = Random::new(5);
-    let image = negative(360, 360, &base(), |x, y, _| {
-        let offset = |v: usize| (v % DOT_SPACING) as f32 - DOT_SPACING as f32 / 2.0;
-        let on_dot = offset(x).hypot(offset(y)) <= 5.0;
-        0.7 + if on_dot { 0.4 } else { 0.0 } + 0.01 * random.gaussian()
-    });
+    let image = dot_pattern_frame();
     let base = base();
     let detection_at = |sensitivity| {
         let input = DetectInput {
