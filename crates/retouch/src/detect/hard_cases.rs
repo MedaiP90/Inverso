@@ -1,22 +1,37 @@
-//! Rules for the hard cases of design 7.4: star fields and groups of
-//! parallel hairs.
+//! Rules for the hard cases of design 7.4: star fields, patterns of
+//! repeated spots and groups of parallel hairs.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::iter;
 
 use inverso_core::FilmType;
+use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 use super::background::FACTOR;
 use super::candidates::Candidates;
 use super::density::Polarity;
 use super::noise::{median_of, percentile_of};
 use super::output::DefectClass;
-use super::params::{DetectParams, scaled_area, scaled_px};
+use super::params::{DetectParams, scaled_area, scaled_length, scaled_px};
 use super::regions::Region;
-use crate::components::{Run, runs_overlap};
+use crate::components::{BoundingBox, Component, Run, runs_overlap};
 use crate::mask::{grow, merged};
 
 /// Percentiles of the frame background that set its density range.
 const RANGE_PERCENTILES: (f32, f32) = (0.01, 0.99);
+
+/// The spots with an area that dust can have, with their index in `spots`.
+fn dust_sized_spots<'a>(
+    spots: &'a [Component],
+    params: &DetectParams,
+    scale: f32,
+) -> impl Iterator<Item = (usize, &'a Component)> {
+    let areas = params.scaled_min_area(scale)..=scaled_area(params.max_spot_area_px, scale);
+    spots
+        .iter()
+        .enumerate()
+        .filter(move |(_, spot)| areas.contains(&(spot.area as f32)))
+}
 
 /// Cells of the frame where many small spots on a low density (dark in
 /// the positive) look like stars. Dust there gets a higher bias.
@@ -49,18 +64,11 @@ impl StarField {
         }
 
         let low_levels = low_density_cells(candidates, cell_px, columns, rows, params);
-        let (min_area, max_area) = (
-            params.scaled_min_area(scale),
-            scaled_area(params.max_spot_area_px, scale),
-        );
         let mut counts = vec![0usize; columns * rows];
-        for spot in candidates.spots.get(Polarity::DensityUp) {
-            if (min_area..=max_area).contains(&(spot.area as f32)) {
-                let bounds = spot.bounding_box;
-                let x = (bounds.left + bounds.right) as f32 / 2.0;
-                let y = (bounds.top + bounds.bottom) as f32 / 2.0;
-                counts[field.cell_of(x, y)] += 1;
-            }
+        let spots = candidates.spots.get(Polarity::DensityUp);
+        for (_, spot) in dust_sized_spots(spots, params, scale) {
+            let (x, y) = spot.bounding_box.center();
+            counts[field.cell_of(x, y)] += 1;
         }
         // The full cell area, so the smaller edge cells need more spots.
         let limit = params.star_field_density_per_mp * (cell_px * cell_px) as f32 / 1e6;
@@ -114,6 +122,136 @@ fn low_density_cells(
             median_of(&mut values).is_some_and(|level| level < limit)
         })
         .collect()
+}
+
+/// Spots that repeat with the same size, contrast and spacing, as in polka
+/// dots, fabric or a mesh. Dust is random, so it does not make a pattern.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SpotPattern {
+    /// Index of each member in the spot candidates, by its box. A dust
+    /// region has the pixels of its spot, so the box finds it again.
+    members: HashMap<BoundingBox, usize>,
+}
+
+impl SpotPattern {
+    /// Finds the pattern members in the `DensityUp` spot candidates.
+    ///
+    /// The rule uses all candidates before the score, so it does not change
+    /// with the sensitivity.
+    pub(crate) fn find(spots: &[Component], params: &DetectParams, scale: f32) -> Self {
+        let grid = SpotGrid::new(spots, params, scale);
+        let nearest: Vec<Option<f32>> = (0..grid.spots.len())
+            .into_par_iter()
+            .map(|spot| {
+                let distances = grid.similar_neighbors(spot).map(|(_, distance)| distance);
+                distances.min_by(f32::total_cmp)
+            })
+            .collect();
+        let regular_groups: Vec<Vec<usize>> = (0..grid.spots.len())
+            .into_par_iter()
+            .filter_map(|spot| {
+                let neighbors = grid.similar_neighbors(spot).map(|(other, _)| other);
+                let group: Vec<usize> = iter::once(spot).chain(neighbors).collect();
+                if group.len() <= params.pattern_min_neighbors {
+                    return None;
+                }
+                let spacing: Option<Vec<f32>> =
+                    group.iter().map(|&member| nearest[member]).collect();
+                (variation(&spacing?) < params.pattern_spacing_cv_max).then_some(group)
+            })
+            .collect();
+        let members = regular_groups
+            .into_iter()
+            .flatten()
+            .map(|member| {
+                let (index, spot) = grid.spots[member];
+                (spot.bounding_box, index)
+            })
+            .collect();
+        Self { members }
+    }
+
+    /// Returns `true` if `region` is a spot of a pattern.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the score does not use the pattern yet")
+    )]
+    pub(crate) fn contains(&self, region: &Region) -> bool {
+        self.members.contains_key(&region.bounding_box)
+    }
+}
+
+/// Dust-sized spots in square cells with the side of the search radius, so
+/// all neighbors of a spot are in its cell and the 8 cells around it.
+struct SpotGrid<'a> {
+    /// The spots with their index in the spot candidates.
+    spots: Vec<(usize, &'a Component)>,
+    /// Positions in `spots`, by cell column and row.
+    cells: HashMap<(i32, i32), Vec<usize>>,
+    params: &'a DetectParams,
+    radius: f32,
+    min_gap: f32,
+}
+
+impl<'a> SpotGrid<'a> {
+    fn new(spots: &'a [Component], params: &'a DetectParams, scale: f32) -> Self {
+        let mut grid = Self {
+            spots: dust_sized_spots(spots, params, scale).collect(),
+            cells: HashMap::new(),
+            params,
+            radius: scaled_length(params.pattern_radius_px, scale),
+            min_gap: scaled_length(params.pattern_min_gap_px, scale),
+        };
+        for (position, (_, spot)) in grid.spots.iter().enumerate() {
+            let cell = grid.cell_of(spot);
+            grid.cells.entry(cell).or_default().push(position);
+        }
+        grid
+    }
+
+    fn cell_of(&self, spot: &Component) -> (i32, i32) {
+        let (x, y) = spot.bounding_box.center();
+        ((x / self.radius) as i32, (y / self.radius) as i32)
+    }
+
+    /// The neighbors of the spot at `position` with a similar area and
+    /// peak: their positions and distances.
+    fn similar_neighbors(&self, position: usize) -> impl Iterator<Item = (usize, f32)> {
+        let (_, spot) = self.spots[position];
+        let (x, y) = spot.bounding_box.center();
+        let (column, row) = self.cell_of(spot);
+        (row - 1..=row + 1)
+            .flat_map(move |row| (column - 1..=column + 1).map(move |column| (column, row)))
+            .filter_map(|cell| self.cells.get(&cell))
+            .flatten()
+            .filter_map(move |&other_position| {
+                let (_, other) = self.spots[other_position];
+                let (other_x, other_y) = other.bounding_box.center();
+                let distance = (other_x - x).hypot(other_y - y);
+                let area_ratio = other.area as f32 / spot.area as f32;
+                let similar = other_position != position
+                    && distance > self.min_gap
+                    && distance <= self.radius
+                    && self.params.pattern_area_ratio.contains(&area_ratio)
+                    && self
+                        .params
+                        .pattern_peak_ratio
+                        .contains(&(other.peak / spot.peak));
+                similar.then_some((other_position, distance))
+            })
+    }
+}
+
+/// Coefficient of variation: the standard deviation over the mean.
+fn variation(values: &[f32]) -> f32 {
+    let count = values.len() as f32;
+    let mean = values.iter().sum::<f32>() / count;
+    let variance = values
+        .iter()
+        .map(|value| (value - mean).powi(2))
+        .sum::<f32>()
+        / count;
+    variance.sqrt() / mean
 }
 
 /// Removes each group of parallel hairs of a similar length that are near
@@ -191,8 +329,93 @@ pub(crate) fn reject_parallel_hairs(regions: &mut Vec<Region>, params: &DetectPa
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_support::Random;
     use super::*;
-    use crate::components::BoundingBox;
+
+    const DOT_SIDE: u32 = 8;
+
+    /// Dot of `width` × `height` px with its top left pixel at (`left`, `top`).
+    fn dot(left: u32, top: u32, width: u32, height: u32) -> Component {
+        let runs: Vec<Run> = (top..top + height)
+            .map(|y| Run {
+                y,
+                x_start: left,
+                x_end: left + width,
+            })
+            .collect();
+        Component {
+            area: (width * height) as usize,
+            bounding_box: BoundingBox::of_runs(&runs).unwrap(),
+            runs,
+            peak: 10.0,
+        }
+    }
+
+    /// Grid of equal dots with `spacing` px between their centers.
+    fn dot_grid(columns: u32, rows: u32, spacing: u32) -> Vec<Component> {
+        (0..columns * rows)
+            .map(|k| {
+                let (left, top) = (k % columns * spacing, k / columns * spacing);
+                dot(left, top, DOT_SIDE, DOT_SIDE)
+            })
+            .collect()
+    }
+
+    fn members_of(spots: &[Component]) -> Vec<usize> {
+        let pattern = SpotPattern::find(spots, &DetectParams::default(), 1.0);
+        let mut members: Vec<usize> = pattern.members.into_values().collect();
+        members.sort_unstable();
+        members
+    }
+
+    #[test]
+    fn all_dots_of_a_regular_grid_are_pattern_members() {
+        let all: Vec<usize> = (0..25).collect();
+        assert_eq!(members_of(&dot_grid(5, 5, 60)), all);
+    }
+
+    #[test]
+    fn dots_at_random_positions_are_not_a_pattern() {
+        // Some random sets are regular by chance. This seed is far from the
+        // limit: its lowest variation is about 0.5.
+        let mut random = Random::new(7);
+        let mut position = || (random.uniform() * 240.0) as u32;
+        let spots: Vec<Component> = (0..25)
+            .map(|_| dot(position(), position(), DOT_SIDE, DOT_SIDE))
+            .collect();
+        assert_eq!(members_of(&spots), []);
+    }
+
+    #[test]
+    fn dots_of_another_size_are_not_similar_neighbors() {
+        // Dots of the same size also make a regular grid, on the diagonals.
+        // At this spacing they are farther apart than the search radius.
+        let spacing = 150;
+        let mut spots = dot_grid(5, 5, spacing);
+        assert_eq!(members_of(&spots).len(), 25);
+        for (k, spot) in spots.iter_mut().enumerate().skip(1).step_by(2) {
+            let bounds = dot_grid(5, 5, spacing)[k].bounding_box;
+            *spot = dot(bounds.left, bounds.top, 2 * DOT_SIDE, DOT_SIDE);
+        }
+        assert_eq!(members_of(&spots), []);
+    }
+
+    #[test]
+    fn dots_with_two_similar_neighbors_are_not_a_pattern() {
+        // Only the next dot on each side is in the search radius.
+        assert_eq!(members_of(&dot_grid(10, 1, 120)), []);
+    }
+
+    #[test]
+    fn dots_nearer_than_the_smallest_gap_are_not_counted() {
+        let fragments = |spacing: u32| -> Vec<Component> {
+            (0..4u32)
+                .map(|k| dot(k % 2 * spacing, k / 2 * spacing, 4, 4))
+                .collect()
+        };
+        assert_eq!(members_of(&fragments(8)), []);
+        assert_eq!(members_of(&fragments(60)), [0, 1, 2, 3]);
+    }
 
     /// Horizontal hair of 300 × 10 px at row `top`.
     fn hair(top: u32) -> Region {

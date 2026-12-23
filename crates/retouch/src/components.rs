@@ -28,7 +28,7 @@ impl Run {
 }
 
 /// Pixel rectangle: columns `left..right` and rows `top..bottom` (end exclusive).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BoundingBox {
     pub left: u32,
     pub top: u32,
@@ -67,6 +67,13 @@ impl BoundingBox {
 
     pub fn height(&self) -> u32 {
         self.bottom - self.top
+    }
+
+    pub(crate) fn center(&self) -> (f32, f32) {
+        (
+            (self.left + self.right) as f32 / 2.0,
+            (self.top + self.bottom) as f32 / 2.0,
+        )
     }
 
     /// Returns `true` if the boxes are at most `gap` pixels apart.

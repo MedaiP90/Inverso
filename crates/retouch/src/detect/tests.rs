@@ -337,6 +337,40 @@ fn the_same_film_at_a_smaller_scale_gives_the_same_regions() {
 }
 
 #[test]
+fn the_spot_pattern_holds_the_dots_at_each_sensitivity() {
+    const DOT_SPACING: usize = 60;
+    let mut random = Random::new(5);
+    let image = negative(360, 360, &base(), |x, y, _| {
+        let offset = |v: usize| (v % DOT_SPACING) as f32 - DOT_SPACING as f32 / 2.0;
+        let on_dot = offset(x).hypot(offset(y)) <= 5.0;
+        0.7 + if on_dot { 0.4 } else { 0.0 } + 0.01 * random.gaussian()
+    });
+    let base = base();
+    let detection_at = |sensitivity| {
+        let input = DetectInput {
+            image: &image,
+            film_base: &base,
+            film_type: FilmType::Bw,
+            film_axis: FilmAxis::Horizontal,
+            scale: scan_scale(),
+            settings: &all_at(sensitivity),
+        };
+        Detection::run(&input, &DetectParams::default()).unwrap()
+    };
+    let (low, high) = (
+        detection_at(Sensitivity::Low),
+        detection_at(Sensitivity::High),
+    );
+    assert_eq!(low.spot_pattern, high.spot_pattern);
+    let members = high
+        .scored
+        .iter()
+        .filter(|scored| high.spot_pattern.contains(&scored.region))
+        .count();
+    assert_eq!(members, 36);
+}
+
+#[test]
 fn class_off_gives_no_region_and_high_finds_at_least_what_low_finds() {
     let image = Frame::new().image(false);
     let low = detect(&image, FilmType::C41, &all_at(Sensitivity::Low));

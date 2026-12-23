@@ -29,7 +29,7 @@ use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 use candidates::Candidates;
 use features::{FeatureMeter, Features};
-use hard_cases::{StarField, reject_parallel_hairs};
+use hard_cases::{SpotPattern, StarField, reject_parallel_hairs};
 use params::DetectParams;
 use regions::{Region, extract_regions};
 use score::ScoreRule;
@@ -177,6 +177,11 @@ struct Scored {
 #[derive(Clone, Debug)]
 struct Detection {
     candidates: Candidates,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the score does not use the pattern yet")
+    )]
+    spot_pattern: SpotPattern,
     scored: Vec<Scored>,
     flags: Vec<DefectFlag>,
     accept_threshold: f32,
@@ -219,6 +224,8 @@ impl Detection {
         regions.retain(|region| input.class_settings(region.class).enabled);
         reject_parallel_hairs(&mut regions, params, scale);
         let star_field = StarField::find(&candidates, input.film_type, params, scale);
+        let spot_pattern =
+            SpotPattern::find(candidates.spots.get(Polarity::DensityUp), params, scale);
 
         let meter = FeatureMeter {
             candidates: &candidates,
@@ -269,6 +276,7 @@ impl Detection {
         }
         Ok(Some(Self {
             candidates,
+            spot_pattern,
             scored,
             flags,
             accept_threshold: threshold,

@@ -1,5 +1,7 @@
 //! Parameters of the defect detector.
 
+use std::ops::RangeInclusive;
+
 /// Pixel count of a 24 MP scan, which has the reference scale.
 const REFERENCE_PIXELS: f64 = 24.0e6;
 
@@ -118,6 +120,19 @@ pub(crate) struct DetectParams {
     pub parallel_angle_deg: f32,
     /// Largest length ratio of two hairs in one parallel group.
     pub parallel_length_ratio: f32,
+    /// Largest distance between two neighbors of a spot pattern.
+    pub pattern_radius_px: f32,
+    /// Spots up to this distance are fragments of one speck, not neighbors.
+    pub pattern_min_gap_px: f32,
+    /// Area of a similar neighbor, as a ratio to the area of the spot.
+    pub pattern_area_ratio: RangeInclusive<f32>,
+    /// Peak of a similar neighbor, as a ratio to the peak of the spot.
+    pub pattern_peak_ratio: RangeInclusive<f32>,
+    /// Smallest number of similar neighbors of a spot in a pattern.
+    pub pattern_min_neighbors: usize,
+    /// The spacing of a group is regular below this coefficient of
+    /// variation. A grid has about 0.1, random points about 0.5.
+    pub pattern_spacing_cv_max: f32,
     /// Part of the scored regions that must fail because of texture to
     /// flag a frame with high texture.
     pub high_texture_fraction: f32,
@@ -181,6 +196,12 @@ impl Default for DetectParams {
             parallel_distance_px: 20.0,
             parallel_angle_deg: 10.0,
             parallel_length_ratio: 3.0,
+            pattern_radius_px: 200.0,
+            pattern_min_gap_px: 12.0,
+            pattern_area_ratio: 0.6..=1.65,
+            pattern_peak_ratio: 0.7..=1.45,
+            pattern_min_neighbors: 3,
+            pattern_spacing_cv_max: 0.25,
             high_texture_fraction: 0.4,
             trace_step_px: 32.0,
             trace_segment_px: 64.0,
