@@ -424,6 +424,15 @@ impl State {
             (Screen::RollGrid(_), Message::Paste) => {
                 return self.update(Message::RollGrid(roll_grid::Message::PasteSettings));
             }
+            (Screen::SessionGrid(_), Message::Copy) => {
+                return self.update(Message::SessionGrid(session_grid::Message::CopySettings));
+            }
+            (Screen::SessionGrid(_), Message::Paste) => {
+                return self.update(Message::SessionGrid(session_grid::Message::PasteSettings));
+            }
+            (Screen::SessionGrid(_), Message::Orient(turn)) => {
+                return self.update(Message::SessionGrid(session_grid::Message::Orient(turn)));
+            }
             (Screen::FrameView(_), Message::Copy) => {
                 return self.update(Message::FrameView(frame_view::Message::CopySettings));
             }
@@ -583,13 +592,15 @@ impl State {
         ])
     }
 
-    /// The keys of the roll grid and of the frame view.
+    /// The keys of the screen.
     fn screen_keys(&self) -> Subscription<Message> {
         match self.screen {
             Screen::RollGrid(_) => keyboard::listen()
                 .map(|event| Message::RollGrid(roll_grid::Message::Keyboard(event))),
             Screen::FrameView(_) => keyboard::listen()
                 .map(|event| Message::FrameView(frame_view::Message::Keyboard(event))),
+            Screen::SessionGrid(_) => keyboard::listen()
+                .map(|event| Message::SessionGrid(session_grid::Message::Keyboard(event))),
             Screen::RollSettings(..) => event::listen_with(|event, _status, _window| {
                 is_escape(&event).then_some(Message::RollSettings(roll_settings::Message::Back))
             }),
@@ -986,6 +997,9 @@ impl State {
         let Some(affected) = change(&mut self.session_history, &mut project.session) else {
             return Task::none();
         };
+        if let Screen::SessionGrid(grid) = &mut self.screen {
+            grid.set_session(&project.session);
+        }
         let rerender = self.mark_stale(&affected);
         Task::batch([rerender, self.document_changed()])
     }
@@ -1085,6 +1099,9 @@ impl State {
         }
         if let Screen::FrameView(view) = &mut self.screen {
             view.set_can_paste(can_paste);
+        }
+        if let Screen::SessionGrid(grid) = &mut self.screen {
+            grid.set_can_paste(self.print_clipboard.is_some());
         }
     }
 

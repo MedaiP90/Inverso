@@ -41,7 +41,8 @@ pub use inverso_io::{
     SourceKind, TiffCompression, has_photo_extension, has_supported_extension, probe, probe_photo,
 };
 pub use inverso_print::{
-    ENGINE as PRINT_ENGINE, Film, LutSize, OutputPath, Paper, PaperLabel, films, papers,
+    ENGINE as PRINT_ENGINE, Film, FilmGroup, LutSize, OutputPath, Paper, PaperLabel, SuggestedSet,
+    films, papers, suggested_sets,
 };
 pub use inverso_retouch::{DefectClass, DefectFlag, DefectMap, Disc, FilmAxis, ScratchKind};
 pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_end_points};

@@ -8,52 +8,31 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use iced::animation::{Animation, Easing};
-use iced::keyboard::{self, Key, Modifiers, key::Named};
+use iced::keyboard::{self, Key, key::Named};
 use iced::time::{Duration, Instant};
-use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{
-    Text, button, center, column, container, image, mouse_area, opaque, operation, row, scrollable,
-    slider, space, stack, text, toggler, tooltip,
+    Text, button, center, column, container, image, mouse_area, opaque, row, scrollable, slider,
+    space, stack, text, toggler,
 };
 use iced::{ContentFit, Element, Fill, Subscription, window};
 use inverso_core::ColorShift;
 use inverso_engine::{DetectionFlag, FrameGeometry};
 use inverso_project::{FilmFormat, FilmType, Frame, FrameOverrides, FringeRemoval, RollMetadata};
 
+use super::light_table::{
+    self, FRAMES_PER_STRIP, PANEL_WIDTH, SPACING, SPROCKET_HEIGHT, STRIP_PADDING, STRIP_SPACING,
+    badge, edited_mark, grid_height, row_top, strip_height, strip_width, tile_height, tile_width,
+};
 use super::metadata_form::{self, MetadataForm};
+use super::selection::{Selection, arrow_step};
 use super::{Action, Destination, Project, open_folder};
 use crate::edit::{Command, Turn};
 use crate::presets::Presets;
 use crate::theme::{
-    self, AMBER, EDGE_PRINT, Icon, LIGHT_TABLE_TEXT, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE,
-    icon, icon_button, icon_only_button, menu_item, readout, section_label, value_row,
-    wide_icon_button,
+    self, EDGE_PRINT, Icon, LIGHT_TABLE_TEXT, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE, icon,
+    icon_button, icon_only_button, menu_item, readout, section_label, value_row, wide_icon_button,
 };
-use crate::widgets::sprocket_band;
 
-/// Frames in one strip: film folders keep a 35 mm roll in strips of six.
-pub(super) const FRAMES_PER_STRIP: usize = 6;
-/// Largest and smallest width of a tile in logical pixels. The tiles
-/// shrink so that a strip of six fits in the window.
-const MAX_TILE_WIDTH: f32 = 200.0;
-const MIN_TILE_WIDTH: f32 = 100.0;
-/// Space around the thumbnail for the selection outline.
-pub(super) const TILE_PADDING: f32 = 3.0;
-/// Height of the sprocket bands above and below the frames.
-pub(super) const SPROCKET_HEIGHT: f32 = 16.0;
-/// Height of the edge print with the frame numbers.
-pub(super) const EDGE_HEIGHT: f32 = 16.0;
-/// Space between the frames of a strip.
-pub(super) const SPACING: f32 = 10.0;
-/// Space at the ends of a strip.
-pub(super) const STRIP_PADDING: f32 = 12.0;
-/// Space between two strips on the light table.
-pub(super) const STRIP_SPACING: f32 = 20.0;
-pub(super) const PADDING: f32 = 24.0;
-/// Width that the scrollbar takes from the grid.
-const SCROLLBAR_WIDTH: f32 = 12.0;
-/// Width of the side panel with the roll settings.
-const PANEL_WIDTH: f32 = 280.0;
 /// Height of the field note under a strip. The height is fixed, so the
 /// scroll to the focused frame knows where the note ends.
 const NOTE_HEIGHT: f32 = 200.0;
@@ -125,14 +104,8 @@ pub struct State {
     only_to_check: bool,
     /// Copied settings exist, so "Paste settings" can work.
     can_paste: bool,
-    /// Indices of the selected frames.
-    selection: BTreeSet<usize>,
-    /// Start of a Shift range: the last frame selected without Shift.
-    anchor: Option<usize>,
-    /// The frame that the arrow keys move from and that Enter opens.
-    focus: Option<usize>,
-    /// Modifier keys that are pressed now. A mouse click has no modifiers.
-    modifiers: Modifiers,
+    /// The selected frames. Enter opens the focused one.
+    selection: Selection,
     /// Width of a tile for the window width.
     tile_width: f32,
     /// The frames to check come before the other frames.
@@ -228,10 +201,7 @@ impl State {
             tiles,
             only_to_check: false,
             can_paste: false,
-            selection: BTreeSet::new(),
-            anchor: None,
-            focus: None,
-            modifiers: Modifiers::empty(),
+            selection: Selection::default(),
             tile_width: tile_width(window_width),
             check_first,
             name: project.name(),
@@ -252,7 +222,7 @@ impl State {
 
     /// Indices of the selected frames.
     pub fn selection(&self) -> &BTreeSet<usize> {
-        &self.selection
+        self.selection.images()
     }
 
     /// The "Paste settings" button can be on.
@@ -352,15 +322,12 @@ impl State {
             Message::CloseRoll => return Action::CloseDocument,
             Message::Save => return Action::SaveProject,
             Message::Clicked(frame) => {
-                self.select(frame, self.modifiers);
+                self.selection.click(&self.visible_frames(), frame);
                 return self.scroll_to_focus();
             }
             Message::Opened(frame) => return Action::OpenFrame(frame),
             Message::OnlyToCheckToggled(only) => self.only_to_check = only,
-            Message::ClearSelection => {
-                self.selection.clear();
-                self.anchor = None;
-            }
+            Message::ClearSelection => self.selection.clear(),
             Message::Resized(width) => self.tile_width = tile_width(width),
             Message::Scrolled(top, height) => self.viewport = Some((top, height)),
             Message::Keyboard(event) => return self.key(event),
@@ -375,18 +342,18 @@ impl State {
                 return Action::Navigate(Destination::Settings);
             }
             Message::CopySettings => {
-                if let Some(&frame) = self.selection.first() {
+                if let Some(&frame) = self.selection.images().first() {
                     return Action::CopySettings(frame);
                 }
             }
             Message::PasteSettings => {
-                return Action::PasteSettings(self.selection.iter().copied().collect());
+                return Action::PasteSettings(self.selection.to_vec());
             }
             Message::ResetToAutomatic => {
-                return Action::ResetFrames(self.selection.iter().copied().collect());
+                return Action::ResetFrames(self.selection.to_vec());
             }
             Message::Orient(turn) => {
-                return Action::Orient(self.selection.iter().copied().collect(), turn);
+                return Action::Orient(self.selection.to_vec(), turn);
             }
             Message::FlipRoll => {
                 let frames = self.tiles.iter().map(|tile| tile.index).collect();
@@ -516,32 +483,15 @@ impl State {
                 }
                 None => strips.into(),
             };
-            // Horizontal scroll only in a window too narrow for six small tiles.
-            scrollable(table)
-                .direction(scrollable::Direction::Both {
-                    vertical: scrollable::Scrollbar::default(),
-                    horizontal: scrollable::Scrollbar::default(),
-                })
-                .id(GRID_ID)
-                .on_scroll(|viewport| {
-                    Message::Scrolled(viewport.absolute_offset().y, viewport.bounds().height)
-                })
-                .width(Fill)
-                .height(Fill)
-                .into()
+            light_table::scroll_area(table, GRID_ID, Message::Scrolled)
         };
-        container(content)
-            .padding(PADDING)
-            .width(Fill)
-            .height(Fill)
-            .style(theme::light_table(self.light()))
-            .into()
+        light_table::table(content, self.light())
     }
 
     /// One strip: sprocket bands around the frames, and the frame numbers
     /// as edge print below them.
     fn strip_view<'a>(&self, tiles: &[&'a Tile]) -> Element<'a, Message> {
-        let frames = row(tiles.iter().map(|tile| self.tile_view(tile))).spacing(SPACING);
+        let frames = row(tiles.iter().map(|tile| self.tile_view(tile)));
         let numbers = row(tiles.iter().map(|tile| {
             text(format!("▸ {0}    {0}A", tile.number))
                 .font(MONO)
@@ -550,21 +500,8 @@ impl State {
                 .width(self.tile_width)
                 .center()
                 .into()
-        }))
-        .spacing(SPACING)
-        .height(EDGE_HEIGHT);
-        let width = strip_width(self.tile_width);
-        let hole = theme::lit(SPROCKET_HOLE, self.light());
-        container(column![
-            sprocket_band(SPROCKET_HEIGHT, hole),
-            container(frames).padding([0.0, STRIP_PADDING]),
-            sprocket_band(SPROCKET_HEIGHT, hole),
-            container(numbers).padding([0.0, STRIP_PADDING]),
-        ])
-        .width(width)
-        .height(strip_height(self.tile_width))
-        .style(theme::film_strip)
-        .into()
+        }));
+        light_table::strip(frames, numbers, self.tile_width, self.light())
     }
 
     /// The field note of `tile` at column `column`, `top` pixels from the
@@ -598,7 +535,7 @@ impl State {
                 .push(ink(text("Error").font(SANS_SEMIBOLD).size(12)))
                 .push(ink(text(error).size(12)));
         }
-        let selected = self.selection.len();
+        let selected = self.selection.images().len();
         let frames = if selected == 1 {
             "this frame".to_owned()
         } else {
@@ -813,7 +750,7 @@ impl State {
                 } else {
                     ""
                 },
-                self.selection.len()
+                self.selection.images().len()
             ))
             .size(12)
             .color(MUTED),
@@ -830,7 +767,8 @@ impl State {
     /// The tile that gets the field note, with its position among the
     /// visible tiles: the focused frame, while it is selected and visible.
     fn noted(&self) -> Option<(usize, &Tile)> {
-        let focus = self.focus.filter(|frame| self.selection.contains(frame))?;
+        let focus = self.selection.focus();
+        let focus = focus.filter(|frame| self.selection.images().contains(frame))?;
         self.visible()
             .enumerate()
             .find(|(_, tile)| tile.index == focus)
@@ -845,40 +783,6 @@ impl State {
     /// Frame indices of the visible tiles, in display order.
     fn visible_frames(&self) -> Vec<usize> {
         self.visible().map(|tile| tile.index).collect()
-    }
-
-    /// Selects `frame` as a click with `modifiers` does: one frame, a
-    /// toggle with Ctrl (Cmd on macOS), or a range from the anchor with Shift.
-    fn select(&mut self, frame: usize, modifiers: Modifiers) {
-        self.focus = Some(frame);
-        if modifiers.shift()
-            && let Some(range) = self.anchor.and_then(|anchor| self.range(anchor, frame))
-        {
-            self.selection = range;
-            return;
-        }
-        if modifiers.command() {
-            if !self.selection.remove(&frame) {
-                self.selection.insert(frame);
-            }
-        } else {
-            self.selection = BTreeSet::from([frame]);
-        }
-        self.anchor = Some(frame);
-    }
-
-    /// The visible frames from `from` to `to` in display order. `None` if
-    /// one of them is hidden.
-    fn range(&self, from: usize, to: usize) -> Option<BTreeSet<usize>> {
-        let frames = self.visible_frames();
-        let start = frames.iter().position(|&frame| frame == from)?;
-        let end = frames.iter().position(|&frame| frame == to)?;
-        Some(
-            frames[start.min(end)..=start.max(end)]
-                .iter()
-                .copied()
-                .collect(),
-        )
     }
 
     fn key(&mut self, event: keyboard::Event) -> Action<Message> {
@@ -897,64 +801,44 @@ impl State {
             };
         }
         match event {
-            keyboard::Event::ModifiersChanged(modifiers) => self.modifiers = modifiers,
+            keyboard::Event::ModifiersChanged(modifiers) => {
+                self.selection.set_modifiers(modifiers);
+            }
             keyboard::Event::KeyPressed {
                 key: Key::Named(named),
                 modifiers,
                 ..
             } => {
-                let columns = FRAMES_PER_STRIP as isize;
-                let step = match named {
+                match named {
                     Named::Escape if self.menu_open => {
                         return self.update(Message::MenuToggled(false));
                     }
                     Named::Escape => return self.update(Message::ClearSelection),
                     Named::Enter => {
-                        return match self.focus {
+                        return match self.selection.focus() {
                             Some(frame) => self.update(Message::Opened(frame)),
                             None => Action::None,
                         };
                     }
-                    Named::ArrowLeft => -1,
-                    Named::ArrowRight => 1,
-                    Named::ArrowUp => -columns,
-                    Named::ArrowDown => columns,
-                    _ => return Action::None,
-                };
-                return self.move_focus(step, modifiers);
+                    _ => {}
+                }
+                if let Some(step) = arrow_step(named) {
+                    let frames = self.visible_frames();
+                    self.selection.move_focus(&frames, step, modifiers);
+                    return self.scroll_to_focus();
+                }
             }
             _ => {}
         }
         Action::None
     }
 
-    /// Moves the focus by `step` tiles, selects the new frame, and scrolls
-    /// it into view. Shift extends the range; Ctrl has no effect on the
-    /// arrow keys.
-    fn move_focus(&mut self, step: isize, modifiers: Modifiers) -> Action<Message> {
-        let frames = self.visible_frames();
-        let Some(last) = frames.len().checked_sub(1) else {
-            return Action::None;
-        };
-        let position = self
-            .focus
-            .and_then(|focus| frames.iter().position(|&frame| frame == focus))
-            .map_or(0, |position| {
-                // A move out of the grid keeps the focus.
-                position
-                    .checked_add_signed(step)
-                    .filter(|&next| next <= last)
-                    .unwrap_or(position)
-            });
-        self.select(frames[position], modifiers & Modifiers::SHIFT);
-        self.scroll_to_focus()
-    }
-
     /// Scrolls the strip of the focused frame, with its field note, into
     /// view.
     fn scroll_to_focus(&self) -> Action<Message> {
         let Some(position) = self
-            .focus
+            .selection
+            .focus()
             .and_then(|focus| self.visible().position(|tile| tile.index == focus))
         else {
             return Action::None;
@@ -966,13 +850,7 @@ impl State {
         } else {
             strip
         };
-        match self
-            .viewport
-            .and_then(|(top, height)| scroll_target(row, top, height, strip, extent))
-        {
-            Some(y) => Action::Run(operation::scroll_to(GRID_ID, AbsoluteOffset { x: 0.0, y })),
-            None => Action::None,
-        }
+        light_table::scroll_to_row(GRID_ID, row, self.viewport, self.tile_width, extent)
     }
 
     fn tile_view<'a>(&self, tile: &'a Tile) -> Element<'a, Message> {
@@ -989,13 +867,7 @@ impl State {
         };
         let mut marks = row![].spacing(4);
         if !tile.edits.is_empty() {
-            marks = marks.push(tooltip(
-                icon(Icon::SlidersHorizontal).size(12).color(AMBER),
-                container(text("Edited settings").size(12))
-                    .padding(8)
-                    .style(container::rounded_box),
-                tooltip::Position::Bottom,
-            ));
+            marks = marks.push(edited_mark());
         }
         marks = marks.push(space().width(Fill));
         if let Some(reason) = &tile.check {
@@ -1004,51 +876,15 @@ impl State {
         if let Some(error) = &tile.error {
             marks = marks.push(badge(icon(Icon::CircleAlert), error, container::danger));
         }
-        let style = if self.selection.contains(&tile.index) {
-            theme::selected_frame
-        } else {
-            container::transparent
-        };
-        mouse_area(
-            container(stack![picture, container(marks).padding(6)])
-                .padding(TILE_PADDING)
-                .width(self.tile_width)
-                .height(tile_height(self.tile_width))
-                .style(style),
-        )
+        mouse_area(light_table::tile(
+            stack![picture, container(marks).padding(6)],
+            self.selection.images().contains(&tile.index),
+            self.tile_width,
+        ))
         .on_press(Message::Clicked(tile.index))
         .on_double_click(Message::Opened(tile.index))
         .into()
     }
-}
-
-/// Width of a tile so that a strip of six frames fits in a window of
-/// `window_width` pixels, in the limits of the tile width.
-pub(super) fn tile_width(window_width: f32) -> f32 {
-    let available = window_width
-        - PANEL_WIDTH
-        - 1.0
-        - 2.0 * PADDING
-        - SCROLLBAR_WIDTH
-        - 2.0 * STRIP_PADDING
-        - (FRAMES_PER_STRIP - 1) as f32 * SPACING;
-    (available / FRAMES_PER_STRIP as f32).clamp(MIN_TILE_WIDTH, MAX_TILE_WIDTH)
-}
-
-/// Height of a tile: a 3:2 frame at the tile width.
-pub(super) fn tile_height(tile_width: f32) -> f32 {
-    (tile_width * 2.0 / 3.0).round()
-}
-
-/// Width of a strip of six frames. A short last strip keeps the full
-/// length, as a cut strip in a film folder does.
-pub(super) fn strip_width(tile_width: f32) -> f32 {
-    FRAMES_PER_STRIP as f32 * (tile_width + SPACING) - SPACING + 2.0 * STRIP_PADDING
-}
-
-/// Height of a strip: the frames, the sprocket bands, and the edge print.
-pub(super) fn strip_height(tile_width: f32) -> f32 {
-    tile_height(tile_width) + 2.0 * SPROCKET_HEIGHT + EDGE_HEIGHT
 }
 
 /// Width of the field note: two tiles, and at least room for its buttons.
@@ -1056,37 +892,10 @@ fn note_width(tile_width: f32) -> f32 {
     (2.0 * tile_width + SPACING).max(NOTE_MIN_WIDTH)
 }
 
-/// Top of grid `row` for tiles of `tile_width`.
-fn row_top(row: usize, tile_width: f32) -> f32 {
-    row as f32 * (strip_height(tile_width) + STRIP_SPACING)
-}
-
 /// Top of the field note below the top of its row: a few pixels under the
 /// frame, over the lower sprocket band.
 fn note_top(tile_width: f32) -> f32 {
     SPROCKET_HEIGHT + tile_height(tile_width) + NOTE_GAP
-}
-
-/// Height of a grid of `rows` strips for tiles of `tile_width`.
-fn grid_height(rows: usize, tile_width: f32) -> f32 {
-    (row_top(rows, tile_width) - STRIP_SPACING).max(0.0)
-}
-
-/// Scroll offset that shows grid `row` in a viewport at `top` with
-/// `height`, for strips of `strip_height`. `extent` is the height to show
-/// from the top of the row: the strip, or down to the end of its field
-/// note. The top of the row wins if both do not fit. `None` if the row is
-/// already fully visible.
-fn scroll_target(row: usize, top: f32, height: f32, strip_height: f32, extent: f32) -> Option<f32> {
-    let row_top = row as f32 * (strip_height + STRIP_SPACING);
-    let row_bottom = row_top + extent;
-    if row_top < top {
-        Some(row_top)
-    } else if row_bottom > top + height {
-        Some((row_bottom - height).min(row_top))
-    } else {
-        None
-    }
 }
 
 /// The manual edits in `overrides` of a frame of a roll of `film`, one
@@ -1170,23 +979,6 @@ fn fringe_slider<'a>(
             .style(style),
     ]
     .spacing(2)
-    .into()
-}
-
-/// A small label with `details` as tooltip.
-pub(super) fn badge<'a, M: 'a>(
-    label: Text<'a>,
-    details: &'a str,
-    style: fn(&iced::Theme) -> container::Style,
-) -> Element<'a, M> {
-    tooltip(
-        container(label.size(12)).padding([2, 6]).style(style),
-        container(text(details).size(12))
-            .padding(8)
-            .max_width(360)
-            .style(container::rounded_box),
-        tooltip::Position::Bottom,
-    )
     .into()
 }
 
@@ -1275,8 +1067,11 @@ fn metadata_dialog(form: &MetadataForm) -> Element<'_, Message> {
 
 #[cfg(test)]
 mod tests {
-    use iced::keyboard::{Location, key::Physical};
+    use iced::keyboard::{Location, Modifiers, key::Physical};
 
+    use super::super::light_table::{
+        MAX_TILE_WIDTH, MIN_TILE_WIDTH, PADDING, SCROLLBAR_WIDTH, scroll_target,
+    };
     use super::*;
 
     /// Tile of frame `index` with number `index + 1`.

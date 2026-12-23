@@ -119,8 +119,9 @@ pub enum OutputPath {
     DirectScan,
 }
 
-/// How a paper fits a film. The labels come from measurements, not from taste.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+/// How a paper fits a film, in the order of the paper list. The labels come
+/// from measurements, not from taste.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum PaperLabel {
     Recommended,
     /// A black and white film on a color paper. Show a warning.

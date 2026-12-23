@@ -7,6 +7,7 @@ use inverso_project::{
 
 use super::*;
 use crate::import::Import;
+use crate::screens::print_controls;
 
 fn state() -> State {
     State::new(Settings::default(), None)
@@ -1113,5 +1114,116 @@ fn a_late_thumbnail_does_not_replace_a_newer_one() {
     let _ = state.update(Message::ThumbnailRendered((0, old, Ok(handle()))));
 
     assert_eq!(state.thumbnail(0), Some(&newest));
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+fn session_grid_update(state: &mut State, message: session_grid::Message) {
+    let _ = state.update(Message::SessionGrid(message));
+}
+
+/// Selects these values in the side panel of the session.
+fn select_in_panel(state: &mut State, values: PrintOverrides) {
+    let message = print_controls::Message::Selected(values);
+    session_grid_update(state, session_grid::Message::Controls(message));
+}
+
+fn film(id: &str) -> PrintOverrides {
+    PrintOverrides {
+        film: Some(id.into()),
+        ..PrintOverrides::default()
+    }
+}
+
+fn session_film_and_paper(state: &State) -> (&str, Option<&str>) {
+    let print = &state.session().unwrap().session.settings.print;
+    (&print.film, print.paper.as_deref())
+}
+
+#[test]
+fn the_shortcuts_paste_and_turn_the_selected_photos() {
+    let mut project = session_project("shortcuts");
+    project.session.photos[0].overrides = exposure(1.0);
+    let mut state = open_from_recent(&project);
+    let _ = state.update(photos_loaded());
+
+    session_grid_update(&mut state, session_grid::Message::Clicked(0));
+    let _ = state.update(Message::Copy);
+    let shift = keyboard::Event::ModifiersChanged(keyboard::Modifiers::SHIFT);
+    session_grid_update(&mut state, session_grid::Message::Keyboard(shift));
+    session_grid_update(&mut state, session_grid::Message::Clicked(1));
+    let _ = state.update(Message::Paste);
+    let _ = state.update(Message::Orient(Turn::Right));
+
+    let photos = &state.session().unwrap().session.photos;
+    for photo in photos {
+        assert_eq!(photo.overrides, exposure(1.0));
+        assert_eq!(photo.geometry.orientation, Orientation::Cw90);
+    }
+    let _ = state.update(Message::Undo);
+    let _ = state.update(Message::Undo);
+    assert_eq!(state.session(), Some(&project));
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_suggested_set_changes_the_film_and_the_paper_in_one_step() {
+    let project = session_project("set");
+    let mut state = state_with_session(&project);
+    let set = PrintOverrides {
+        paper: Some("kodak_2302".into()),
+        ..film("kodak_ektar_100")
+    };
+    select_in_panel(&mut state, set);
+    assert_eq!(
+        session_film_and_paper(&state),
+        ("kodak_ektar_100", Some("kodak_2302"))
+    );
+    assert_eq!(stale(&state), [0, 1]);
+
+    let _ = state.update(Message::Undo);
+    assert_eq!(state.session(), Some(&project));
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_slide_film_and_back_gives_the_recommended_paper_and_undoes_in_two_steps() {
+    let project = session_project("slide");
+    let mut state = state_with_session(&project);
+    select_in_panel(&mut state, film("fujifilm_velvia_100"));
+    select_in_panel(&mut state, film("kodak_portra_400"));
+    // No stored paper is the recommended paper of the film.
+    assert_eq!(session_film_and_paper(&state), ("kodak_portra_400", None));
+
+    let _ = state.update(Message::Undo);
+    assert_eq!(
+        session_film_and_paper(&state),
+        ("fujifilm_velvia_100", None)
+    );
+    let _ = state.update(Message::Undo);
+    assert_eq!(state.session(), Some(&project));
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_released_key_ends_the_drag_of_a_slider_in_a_session() {
+    let project = session_project("key-drag");
+    let mut state = state_with_session(&project);
+    let moved = print_controls::Message::Moved(exposure(0.05));
+    session_grid_update(&mut state, session_grid::Message::Controls(moved));
+    assert!(state.session_history.is_dragging());
+
+    let key = keyboard::Key::Named(keyboard::key::Named::ArrowUp);
+    let released = keyboard::Event::KeyReleased {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
+        location: keyboard::Location::Standard,
+        modifiers: keyboard::Modifiers::empty(),
+    };
+    session_grid_update(&mut state, session_grid::Message::Keyboard(released));
+
+    assert!(!state.session_history.is_dragging());
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }

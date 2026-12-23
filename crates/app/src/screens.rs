@@ -15,7 +15,10 @@ pub mod settings;
 pub mod source_files;
 pub mod welcome;
 
+mod light_table;
 mod metadata_form;
+pub mod print_controls;
+mod selection;
 
 use std::path::{Path, PathBuf};
 
