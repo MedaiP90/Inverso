@@ -11,6 +11,7 @@ pub mod density;
 pub mod film_base;
 pub mod film_type;
 pub mod flat_field;
+pub mod fringe;
 pub mod image;
 pub mod negative;
 pub mod output;
@@ -41,6 +42,7 @@ pub use film_base::{
 };
 pub use film_type::FilmType;
 pub use flat_field::{FlatField, FlatFieldError, MIN_FLAT_DIVISOR};
+pub use fringe::remove_fringes;
 pub use image::{CHANNELS, CameraImage, ImageError, LinearImage};
 pub use negative::NegativeParams;
 pub use output::{OutputColorSpace, OutputTransform, TransferCurve};
