@@ -406,7 +406,7 @@ Plan: [inverso-color-fringe-plan.md](inverso-color-fringe-plan.md). M11-01, M11-
 
 - [x] [M11-01 Remove "Flip horizontally" from the "New roll" dialog](prompts/m11-color-fringes/01-remove-flip-from-new-roll.md)
 - [x] [M11-02 Color shift in the crop step](prompts/m11-color-fringes/02-color-shift-in-crop.md) — `ColorShift` and `crop_with_geometry` in `core`, the same math in `crop_rotate.wgsl`. No caller sets a shift yet (M11-05). Tests ran on Linux only, with a GPU.
-- [ ] [M11-03 Measure the color shift of a roll](prompts/m11-color-fringes/03-measure-color-shift.md)
+- [x] [M11-03 Measure the color shift of a roll](prompts/m11-color-fringes/03-measure-color-shift.md) — `measure_patch_shifts` and `ShiftStatistics` in `core`, `Engine::measure_color_shift`. Shift at the corner on real rolls (red, blue): Canon −3.5 and +3.5 px, xtra400 +0.2 and −0.9 px, portra160 +0.3 and −0.9 px, Cinestill400d +0.2 and −0.6 px. 8 frames take 2 to 6 s. No caller uses it yet (M11-05).
 - [ ] [M11-04 Fringe rule for purple fringing](prompts/m11-color-fringes/04-fringe-rule.md)
 - [ ] [M11-05 Roll setting, pipeline, and CLI](prompts/m11-color-fringes/05-roll-setting-pipeline-cli.md)
 - [ ] [M11-06 "Remove color fringes" switch and sliders in the light table](prompts/m11-color-fringes/06-light-table-switch.md)

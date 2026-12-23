@@ -3,6 +3,7 @@
 pub mod bw;
 pub mod channels;
 pub mod color;
+pub mod color_shift;
 pub mod corrections;
 pub mod defect_filters;
 pub mod defects;
@@ -23,6 +24,7 @@ pub mod tone_curve;
 pub use bw::BwSource;
 pub use channels::{EndPoints, PerChannel};
 pub use color::Matrix3;
+pub use color_shift::{Quartiles, ShiftStatistics, measure_patch_shifts};
 pub use corrections::{Corrections, EXPOSURE_RANGE, WHITE_BALANCE_RANGE};
 pub use defect_filters::{
     DefectFilters, FilterError, FilterJob, FilterPlane, FilterPlanes, OctagonLines, OrientedFilter,

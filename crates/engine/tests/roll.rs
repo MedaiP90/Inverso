@@ -8,7 +8,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use inverso_core::color::srgb_encode;
-use inverso_core::test_utils::{ChannelDifference, gradient_positive, synthetic_negative};
+use inverso_core::test_utils::{
+    ChannelDifference, TextureChannel, gradient_positive, synthetic_negative, textured_image,
+};
 use inverso_core::{
     CHANNELS, ColorShift, CropGeometry, DensityRange, EndPoints, FilmBase, FilmicCurve,
     LinearImage, NormRect, OutputColorSpace, ToneCurve, crop_rotate, crop_with_geometry,
@@ -1070,4 +1072,56 @@ fn gpu_crop_with_a_color_shift_matches_the_cpu() {
             "{difference:?}"
         );
     }
+}
+
+/// Shift of the scans of [`shifted_roll`].
+const SCAN_SHIFT: ColorShift = ColorShift {
+    red: -0.0015,
+    blue: 0.001,
+};
+
+/// A roll with two textured scans that have [`SCAN_SHIFT`], and an
+/// unreadable file between them.
+fn shifted_roll(dir: &Path) -> Roll {
+    let channels = [SCAN_SHIFT.red, 0.0, SCAN_SHIFT.blue].map(|shift| TextureChannel {
+        shift,
+        ..TextureChannel::default()
+    });
+    let scan = map(&textured_image(900, 600, &channels, 0.0), srgb_encode);
+    let paths = ["first.tif", "broken.tif", "last.tif"].map(|name| dir.join(name));
+    fs::write(&paths[1], "not an image").unwrap();
+    for path in [&paths[0], &paths[2]] {
+        inverso_io::export(&scan, &ExportOptions::default(), None, path, &[]).unwrap();
+    }
+    let frames = (1..).zip(paths).map(|(n, path)| Frame::new(n, path));
+    Roll::new(FilmType::C41, FilmFormat::Mm35, frames.collect())
+}
+
+#[test]
+fn color_shift_is_measured_without_the_unreadable_frame() {
+    let roll = shifted_roll(&test_dir("color-shift"));
+    let shift = Engine::default()
+        .measure_color_shift(&roll, &no_cancel())
+        .unwrap();
+    for (value, expected) in [(shift.red, SCAN_SHIFT.red), (shift.blue, SCAN_SHIFT.blue)] {
+        assert!(
+            (value - expected).abs() <= 0.1 * expected.abs(),
+            "measured {value}, expected {expected}"
+        );
+    }
+}
+
+#[test]
+fn color_shift_fails_if_no_frame_is_readable() {
+    let mut roll = shifted_roll(&test_dir("color-shift-unreadable"));
+    roll.frames = vec![roll.frames.swap_remove(1)];
+    let result = Engine::default().measure_color_shift(&roll, &no_cancel());
+    assert!(matches!(result, Err(EngineError::AllFramesFailed(failures)) if failures.len() == 1));
+}
+
+#[test]
+fn color_shift_stops_on_cancel() {
+    let roll = shifted_roll(&test_dir("color-shift-cancel"));
+    let result = Engine::default().measure_color_shift(&roll, &AtomicBool::new(true));
+    assert!(matches!(result, Err(EngineError::Cancelled)));
 }

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use inverso_core::{
-    DefectSettings, DensityHistogram, FilmBase, FlatField, LinearImage, Matrix3, NegativeParams,
-    NormRect, downscale,
+    ColorShift, DefectSettings, DensityHistogram, FilmBase, FlatField, LinearImage, Matrix3,
+    NegativeParams, NormRect, ShiftStatistics, downscale, measure_patch_shifts,
 };
 use inverso_detect::{DetectParams, FrameFormat, FrameMasks, Polarity, RollDetection};
 use inverso_io::{ExportOptions, MetadataTemplate};
@@ -38,6 +38,10 @@ const ANALYSIS_LONG_SIDE: usize = 1600;
 /// Largest density difference per channel between the film base of the
 /// film base area and the detected rebate color that is not reported.
 const BASE_DIFFERENCE_LIMIT: f32 = 0.03;
+
+/// Largest number of frames for the color shift. The shift is stable in a
+/// roll, so more frames take time and do not change the median much.
+const MAX_SHIFT_FRAMES: usize = 8;
 
 /// Settings of the engine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -552,6 +556,48 @@ impl Engine {
         })
     }
 
+    /// Measures the color shift of the scanning lens on at most 8 scans of
+    /// `roll`. The roll does not have to be analyzed. The flat field is not
+    /// used: it is smooth, so it does not move an edge.
+    ///
+    /// The result is zero if the scans give no reliable value. A frame that
+    /// cannot be read does not count.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the roll has no frames, if all measured frames
+    /// fail, or if `cancel` is set.
+    pub fn measure_color_shift(
+        &self,
+        roll: &Roll,
+        cancel: &AtomicBool,
+    ) -> Result<ColorShift, EngineError> {
+        if roll.frames.is_empty() {
+            return Err(EngineError::NoFrames);
+        }
+        let indices = shift_frames(roll.frames.len());
+        let results = self.run_frames(Step::Decode, &indices, &|_| {}, cancel, |index| {
+            let decoded = inverso_io::decode(&roll.frames[index].source)?;
+            Ok(measure_patch_shifts(&decoded.camera_image.image))
+        });
+        check_cancel(cancel)?;
+        let (patches, failures) = split_failures(results);
+        if patches.is_empty() {
+            return Err(EngineError::AllFramesFailed(failures));
+        }
+        let statistics = ShiftStatistics::new(&patches.concat());
+        let shift = statistics.color_shift();
+        tracing::info!(
+            frames = patches.len(),
+            patches = statistics.patches,
+            red = ?statistics.red,
+            blue = ?statistics.blue,
+            ?shift,
+            "color shift measured"
+        );
+        Ok(shift)
+    }
+
     /// Exports the frames at `frames` (indices in the roll) with the
     /// settings of `job`, in parallel, with the roll metadata in each file.
     ///
@@ -695,6 +741,18 @@ impl Engine {
         }
         results
     }
+}
+
+/// Indices of the frames that give the color shift of a roll with `count`
+/// frames: at equal steps, with the first and the last frame.
+fn shift_frames(count: usize) -> Vec<usize> {
+    if count <= MAX_SHIFT_FRAMES {
+        return (0..count).collect();
+    }
+    let steps = MAX_SHIFT_FRAMES - 1;
+    (0..=steps)
+        .map(|step| (step * (count - 1) + steps / 2) / steps)
+        .collect()
 }
 
 /// Runs the roll detection on the analysis copies of the frames. A frame
@@ -982,4 +1040,16 @@ fn split_failures<T>(results: Vec<(usize, Result<T, FrameError>)>) -> (Vec<T>, V
         }
     }
     (values, failures)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shift_frames_have_equal_steps_and_both_ends() {
+        assert_eq!(shift_frames(1), [0]);
+        assert_eq!(shift_frames(8), [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(shift_frames(36), [0, 5, 10, 15, 20, 25, 30, 35]);
+    }
 }
