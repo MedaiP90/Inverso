@@ -17,6 +17,7 @@ spektrafilm-math.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+inverso-core = { path = "../core", features = ["test-utils"] }
 toml.workspace = true
 
 [lints]

@@ -8,6 +8,8 @@
 //! scan texture and a display texture with mipmaps, for a smooth image at
 //! zoom levels below 100%.
 
+use std::sync::Arc;
+
 use inverso_core::{CHANNELS, LinearImage};
 use wgpu::{
     BindGroupLayout, Buffer, BufferUsages, ComputePipeline, Device, ErrorFilter, Queue, Texture,
@@ -17,6 +19,7 @@ use wgpu::{
 use crate::buffers::ReusedBuffer;
 use crate::context::GpuError;
 use crate::pixels::{Conversion, ConversionParams, compute_pipeline, dimension};
+use crate::print::{PrintConversion, PrintParams};
 use crate::readback::read_back_bytes;
 use crate::shaders;
 
@@ -32,17 +35,25 @@ const DISPLAY_TEXEL_BYTES: usize = 8;
 /// Scan rows of one upload, so the RGBA copy on the CPU stays small.
 const UPLOAD_ROWS: usize = 256;
 
+/// The two conversions share the parameter buffer of a tile.
+const _: () = assert!(size_of::<PrintParams>() <= size_of::<ConversionParams>());
+
 /// The view shaders on one device, and the tiles of the last uploaded
 /// frame.
 #[derive(Debug)]
 pub struct ViewPipeline {
     convert: ComputePipeline,
+    print: ComputePipeline,
     convert_layout: BindGroupLayout,
     downsample: ComputePipeline,
     /// A power of two, so the mipmap blocks of a tile never cross into the
     /// next tile.
     tile_side: usize,
     curve: ReusedBuffer,
+    lut: ReusedBuffer,
+    /// The colors in `lut`. The pipeline keeps them, so another LUT cannot
+    /// get the same address.
+    lut_colors: Option<Arc<[f32]>>,
     tiles: Vec<ViewTile>,
     size: (usize, usize),
 }
@@ -99,7 +110,13 @@ impl ViewPipeline {
         device.push_error_scope(ErrorFilter::Validation);
         let convert_layout = convert_layout(device);
         let pipeline = Self {
-            convert: layout_pipeline(device, &convert_layout),
+            convert: layout_pipeline(
+                device,
+                &convert_layout,
+                "view conversion",
+                shaders::CONVERT_VIEW,
+            ),
+            print: layout_pipeline(device, &convert_layout, "view print", shaders::PRINT_VIEW),
             convert_layout,
             downsample: compute_pipeline(device, "downsample", shaders::DOWNSAMPLE),
             tile_side: largest_power_of_two(limits.max_texture_dimension_2d as usize),
@@ -107,6 +124,11 @@ impl ViewPipeline {
                 "view tone curve",
                 BufferUsages::STORAGE.union(BufferUsages::COPY_DST),
             ),
+            lut: ReusedBuffer::new(
+                "view print LUT",
+                BufferUsages::STORAGE.union(BufferUsages::COPY_DST),
+            ),
+            lut_colors: None,
             tiles: Vec::new(),
             size: (0, 0),
         };
@@ -141,7 +163,7 @@ impl ViewPipeline {
 
     /// Copies `image` (linear camera RGB, the conversion input) to new scan
     /// textures, in place of the frame before. The display textures stay
-    /// empty until [`Self::convert`].
+    /// empty until [`Self::convert`] or [`Self::convert_print`].
     ///
     /// # Errors
     ///
@@ -157,23 +179,18 @@ impl ViewPipeline {
         self.clear();
         let (width, height) = (image.width(), image.height());
         let side = self.tile_side;
-        device.push_error_scope(ErrorFilter::OutOfMemory);
-        device.push_error_scope(ErrorFilter::Validation);
-        let tiles: Result<Vec<_>, _> = (0..height)
-            .step_by(side)
-            .flat_map(|y| (0..width).step_by(side).map(move |x| (x, y)))
-            .map(|(x, y)| {
-                let tile = ViewTile::new(device, x, y, side.min(width - x), side.min(height - y))?;
-                tile.upload(queue, image);
-                Ok::<_, GpuError>(tile)
-            })
-            .collect();
-        let validation = pollster::block_on(device.pop_error_scope());
-        let memory = pollster::block_on(device.pop_error_scope());
-        if let Some(error) = validation.or(memory) {
-            return Err(GpuError::Job(error.to_string()));
-        }
-        self.tiles = tiles?;
+        self.tiles = with_gpu_errors(device, || {
+            (0..height)
+                .step_by(side)
+                .flat_map(|y| (0..width).step_by(side).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let (width, height) = (side.min(width - x), side.min(height - y));
+                    let tile = ViewTile::new(device, x, y, width, height)?;
+                    tile.upload(queue, image);
+                    Ok(tile)
+                })
+                .collect()
+        })?;
         self.size = (width, height);
         Ok(())
     }
@@ -192,17 +209,69 @@ impl ViewPipeline {
         queue: &Queue,
         conversion: &Conversion,
     ) -> Result<(), GpuError> {
-        device.push_error_scope(ErrorFilter::Validation);
-        let curve = self.curve.write(
-            device,
-            queue,
-            bytemuck::cast_slice(conversion.curve.table()),
-        );
+        with_gpu_errors(device, || {
+            let curve = self.curve.write(
+                device,
+                queue,
+                bytemuck::cast_slice(conversion.curve.table()),
+            );
+            for tile in &self.tiles {
+                let (width, height) = (dimension(tile.width)?, dimension(tile.height)?);
+                let params = ConversionParams::new(conversion, width, height);
+                queue.write_buffer(&tile.params, 0, bytemuck::bytes_of(&params));
+            }
+            let curve = curve.clone();
+            self.fill_displays(device, queue, &self.convert, &curve);
+            Ok(())
+        })
+    }
+
+    /// Prints the uploaded photo with `conversion` into the display textures,
+    /// as [`Self::convert`] does for a scan. If only the matrix is new, this
+    /// copies no LUT to the GPU.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the LUT has a wrong size or if a GPU operation
+    /// fails.
+    pub fn convert_print(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        conversion: &PrintConversion,
+    ) -> Result<(), GpuError> {
+        conversion.check()?;
+        // Empty until the end, so the call after an error copies the LUT again.
+        let on_gpu = self.lut_colors.take();
+        with_gpu_errors(device, || {
+            let is_on_gpu = on_gpu.is_some_and(|colors| Arc::ptr_eq(&colors, &conversion.colors));
+            if !is_on_gpu {
+                let texels = conversion.texels();
+                self.lut.write(device, queue, bytemuck::cast_slice(&texels));
+            }
+            let lut = self.lut.reserve(device, conversion.texel_bytes()).clone();
+            let params = PrintParams::new(conversion);
+            for tile in &self.tiles {
+                queue.write_buffer(&tile.params, 0, bytemuck::bytes_of(&params));
+            }
+            self.fill_displays(device, queue, &self.print, &lut);
+            Ok(())
+        })?;
+        self.lut_colors = Some(Arc::clone(&conversion.colors));
+        Ok(())
+    }
+
+    /// Runs `pipeline` with its look-up `table` on each tile and makes the
+    /// mipmaps. The parameters of the tiles must be written before.
+    fn fill_displays(
+        &self,
+        device: &Device,
+        queue: &Queue,
+        pipeline: &ComputePipeline,
+        table: &Buffer,
+    ) {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         for tile in &self.tiles {
-            let params =
-                ConversionParams::new(conversion, dimension(tile.width)?, dimension(tile.height)?);
-            queue.write_buffer(&tile.params, 0, bytemuck::bytes_of(&params));
             let scan = tile
                 .scan
                 .create_view(&wgpu::TextureViewDescriptor::default());
@@ -211,17 +280,12 @@ impl ViewPipeline {
                 layout: &self.convert_layout,
                 entries: &[
                     texture_entry(0, &scan),
-                    buffer_entry(1, curve),
+                    buffer_entry(1, table),
                     buffer_entry(2, &tile.params),
                     texture_entry(3, &tile.level_view(0)),
                 ],
             });
-            dispatch(
-                &mut encoder,
-                &self.convert,
-                &convert,
-                (tile.width, tile.height),
-            );
+            dispatch(&mut encoder, pipeline, &convert, (tile.width, tile.height));
             for level in 1..tile.display.mip_level_count() {
                 let downsample = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("view mipmap"),
@@ -244,10 +308,6 @@ impl ViewPipeline {
             }
         }
         queue.submit([encoder.finish()]);
-        match pollster::block_on(device.pop_error_scope()) {
-            Some(error) => Err(GpuError::Job(error.to_string())),
-            None => Ok(()),
-        }
     }
 
     /// Reads the first level of the display textures back, as one image of
@@ -402,9 +462,26 @@ impl ViewTile {
     }
 }
 
-/// The layout of `convert_view.wgsl`. The scan texture is `f32`, which is
-/// not filterable without a device feature: the automatic layout of wgpu
-/// would ask for a filterable texture.
+/// Runs `work` and gives an error of the GPU in it as a result. Without this,
+/// wgpu stops the program at the error.
+fn with_gpu_errors<T>(
+    device: &Device,
+    work: impl FnOnce() -> Result<T, GpuError>,
+) -> Result<T, GpuError> {
+    device.push_error_scope(ErrorFilter::OutOfMemory);
+    device.push_error_scope(ErrorFilter::Validation);
+    let result = work();
+    let validation = pollster::block_on(device.pop_error_scope());
+    let memory = pollster::block_on(device.pop_error_scope());
+    match validation.or(memory) {
+        Some(error) => Err(GpuError::Job(error.to_string())),
+        None => result,
+    }
+}
+
+/// The layout of `convert_view.wgsl` and `print_view.wgsl`. The scan texture
+/// is `f32`, which is not filterable without a device feature: the automatic
+/// layout of wgpu would ask for a filterable texture.
 fn convert_layout(device: &Device) -> BindGroupLayout {
     let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
@@ -445,19 +522,24 @@ fn convert_layout(device: &Device) -> BindGroupLayout {
     })
 }
 
-/// The conversion pipeline of the view with `layout`.
-fn layout_pipeline(device: &Device, layout: &BindGroupLayout) -> ComputePipeline {
+/// A conversion pipeline of the view with `layout`.
+fn layout_pipeline(
+    device: &Device,
+    layout: &BindGroupLayout,
+    label: &str,
+    source: &str,
+) -> ComputePipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("view conversion"),
-        source: wgpu::ShaderSource::Wgsl(shaders::CONVERT_VIEW.into()),
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("view conversion"),
+        label: Some(label),
         bind_group_layouts: &[layout],
         push_constant_ranges: &[],
     });
     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("view conversion"),
+        label: Some(label),
         layout: Some(&layout),
         module: &module,
         entry_point: Some("main"),

@@ -72,18 +72,23 @@ pub fn speckled_negative(
     LinearImage::try_new(width, height, data).expect("the data has the size of the image")
 }
 
-/// Grain values around 0.0 with a standard deviation of about 0.6. A fixed
-/// seed gives the same values each time.
-fn grain_source() -> impl FnMut() -> f32 {
-    let mut state: u64 = 17;
+/// Random values in 0.0..1.0. The same `seed` gives the same values each time.
+pub fn uniform_source(seed: u64) -> impl FnMut() -> f32 {
+    let mut state = seed;
     // SplitMix64, mapped to 0.0..1.0.
-    let mut uniform = move || {
+    move || {
         state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = state;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
         ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
-    };
+    }
+}
+
+/// Grain values around 0.0 with a standard deviation of about 0.6. A fixed
+/// seed gives the same values each time.
+fn grain_source() -> impl FnMut() -> f32 {
+    let mut uniform = uniform_source(17);
     // The sum of four uniform values is about normal.
     move || (0..4).map(|_| uniform()).sum::<f32>() - 2.0
 }

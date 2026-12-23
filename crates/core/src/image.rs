@@ -162,7 +162,7 @@ impl LinearImage {
 
     /// Returns a new image of the same size with `f` applied to each pixel,
     /// in parallel.
-    pub(crate) fn map_pixels(&self, f: impl Fn([f32; CHANNELS]) -> [f32; CHANNELS] + Sync) -> Self {
+    pub fn map_pixels(&self, f: impl Fn([f32; CHANNELS]) -> [f32; CHANNELS] + Sync) -> Self {
         let data = self
             .data
             .par_chunks_exact(CHANNELS)

@@ -515,7 +515,7 @@ fn log_pass_times(device: &Device, timer: &PassTimer, passes: &[&'static str], l
     }
 }
 
-fn vec4([x, y, z]: [f32; CHANNELS]) -> [f32; 4] {
+pub(crate) fn vec4([x, y, z]: [f32; CHANNELS]) -> [f32; 4] {
     [x, y, z, 0.0]
 }
 

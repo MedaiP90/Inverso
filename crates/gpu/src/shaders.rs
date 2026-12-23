@@ -26,6 +26,10 @@ pub(crate) const CONVERT_VIEW: &str = concat!(
     include_str!("shaders/convert_view.wgsl")
 );
 
+/// The preview of a digital print, with the same bindings as
+/// [`CONVERT_VIEW`].
+pub(crate) const PRINT_VIEW: &str = include_str!("shaders/print_view.wgsl");
+
 pub(crate) const DOWNSAMPLE: &str = include_str!("shaders/downsample.wgsl");
 
 /// Shaders of the defect detection filters, on single-channel planes.
@@ -115,6 +119,7 @@ mod tests {
             ("crop_rotate", CROP_ROTATE),
             ("convert", CONVERT),
             ("convert_view", CONVERT_VIEW),
+            ("print_view", PRINT_VIEW),
             ("downsample", DOWNSAMPLE),
         ]
         .into_iter()

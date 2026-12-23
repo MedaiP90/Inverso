@@ -56,14 +56,8 @@ impl Printer {
     /// Returns an error if the film or the paper is unknown, or if the color
     /// space is ProPhoto RGB.
     pub fn new(settings: &PrintSettings, output: &PrintOutput) -> Result<Self, PrintError> {
-        let film = Film::by_id(&settings.film)?;
-        let path = film.output_path();
-        let paper = match (path, &settings.paper) {
-            (OutputPath::DirectScan, _) => None,
-            (OutputPath::Print { .. }, Some(id)) => Some(Paper::by_id(id)?),
-            (OutputPath::Print { default_paper }, None) => Some(default_paper),
-        };
-        let params = runtime_params(settings, path, output)?;
+        let (film, paper) = film_and_paper(settings)?;
+        let params = runtime_params(settings, film.output_path(), output)?;
         Ok(Self {
             simulation: Simulation::new(film, paper, params)?,
             settings: settings.clone(),
@@ -81,9 +75,28 @@ impl Printer {
     /// Returns an error if the image is too large for the engine.
     pub fn print(&self, photo: CameraImage, auto_exposure: f32) -> Result<LinearImage, PrintError> {
         let matrix = input_matrix(photo.camera_to_xyz, &self.settings, auto_exposure);
-        let light = apply_input_matrix(photo.image, &matrix)?;
+        self.expose(apply_input_matrix(photo.image, &matrix)?)
+    }
+
+    /// Prints `light`, linear ProPhoto RGB with no negative value, and returns
+    /// the picture with encoded values.
+    pub(crate) fn expose(&self, light: LinearImage) -> Result<LinearImage, PrintError> {
         encode(self.simulation.run(light)?, self.color_space)
     }
+}
+
+/// The film of `settings` and the paper that it is printed on. The paper is
+/// `None` for a film that is already a positive.
+pub(crate) fn film_and_paper(
+    settings: &PrintSettings,
+) -> Result<(&'static Film, Option<&'static Paper>), PrintError> {
+    let film = Film::by_id(&settings.film)?;
+    let paper = match (film.output_path(), &settings.paper) {
+        (OutputPath::DirectScan, _) => None,
+        (OutputPath::Print { .. }, Some(id)) => Some(Paper::by_id(id)?),
+        (OutputPath::Print { default_paper }, None) => Some(default_paper),
+    };
+    Ok((film, paper))
 }
 
 /// Applies the transfer function of `space` in place.
@@ -105,8 +118,8 @@ pub(crate) mod tests {
     /// Linear value of mid-gray in the engine.
     pub(crate) const MID_GRAY: f32 = 0.184;
 
-    const NEGATIVE: &str = "kodak_portra_400";
-    const SLIDE: &str = "fujifilm_velvia_100";
+    pub(crate) const NEGATIVE: &str = "kodak_portra_400";
+    pub(crate) const SLIDE: &str = "fujifilm_velvia_100";
 
     /// Films with reference files.
     const REFERENCE_FILMS: [&str; 3] = [NEGATIVE, "kodak_vision3_500t", SLIDE];
@@ -123,7 +136,7 @@ pub(crate) mod tests {
     const FULL_PATH_LIMIT: f32 = 0.15;
     const TABLE_LIMIT: f32 = 0.1;
 
-    const COLORS_ONLY: PrintOutput = PrintOutput {
+    pub(crate) const COLORS_ONLY: PrintOutput = PrintOutput {
         color_space: OutputColorSpace::Srgb,
         film_long_side_mm: 36.0,
         effects: Effects::ColorsOnly,
@@ -174,7 +187,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn on_film(film: &str) -> PrintSettings {
+    pub(crate) fn on_film(film: &str) -> PrintSettings {
         PrintSettings {
             film: film.into(),
             ..PrintSettings::default()

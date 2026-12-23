@@ -8,11 +8,13 @@
 //!
 //! [`ViewPipeline`] runs the conversion on the device of the window renderer
 //! for the frame view, into textures that the window draws without a copy.
+//! It also prints digital photos there, with a [`PrintConversion`].
 
 mod buffers;
 mod context;
 mod defects;
 mod pixels;
+mod print;
 mod readback;
 mod self_test;
 mod shaders;
@@ -22,4 +24,5 @@ mod view;
 pub use context::{GpuContext, GpuError, GpuInfo, MAX_FRAME_PIXELS};
 pub use defects::DefectPipeline;
 pub use pixels::{Conversion, FrameImage, FrameJob, GpuImage, Inversion, PixelPipeline};
+pub use print::PrintConversion;
 pub use view::{ViewPipeline, ViewTile};
