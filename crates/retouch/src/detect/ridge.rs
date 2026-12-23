@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use super::lines::skeleton;
+use super::params::scaled_length;
 use super::plane::Plane;
 use super::regions::Region;
 use crate::components::Component;
@@ -44,10 +45,10 @@ impl RidgeMeter<'_> {
             .into_iter()
             .map(|(x, y)| (x as f32 + 0.5, y as f32 + 0.5))
             .collect();
-        let radius = DIRECTION_RADIUS_PX * self.scale;
+        let radius = scaled_length(DIRECTION_RADIUS_PX, self.scale);
         let grid = PointGrid::new(&points, radius);
-        let first = half_width + SIDE_GAP_PX * self.scale;
-        let last = first + SIDE_BAND_PX * self.scale;
+        let first = half_width + scaled_length(SIDE_GAP_PX, self.scale);
+        let last = first + scaled_length(SIDE_BAND_PX, self.scale);
         points
             .iter()
             .step_by(SAMPLE_SPACING)
@@ -73,7 +74,7 @@ impl RidgeMeter<'_> {
         near: f32,
         far: f32,
     ) -> Option<f32> {
-        let half_piece = (HALF_PIECE_PX * self.scale).round() as i32;
+        let half_piece = scaled_length(HALF_PIECE_PX, self.scale).round() as i32;
         let steps = (far - near).abs().ceil() as i32;
         let (mut sum, mut count) = (0.0, 0);
         for t in -half_piece..=half_piece {

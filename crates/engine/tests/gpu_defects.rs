@@ -6,15 +6,19 @@ mod common;
 
 use inverso_core::{CHANNELS, DefectSettings, FilmBase, FilmType, LinearImage};
 use inverso_retouch::{
-    CandidateMasks, DustMask, FilmAxis, candidate_masks, detect_defects, detect_defects_with,
+    CandidateMasks, DetectInput, DustMask, FilmAxis, PixelScale, candidate_masks, detect_defects,
+    detect_defects_with,
 };
 
 /// Largest share of the pixels where the GPU and the CPU masks differ.
 const MAX_MASK_DIFFERENCE: f64 = 0.001;
-/// The frame is a tile of a 24 MP scan: the parameters keep their pixel sizes.
-const SCAN_SIZE: (usize, usize) = (6000, 4000);
 const WIDTH: usize = 1600;
 const HEIGHT: usize = 1200;
+
+/// The frame is a tile of a 24 MP scan: the parameters keep their pixel sizes.
+fn scan_scale() -> PixelScale {
+    PixelScale::from_scan_size(6000, 4000)
+}
 
 /// Small seeded random generator (SplitMix64), so the frame repeats.
 struct Random(u64);
@@ -128,8 +132,8 @@ fn gpu_candidate_masks_match_the_cpu() {
     let image = synthetic_frame(&base);
     for axis in [FilmAxis::Horizontal, FilmAxis::Vertical] {
         let cpu_masks =
-            candidate_masks(&image, &base, axis, SCAN_SIZE, None).expect("the CPU never fails");
-        let gpu_masks = candidate_masks(&image, &base, axis, SCAN_SIZE, Some(&gpu))
+            candidate_masks(&image, &base, axis, scan_scale(), None).expect("the CPU never fails");
+        let gpu_masks = candidate_masks(&image, &base, axis, scan_scale(), Some(&gpu))
             .expect("the GPU filters run");
         assert!(count(&cpu_masks.spots[0]) > 0, "the CPU finds the dust");
         assert!(count(&cpu_masks.lines[0]) > 0, "the CPU finds the hair");
@@ -148,11 +152,17 @@ fn gpu_dust_masks_match_the_cpu_for_every_film_type() {
     let base = FilmBase::try_new([0.8, 0.5, 0.3]).expect("a valid film base");
     let image = synthetic_frame(&base);
     let settings = DefectSettings::default();
-    let axis = FilmAxis::Horizontal;
     for film in [FilmType::C41, FilmType::Bw, FilmType::E6] {
-        let cpu = detect_defects(&image, &base, film, axis, SCAN_SIZE, &settings);
-        let gpu = detect_defects_with(&image, &base, film, axis, SCAN_SIZE, &settings, &gpu)
-            .expect("the GPU filters run");
+        let input = DetectInput {
+            image: &image,
+            film_base: &base,
+            film_type: film,
+            film_axis: FilmAxis::Horizontal,
+            scale: scan_scale(),
+            settings: &settings,
+        };
+        let cpu = detect_defects(&input);
+        let gpu = detect_defects_with(&input, &gpu).expect("the GPU filters run");
         println!(
             "{film:?} regions: CPU {}, GPU {}",
             cpu.regions.len(),
@@ -203,14 +213,14 @@ fn time_of_the_candidate_steps_on_24_megapixels() {
     }
     let image = LinearImage::try_new(width, height, data).expect("the frame has its size");
     let axis = FilmAxis::Horizontal;
+    let scale = PixelScale::from_scan_size(width, height);
     for run in 0..2 {
         let start = std::time::Instant::now();
-        let cpu = candidate_masks(&image, &base, axis, (width, height), None)
-            .expect("the CPU never fails");
+        let cpu = candidate_masks(&image, &base, axis, scale, None).expect("the CPU never fails");
         let cpu_time = start.elapsed().as_secs_f64();
         let start = std::time::Instant::now();
-        let gpu_masks = candidate_masks(&image, &base, axis, (width, height), Some(&gpu))
-            .expect("the GPU filters run");
+        let gpu_masks =
+            candidate_masks(&image, &base, axis, scale, Some(&gpu)).expect("the GPU filters run");
         let gpu_time = start.elapsed().as_secs_f64();
         println!("run {run}: CPU {cpu_time:.2} s, GPU {gpu_time:.2} s");
         compare_masks(axis, &cpu, &gpu_masks);

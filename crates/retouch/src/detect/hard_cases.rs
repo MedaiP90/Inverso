@@ -10,7 +10,7 @@ use super::candidates::Candidates;
 use super::density::Polarity;
 use super::noise::{median_of, percentile_of};
 use super::output::DefectClass;
-use super::params::{DetectParams, scaled_px};
+use super::params::{DetectParams, scaled_area, scaled_px};
 use super::regions::Region;
 use crate::components::{Run, runs_overlap};
 use crate::mask::{grow, merged};
@@ -50,8 +50,8 @@ impl StarField {
 
         let low_levels = low_density_cells(candidates, cell_px, columns, rows, params);
         let (min_area, max_area) = (
-            params.min_area_px * scale * scale,
-            params.max_spot_area_px * scale * scale,
+            params.scaled_min_area(scale),
+            scaled_area(params.max_spot_area_px, scale),
         );
         let mut counts = vec![0usize; columns * rows];
         for spot in candidates.spots.get(Polarity::DensityUp) {

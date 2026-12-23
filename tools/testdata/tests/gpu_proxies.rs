@@ -178,7 +178,7 @@ fn gpu_spot_candidates_of_a_proxy_match_the_cpu() {
             &scan.image,
             &scan.film_base,
             scan.film_axis,
-            scan.scan_size,
+            scan.detector_scale(),
             filters,
         )
         .unwrap()

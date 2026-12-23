@@ -14,7 +14,8 @@ use inverso_core::{
 use inverso_gpu::{Conversion, FrameImage, FrameJob, GpuError, GpuImage, Inversion};
 use inverso_project::{BwOutput, FilmType, Frame, Roll};
 use inverso_retouch::{
-    DefectMap, DustMask, FilmAxis, detect_defects, detect_defects_with, write_debug_images,
+    DefectMap, DetectInput, DustMask, FilmAxis, PixelScale, detect_defects, detect_defects_with,
+    write_debug_images,
 };
 
 use crate::backend::{Backend, GpuNotice};
@@ -423,6 +424,30 @@ pub struct DefectScan {
     pub film_axis: FilmAxis,
     /// Size of the whole scan, which sets the pixel scale of the detector.
     pub scan_size: (usize, usize),
+}
+
+impl DefectScan {
+    /// The scale of the detector parameters for this scan.
+    pub fn detector_scale(&self) -> PixelScale {
+        let (width, height) = self.scan_size;
+        PixelScale::from_scan_size(width, height)
+    }
+
+    /// The detector input for the whole crop of this scan.
+    pub fn detect_input<'a>(
+        &'a self,
+        film_type: FilmType,
+        settings: &'a DefectSettings,
+    ) -> DetectInput<'a> {
+        DetectInput {
+            image: &self.image,
+            film_base: &self.film_base,
+            film_type,
+            film_axis: self.film_axis,
+            scale: self.detector_scale(),
+            settings,
+        }
+    }
 }
 
 impl<'a> Pipeline<'a> {
@@ -881,18 +906,11 @@ impl<'a> Pipeline<'a> {
         folder: &Path,
     ) -> Result<DefectMap, FrameError> {
         let scan = self.defect_scan(frame)?;
-        write_debug_images(
-            &scan.image,
-            &scan.film_base,
-            self.roll.film,
-            scan.film_axis,
-            scan.scan_size,
-            settings,
-            folder,
-        )
-        .map_err(|source| FrameError::DebugImages {
-            path: folder.to_owned(),
-            source,
+        write_debug_images(&scan.detect_input(self.roll.film, settings), folder).map_err(|source| {
+            FrameError::DebugImages {
+                path: folder.to_owned(),
+                source,
+            }
         })
     }
 
@@ -932,17 +950,22 @@ impl<'a> Pipeline<'a> {
                 progress(step(0));
             },
             || {
-                let (film_base, axis) = self.defect_input(frame, image, scan_size, gain);
-                let film = self.roll.film;
+                let (film_base, film_axis) = self.defect_input(frame, image, scan_size, gain);
+                let input = DetectInput {
+                    image,
+                    film_base: &film_base,
+                    film_type: self.roll.film,
+                    film_axis,
+                    scale: PixelScale::from_scan_size(scan_size.0, scan_size.1),
+                    settings: &settings,
+                };
                 let (map, gpu_notice) = self.backend.run(
                     (),
                     |gpu, ()| {
-                        detect_defects_with(
-                            image, &film_base, film, axis, scan_size, &settings, gpu,
-                        )
-                        .map_err(|error| GpuError::Job(error.to_string()))
+                        detect_defects_with(&input, gpu)
+                            .map_err(|error| GpuError::Job(error.to_string()))
                     },
-                    |()| detect_defects(image, &film_base, film, axis, scan_size, &settings),
+                    |()| detect_defects(&input),
                 );
                 notice.set(gpu_notice);
                 tracing::info!(

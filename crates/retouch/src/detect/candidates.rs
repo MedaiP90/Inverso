@@ -14,7 +14,7 @@ use super::lines::{
 use super::morph::Octagon;
 use super::noise::NoiseModel;
 use super::oriented::oriented_filter;
-use super::params::{DetectParams, pixel_scale, scaled_px};
+use super::params::{DetectParams, PixelScale, scaled_px};
 use super::plane::Plane;
 use super::spots::{spot_octagon, spot_z};
 use crate::components::Component;
@@ -49,25 +49,14 @@ struct Filtered {
 
 impl Candidates {
     /// Runs the candidate steps on `image`, the frame inside its crop.
-    /// `scan_width` and `scan_height` are the size of the full scan; they
-    /// set the pixel scale.
     pub(crate) fn find(
         image: &LinearImage,
         base: &FilmBase,
         film_axis: FilmAxis,
-        scan_width: usize,
-        scan_height: usize,
+        scale: PixelScale,
         params: &DetectParams,
     ) -> Self {
-        Self::find_timed(
-            image,
-            base,
-            film_axis,
-            scan_width,
-            scan_height,
-            params,
-            |_, _| {},
-        )
+        Self::find_timed(image, base, film_axis, scale, params, |_, _| {})
     }
 
     /// [`Self::find`] with the filter steps (background to line response)
@@ -81,12 +70,11 @@ impl Candidates {
         image: &LinearImage,
         base: &FilmBase,
         film_axis: FilmAxis,
-        scan_width: usize,
-        scan_height: usize,
+        scale: PixelScale,
         params: &DetectParams,
         filters: &dyn DefectFilters,
     ) -> Result<Self, FilterError> {
-        let scale = pixel_scale(scan_width, scan_height);
+        let scale = scale.factor();
         let density = Density::new(image, base);
         let (noise, d_w) = noise_model(&density, params, scale);
         let filtered = filter_elsewhere(filters, &d_w, &noise, film_axis, params, scale)?;
@@ -98,12 +86,11 @@ impl Candidates {
         image: &LinearImage,
         base: &FilmBase,
         film_axis: FilmAxis,
-        scan_width: usize,
-        scan_height: usize,
+        scale: PixelScale,
         params: &DetectParams,
         mut record: impl FnMut(&'static str, Duration),
     ) -> Self {
-        let scale = pixel_scale(scan_width, scan_height);
+        let scale = scale.factor();
         let mut timed = |step, start: Instant| record(step, start.elapsed());
 
         let start = Instant::now();
@@ -188,11 +175,7 @@ impl Candidates {
 
 /// The noise model of `density` and the combined density `D_w`.
 fn noise_model(density: &Density, params: &DetectParams, scale: f32) -> (NoiseModel, Plane) {
-    NoiseModel::estimate(
-        density,
-        scaled_px(params.noise_block_px as f32, scale),
-        params.noise_bins,
-    )
+    NoiseModel::estimate(density, params.scaled_noise_block(scale), params.noise_bins)
 }
 
 /// Runs the filter steps on `filters`, with the same parameters as the
@@ -282,7 +265,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pixel_scale_comes_from_the_scan_size_not_the_tile_size() {
+    fn grain_of_a_tile_gives_no_candidates_at_the_scale_of_its_scan() {
         let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
         let mut random = Random::new(41);
         let image = negative(160, 120, &base, |_, _, _| 0.7 + 0.01 * random.gaussian());
@@ -291,8 +274,7 @@ mod tests {
             &image,
             &base,
             FilmAxis::Horizontal,
-            6000,
-            4000,
+            PixelScale::from_scan_size(6000, 4000),
             &DetectParams::default(),
         );
         assert!(found.spots.up.is_empty() && found.spots.down.is_empty());
@@ -320,8 +302,7 @@ mod tests {
             &image,
             &base,
             FilmAxis::Horizontal,
-            6000,
-            4000,
+            PixelScale::from_scan_size(6000, 4000),
             &DetectParams::default(),
             |step, time| {
                 total += time;

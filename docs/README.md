@@ -350,6 +350,18 @@ Agents tick a prompt when it is done and add a short note if something stays ope
 - [x] [M9-04 Release publish job, complete](prompts/m9-distribution/04-release-publish-complete.md) — release notes from `CHANGELOG.md` (`scripts/changelog_section.py`), pre-release warning, install notes, `SHA256SUMS` in the notes, "latest" only for releases, strict version forms, `release` environment for the publish job (D-203). Release process and the repository settings checklist in `docs/RELEASING.md`. Repository settings applied by the user (2026-12-19). Open: the user checks the notes and files of a test pre-release tag.
 - [ ] [M9-05 Release candidates and v1.0.0](prompts/m9-distribution/05-release-candidates-and-v1.md) — readiness review (D-206), README, third-party notices (D-204), About dialog (D-205). No release candidate (user choice): version set to `1.0.0` directly. Open: the user tags `v1.0.0` and checks that the release is marked "Latest".
 
+### M10 — Defect scale in mm and pattern rule
+
+Plan: [inverso-scale-and-pattern-plan.md](inverso-scale-and-pattern-plan.md). M10-04 needs only M10-01, so it can run before M10-02 and M10-03.
+
+- [x] [M10-01 `PixelScale` type and small-scale floors](prompts/m10-defect-scale-pattern/01-pixel-scale-type.md) — `retouch::PixelScale` replaces `scan_size` in the detector API; the callers use `from_scan_size`. A synthetic frame gives identical results at scan sizes from 6 to 60 MP. The floors can act below a factor of about 0.71 (12 MP), so small scans can give different results.
+- [ ] [M10-02 Pixel scale from the film size in the engine](prompts/m10-defect-scale-pattern/02-film-scale-in-engine.md)
+- [ ] [M10-03 Scale tests, 6x6 metrics, and scale documentation](prompts/m10-defect-scale-pattern/03-scale-tests-and-metrics.md)
+- [ ] [M10-04 `SpotPattern`: find repeated spots](prompts/m10-defect-scale-pattern/04-spot-pattern.md)
+- [ ] [M10-05 Pattern feature and weight in the score](prompts/m10-defect-scale-pattern/05-pattern-score.md)
+- [ ] [M10-06 `PatternSuspected` flag and app message](prompts/m10-defect-scale-pattern/06-pattern-flag-and-message.md)
+- [ ] [M10-07 Pattern test frames, metrics, tuning, and documentation](prompts/m10-defect-scale-pattern/07-pattern-metrics-tuning-docs.md)
+
 ## Open items
 
 - "Advanced detection" section (D-141): manual check by the user in the app (open and close, values, warnings, reset, "Analyze" off while a value is not valid). The roll settings can be changed only in the new roll dialog, so a user who wants other values must make the roll again.

@@ -10,7 +10,7 @@
 
 use super::features::half_widths;
 use super::noise::median_of;
-use super::params::DetectParams;
+use super::params::{DetectParams, scaled_length, scaled_px};
 use super::plane::Plane;
 use super::regions::Region;
 use crate::components::Run;
@@ -214,16 +214,18 @@ impl<'a> Tracer<'a> {
         params: &DetectParams,
         scale: f32,
     ) -> Self {
-        let first_side = half_width + SIDE_GAP_PX * scale;
+        let first_side = half_width + scaled_length(SIDE_GAP_PX, scale);
         Self {
             z_map,
             density,
-            sides: [first_side, first_side + SIDE_BAND_PX * scale],
+            sides: [first_side, first_side + scaled_length(SIDE_BAND_PX, scale)],
             max_asymmetry: params.trace_max_asymmetry,
-            step: params.trace_step_px * scale,
-            segment: params.trace_segment_px * scale,
-            max_shift: (params.trace_max_shift_px * scale).round().max(1.0) as i32,
-            background: params.trace_background_px.map(|px| px * scale),
+            step: scaled_length(params.trace_step_px, scale),
+            segment: scaled_length(params.trace_segment_px, scale),
+            max_shift: scaled_px(params.trace_max_shift_px, scale) as i32,
+            background: params
+                .trace_background_px
+                .map(|px| scaled_length(px, scale)),
             min_gain: params.trace_min_gain,
             max_misses: params.trace_max_misses,
             min_cos_turn: params.trace_max_turn_deg.to_radians().cos(),

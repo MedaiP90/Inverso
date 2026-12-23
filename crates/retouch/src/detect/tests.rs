@@ -10,8 +10,11 @@ use crate::components::Run;
 
 const WIDTH: usize = 1600;
 const HEIGHT: usize = 1200;
+
 /// The test frame is a tile of a 24 MP scan.
-const SCAN: (usize, usize) = (6000, 4000);
+fn scan_scale() -> PixelScale {
+    PixelScale::from_scan_size(6000, 4000)
+}
 
 fn base() -> FilmBase {
     FilmBase::try_new([0.8, 0.5, 0.3]).unwrap()
@@ -182,14 +185,14 @@ fn found(map: &DefectMap, class: DefectClass, targets: &[(usize, usize)]) -> usi
 }
 
 fn detect(image: &LinearImage, film_type: FilmType, settings: &DefectSettings) -> DefectMap {
-    detect_defects(
+    detect_defects(&DetectInput {
         image,
-        &base(),
+        film_base: &base(),
         film_type,
-        FilmAxis::Horizontal,
-        SCAN,
+        film_axis: FilmAxis::Horizontal,
+        scale: scan_scale(),
         settings,
-    )
+    })
 }
 
 fn all_at(sensitivity: Sensitivity) -> DefectSettings {
@@ -318,14 +321,14 @@ fn time_of_the_detector_on_24_megapixels() {
         scene + 0.1 * c as f32 + dust + 0.015 * random.gaussian()
     });
     let start = Instant::now();
-    let map = detect_defects(
-        &image,
-        &base(),
-        FilmType::C41,
-        FilmAxis::Horizontal,
-        (6000, 4000),
-        &DefectSettings::default(),
-    );
+    let map = detect_defects(&DetectInput {
+        image: &image,
+        film_base: &base(),
+        film_type: FilmType::C41,
+        film_axis: FilmAxis::Horizontal,
+        scale: scan_scale(),
+        settings: &DefectSettings::default(),
+    });
     println!(
         "total: {:.3} s, {} regions",
         start.elapsed().as_secs_f64(),
@@ -345,12 +348,14 @@ fn debug_images_are_written() {
     let folder = std::env::temp_dir().join("inverso-retouch-debug-images");
     let _ = std::fs::remove_dir_all(&folder);
     let map = write_debug_images(
-        &image,
-        &base,
-        FilmType::C41,
-        FilmAxis::Horizontal,
-        SCAN,
-        &DefectSettings::default(),
+        &DetectInput {
+            image: &image,
+            film_base: &base,
+            film_type: FilmType::C41,
+            film_axis: FilmAxis::Horizontal,
+            scale: scan_scale(),
+            settings: &DefectSettings::default(),
+        },
         &folder,
     )
     .unwrap();

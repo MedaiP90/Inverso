@@ -16,7 +16,7 @@ use inverso_core::{CHANNELS, DefectSettings, LinearImage, Sensitivity};
 use inverso_engine::{DefectScan, Engine, EngineOptions};
 use inverso_project::FilmType;
 use inverso_retouch::{
-    DefectClass, DefectMap, DefectRegion, Run, detect_defects, write_debug_images,
+    DefectClass, DefectMap, DefectRegion, DetectInput, Run, detect_defects, write_debug_images,
 };
 use serde::Deserialize;
 
@@ -167,14 +167,7 @@ pub fn run(
         // The time is that of the whole frame: the detector has a fixed
         // cost per frame that tiles would hide.
         let start = Instant::now();
-        detect_defects(
-            &scan.image,
-            &scan.film_base,
-            roll.film,
-            scan.film_axis,
-            scan.scan_size,
-            &settings,
-        );
+        detect_defects(&scan.detect_input(roll.film, &settings));
         film_counts.time += start.elapsed();
         film_counts.detected_px += scan.image.width() * scan.image.height();
         for spec in specs {
@@ -285,15 +278,15 @@ struct Tile<'a> {
 
 impl Tile<'_> {
     fn detect(&self, image: &LinearImage) -> DefectMap {
-        let scan = self.scan;
-        detect_defects(
+        detect_defects(&self.input(image))
+    }
+
+    /// The detector input for `image`, this tile clean or painted.
+    fn input<'b>(&'b self, image: &'b LinearImage) -> DetectInput<'b> {
+        DetectInput {
             image,
-            &scan.film_base,
-            self.film,
-            scan.film_axis,
-            scan.scan_size,
-            self.settings,
-        )
+            ..self.scan.detect_input(self.film, self.settings)
+        }
     }
 
     /// Writes the debug images of the detector for `image` to `folder`,
@@ -305,17 +298,8 @@ impl Tile<'_> {
         truth: &[Defect],
         folder: &Path,
     ) -> anyhow::Result<()> {
-        let scan = self.scan;
-        write_debug_images(
-            image,
-            &scan.film_base,
-            self.film,
-            scan.film_axis,
-            scan.scan_size,
-            self.settings,
-            folder,
-        )
-        .with_context(|| format!("cannot write the debug images to {}", folder.display()))?;
+        write_debug_images(&self.input(image), folder)
+            .with_context(|| format!("cannot write the debug images to {}", folder.display()))?;
         let mut table = String::from("kind\tleft\ttop\tright\tbottom\tdelta_d\twidth\n");
         for defect in truth {
             let [left, top, right, bottom] = defect

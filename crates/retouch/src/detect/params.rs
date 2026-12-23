@@ -1,10 +1,56 @@
 //! Parameters of the defect detector.
 
-/// Pixel count of the reference scan that the pixel parameters are for.
+/// Pixel count of a 24 MP scan, which has the reference scale.
 const REFERENCE_PIXELS: f64 = 24.0e6;
 
-/// Parameters of the detector. All pixel values are for a 24 MP scan;
-/// [`pixel_scale`] adapts them to other scan sizes (areas with its square).
+/// Limits of the scale factor. Outside them the scaled parameters are not
+/// useful.
+const MIN_FACTOR: f32 = 0.25;
+const MAX_FACTOR: f32 = 4.0;
+
+/// Smallest noise block: a robust spread needs enough pixels.
+const MIN_NOISE_BLOCK_PX: usize = 16;
+/// Smallest Hessian scale: a smaller one only measures pixel noise.
+const MIN_LINE_SCALE_HALF_PX: f32 = 0.7;
+/// Smallest region area: a region of 1 px is noise.
+const MIN_REGION_AREA_PX: f32 = 2.0;
+
+/// Pixel size of the frame on the film. The detector parameters are for
+/// 166.7 px/mm (a 35mm frame on the 6000 px side of a 24 MP scan).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct PixelScale(f32);
+
+impl PixelScale {
+    /// Pixels per mm on the film at which the factor is 1.
+    pub const REFERENCE_PX_PER_MM: f32 = 6000.0 / 36.0;
+
+    /// Scale from the pixels per mm of the frame on the film.
+    pub fn from_px_per_mm(px_per_mm: f32) -> Self {
+        Self::from_factor(px_per_mm / Self::REFERENCE_PX_PER_MM)
+    }
+
+    /// Scale from the size of the full scan, for callers that do not know
+    /// the film size: `sqrt(megapixels / 24)`.
+    ///
+    /// Give the size of the full scan, not of a crop or a test tile: these
+    /// have the grain and dust size of their scan.
+    pub fn from_scan_size(width: usize, height: usize) -> Self {
+        Self::from_factor(((width as f64 * height as f64) / REFERENCE_PIXELS).sqrt() as f32)
+    }
+
+    fn from_factor(factor: f32) -> Self {
+        Self(factor.clamp(MIN_FACTOR, MAX_FACTOR))
+    }
+
+    /// Factor for the pixel parameters (areas use its square).
+    pub fn factor(self) -> f32 {
+        self.0
+    }
+}
+
+/// Parameters of the detector. All pixel values are for 166.7 px/mm (a
+/// 35mm frame on the 6000 px side of a 24 MP scan); [`PixelScale`] adapts
+/// them to other scans (areas with its square).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DetectParams {
     /// Side of the blocks that sample the grain noise.
@@ -148,17 +194,37 @@ impl Default for DetectParams {
     }
 }
 
-/// Factor for the pixel parameters: `sqrt(megapixels / 24)`.
-///
-/// It uses the size of the full scan, not of the image that the detector
-/// gets: a crop or a test tile has the grain and dust size of its scan.
-pub(crate) fn pixel_scale(scan_width: usize, scan_height: usize) -> f32 {
-    ((scan_width as f64 * scan_height as f64) / REFERENCE_PIXELS).sqrt() as f32
+impl DetectParams {
+    /// Side of the noise blocks at `scale`.
+    pub(crate) fn scaled_noise_block(&self, scale: f32) -> usize {
+        scaled_px(self.noise_block_px as f32, scale).max(MIN_NOISE_BLOCK_PX)
+    }
+
+    /// Hessian scales of the line filter at `scale`, at half resolution.
+    pub(crate) fn scaled_line_scales(&self, scale: f32) -> [f32; 4] {
+        self.line_scales_half_px
+            .map(|half_px| scaled_length(half_px, scale).max(MIN_LINE_SCALE_HALF_PX))
+    }
+
+    /// Smallest region area at `scale`.
+    pub(crate) fn scaled_min_area(&self, scale: f32) -> f32 {
+        scaled_area(self.min_area_px, scale).max(MIN_REGION_AREA_PX)
+    }
 }
 
 /// A pixel parameter scaled and rounded to whole pixels, at least 1.
 pub(crate) fn scaled_px(value: f32, scale: f32) -> usize {
-    ((value * scale).round() as usize).max(1)
+    (scaled_length(value, scale).round() as usize).max(1)
+}
+
+/// A pixel length scaled without rounding.
+pub(crate) fn scaled_length(value: f32, scale: f32) -> f32 {
+    value * scale
+}
+
+/// A pixel area scaled with the square of `scale`.
+pub(crate) fn scaled_area(value: f32, scale: f32) -> f32 {
+    value * scale * scale
 }
 
 #[cfg(test)]
@@ -166,14 +232,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pixel_scale_is_one_at_24_megapixels() {
-        assert_eq!(pixel_scale(6000, 4000), 1.0);
+    fn scale_is_one_at_24_megapixels() {
+        assert_eq!(PixelScale::from_scan_size(6000, 4000).factor(), 1.0);
     }
 
     #[test]
-    fn pixel_scale_of_60_megapixels_is_about_1_58() {
-        let scale = pixel_scale(9504, 6336);
+    fn scale_of_60_megapixels_is_about_1_58() {
+        let scale = PixelScale::from_scan_size(9504, 6336).factor();
         assert!((scale - 1.58).abs() < 0.01, "scale {scale}");
+    }
+
+    #[test]
+    fn scale_is_one_at_the_reference_px_per_mm() {
+        let scale = PixelScale::from_px_per_mm(166.7).factor();
+        assert!((scale - 1.0).abs() < 0.001, "scale {scale}");
+    }
+
+    #[test]
+    fn scale_stays_in_its_limits() {
+        assert_eq!(PixelScale::from_px_per_mm(1.0).factor(), 0.25);
+        assert_eq!(PixelScale::from_px_per_mm(10_000.0).factor(), 4.0);
+        assert_eq!(PixelScale::from_scan_size(60, 40).factor(), 0.25);
+        assert_eq!(PixelScale::from_scan_size(60_000, 40_000).factor(), 4.0);
+    }
+
+    #[test]
+    fn floors_hold_at_the_smallest_scale() {
+        let params = DetectParams::default();
+        assert_eq!(params.scaled_noise_block(0.25), 16);
+        assert_eq!(params.scaled_line_scales(0.25), [0.7, 0.7, 0.875, 1.5]);
+        assert_eq!(params.scaled_min_area(0.25), 2.0);
+    }
+
+    #[test]
+    fn floors_do_not_act_at_the_reference_scale() {
+        let params = DetectParams::default();
+        assert_eq!(params.scaled_noise_block(1.0), params.noise_block_px);
+        assert_eq!(params.scaled_line_scales(1.0), params.line_scales_half_px);
+        assert_eq!(params.scaled_min_area(1.0), params.min_area_px);
     }
 
     #[test]

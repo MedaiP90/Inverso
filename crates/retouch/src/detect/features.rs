@@ -10,7 +10,7 @@ use super::candidates::Candidates;
 use super::lines::skeleton;
 use super::noise::{median_of, percentile_of};
 use super::output::DefectClass;
-use super::params::{DetectParams, scaled_px};
+use super::params::{DetectParams, scaled_length, scaled_px};
 use super::plane::Plane;
 use super::regions::Region;
 use super::ridge::{MAX_ASYMMETRY, RidgeMeter};
@@ -147,8 +147,8 @@ impl FeatureMeter<'_> {
             shape: self.shape(region),
             axis: self.axis(region),
             length: region.length_px.map_or(0.0, |length| {
-                let short = self.params.short_line_length_px * self.scale;
-                let long = self.params.full_line_length_px * self.scale;
+                let short = scaled_length(self.params.short_line_length_px, self.scale);
+                let long = scaled_length(self.params.full_line_length_px, self.scale);
                 ((length - short) / (long - short)).clamp(0.0, 1.0)
             }),
             ridge: self.ridge(region),
@@ -160,7 +160,7 @@ impl FeatureMeter<'_> {
     /// change over the reach, against the region contrast.
     fn context(&self, region: &Region, contrast: f32) -> f32 {
         let median = self.candidates.background.median();
-        let reach_px = self.params.context_reach_px * self.scale;
+        let reach_px = scaled_length(self.params.context_reach_px, self.scale);
         let reach_cells = (reach_px / FACTOR as f32).ceil() as u32;
         let factor = FACTOR as u32;
         let quarter_runs: Vec<Run> = region
@@ -195,12 +195,13 @@ impl FeatureMeter<'_> {
             // Half length, half width constancy.
             DefectClass::Hair => {
                 let length = region.length_px.unwrap_or(0.0);
-                let length =
-                    (length / (2.0 * self.params.hair_min_length_px * self.scale)).clamp(0.0, 1.0);
+                let length = (length
+                    / (2.0 * scaled_length(self.params.hair_min_length_px, self.scale)))
+                .clamp(0.0, 1.0);
                 (length + width_constancy(region)) / 2.0
             }
             DefectClass::Scratch(_) => {
-                let limit = self.params.scratch_max_fit_residual_px * self.scale;
+                let limit = scaled_length(self.params.scratch_max_fit_residual_px, self.scale);
                 (1.0 - region.fit_residual_px / limit).clamp(0.0, 1.0)
             }
         }
@@ -603,7 +604,7 @@ mod tests {
     use inverso_core::FilmBase;
 
     use super::super::density::Polarity;
-    use super::super::params::DetectParams;
+    use super::super::params::{DetectParams, PixelScale};
     use super::super::regions::extract_regions;
     use super::super::test_support::{Random, negative};
     use super::*;
@@ -623,7 +624,13 @@ mod tests {
             0.7 + disc + 0.01 * random.gaussian()
         });
         let params = DetectParams::default();
-        let candidates = Candidates::find(&image, &base, FilmAxis::Horizontal, 6000, 4000, &params);
+        let candidates = Candidates::find(
+            &image,
+            &base,
+            FilmAxis::Horizontal,
+            PixelScale::from_scan_size(6000, 4000),
+            &params,
+        );
         let regions = extract_regions(&candidates, &params, 1.0);
         let dust: Vec<&Region> = regions
             .iter()
