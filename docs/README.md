@@ -250,6 +250,17 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-221 | "Remove color fringes" in the light table (M11-06, plan accepted by the user): a switch under "Flip all horizontally", for color film only. The first "on" measures the lens in the background; the switch is disabled and shows "Measuring the lens…" until the end. The result turns the setting on as one undo step. Later, the switch changes only `enabled`. While it is on, the sliders "Purple fringing" (0–100%) and "Color shift" (0–200%) show under it; "Color shift" is disabled if the measured shift is zero. A failed measurement leaves the setting off and shows the error. A result for a closed or another roll is dropped. | 4.2, color fringe plan 7 |
 | D-222 | Thumbnails without the fringe removal (M11-06, user choice): `Engine::render_thumbnails` ignores the setting, and its switch and sliders do not render the thumbnails again. With the setting, all thumbnails took 45 s instead of 22 s (portra160, 33 frames) and 41 s instead of 11 s (Cinestill400d, 35 frames), and a fringe is not visible at 320 px. The frame view and the export use the setting. | 3.8, 4.2, color fringe plan 7 |
 | D-223 | macOS packages for Apple Silicon only (user choice): the release job builds only `aarch64-apple-darwin`, with no universal binary and no `lipo`. The packages are `Inverso-<version>-arm64.dmg` and `inverso-cli-<version>-macos-arm64.tar.gz`. `about.toml` has no Intel macOS target. Replaces the universal app of M9-03. | 2, 7.3, 8 |
+| D-224 | Digital photos are sessions with their own file, not rolls (plan accepted by the user). `FilmType` does not change. | digital prints plan 2, 4.1 |
+| D-225 | Only `inverso-print` depends on the spektrafilm-rs fork, with a fixed tag (plan accepted by the user). Its public items show no type of the fork. Dependabot ignores `spektrafilm-*`. | digital prints plan 2 |
+| D-226 | The preview of a digital print uses a 3D LUT (plan accepted by the user). The export uses the full CPU engine. | digital prints plan 3.7, 3.8 |
+| D-227 | The decoder has a white balance option (plan accepted by the user). Rolls keep the daylight value of D-29. | digital prints plan 3.1 |
+| D-228 | The film and paper data of the simulation are in the binary (plan accepted by the user). | digital prints plan 7 |
+| D-229 | The app does not write the simulated film as real film metadata (plan accepted by the user). | digital prints plan 6 |
+| D-230 | The name of the area is "Digital prints" (user choice). | digital prints plan 1 |
+| D-231 | The first version of digital prints exports sRGB, Display P3, and Adobe RGB (user choice). | digital prints plan 3.6 |
+| D-232 | The user sees all papers (user choice). The app marks the recommended paper and gives the other papers a label. | digital prints plan 4.3 |
+| D-233 | Tri-X 7266 stays brighter than the other films (user choice): mid-gray is 195 of 255, not about 116. The app does not correct it. The user can lower the exposure. | digital prints plan 3.5 |
+| D-234 | The project owner tests the three systems, a real GPU, and real photos after the implementation of digital prints (user choice). | digital prints plan 9 |
 
 ## Progress
 
@@ -424,7 +435,7 @@ Plan: [inverso-color-fringe-plan.md](inverso-color-fringe-plan.md). M11-01, M11-
 
 Plan: [inverso-digital-prints-plan.md](inverso-digital-prints-plan.md). Read also the [reference for all M12 prompts](prompts/m12-digital-prints/00-fork-reference.md): it has the match between the plan tasks and the prompts, and the facts about the spektrafilm-rs fork. M12-01 and M12-02 do not depend on another prompt. M12-04 and M12-05 can be done in either order.
 
-- [ ] [M12-01 Crate `inverso-print`, the fork, films, and papers](prompts/m12-digital-prints/01-print-crate-films-and-papers.md)
+- [x] [M12-01 Crate `inverso-print`, the fork, films, and papers](prompts/m12-digital-prints/01-print-crate-films-and-papers.md) — `inverso-print` gives 22 films, 9 papers, the output path, the paper labels, and the suggested sets (D-224 to D-234). The tests measure the labels again; the nearest value to the 11% limit is +10.6% (Pro 400H on Ektacolor Edge). No other crate uses it yet. Open: CI on Windows and macOS.
 - [ ] [M12-02 "As shot" white balance, EXIF orientation, and PNG input](prompts/m12-digital-prints/02-digital-photo-decoding.md)
 - [ ] [M12-03 Full render and `inverso-cli print`](prompts/m12-digital-prints/03-render-and-cli.md) — **stop and decide** after this prompt: the user looks at 20 or more prints.
 - [ ] [M12-04 Print filter ranges and the session file](prompts/m12-digital-prints/04-session-model-and-filter-ranges.md)

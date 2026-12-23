@@ -12,6 +12,8 @@ updates:
       - dependency-name: "wgpu-*"
       # naga must match the version that wgpu uses.
       - dependency-name: "naga"
+      # A new tag can change the look of the prints, so change it by hand.
+      - dependency-name: "spektrafilm-*"
 
   - package-ecosystem: "github-actions"
     directory: "/"
