@@ -57,7 +57,8 @@ You enter the data of the roll one time: camera, lens, film stock, ISO, lab, and
 - **GPU processing** (optional): Off / Auto / On. The CPU pipeline is always available as a fallback.
 - **Batch export** with file name templates and export presets.
 - **Command-line interface** (`inverso-cli`) for batch processing without the GUI.
-- **Color fringe removal** (optional) for color film: removes the chromatic aberration and the purple fringing of the scanning lens.
+- **Color fringe removal** (optional) for color film: removes the chromatic aberration and the purple fringing of the scanning lens. Turn on **Remove color fringes** in the side panel of the roll grid.
+- **Flip of the full roll** for film that you scan from the back: **Flip all horizontally** in the same panel.
 - **Undo / redo** for all changes.
 
 ## Install
@@ -165,6 +166,8 @@ Exit codes: `0` all frames converted, `1` some frames failed or were cancelled (
 - On Linux with native Wayland, you cannot drop files on the window. Use **Add folder…** or **Add files…**. Drag and drop works on X11, Windows, and macOS.
 - You can change the roll settings (film type, format, detection) only when you make a new roll.
 - Frame detection is tested on real 35mm C-41 and B&W scans. 120 film and E-6 slides are tested only with synthetic frames, so check their crops.
+- On 120 film, the dust and scratch detection can mark fine image detail, for example trees or grass. Check the dust mask.
+- On photos with repeated small spots (fabric, mesh), some dust can stay. The app shows a message on these frames.
 - On macOS, **Open With** starts the app but does not open the project. Open projects from inside the app.
 
 ## Report a bug
