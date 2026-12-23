@@ -25,7 +25,7 @@ The user sees a preview of each step. The user can make small corrections only w
 | Input files | RAW (all cameras that the decoder supports), TIFF, DNG, JPEG |
 | Output files | TIFF 8/16-bit, PNG 8/16-bit, JPEG |
 | Minimum OS | Windows 10 22H2 / 11, macOS 13+, Linux with glibc 2.35+ |
-| CPU architectures | x86_64 (Linux, Windows, macOS), arm64 (macOS) |
+| CPU architectures | x86_64 (Linux, Windows), arm64 (macOS) |
 | License | GPLv3. You can study and use ideas and code from RawTherapee and darktable (`negadoctor`). |
 
 ---
@@ -352,11 +352,11 @@ Use `Swatinem/rust-cache` to keep the Cargo cache between runs. Use `dtolnay/rus
 |---|---|---|
 | Linux | `ubuntu-22.04` (glibc 2.35) | `Inverso-<version>-x86_64.AppImage` |
 | Windows | `windows-latest` | `Inverso-<version>-x86_64.msi` |
-| macOS | `macos-latest` (Apple Silicon) | `Inverso-<version>-universal.dmg` (x86_64 + arm64) |
+| macOS | `macos-latest` (Apple Silicon) | `Inverso-<version>-arm64.dmg` |
 
 - **Linux**: build with `cargo build --release`. Make the AppImage with `linuxdeploy` and `appimagetool`. Use the app ID `io.github.MedaiP90.Inverso` for the `.desktop` file, the icon, and the AppStream metadata. Add `zsync` update information, so that AppImageUpdate can update the app.
 - **Windows**: build with `cargo build --release`. Make the MSI with `cargo-wix`.
-- **macOS**: build for both `aarch64-apple-darwin` and `x86_64-apple-darwin` on the same runner. Join the two binaries with `lipo` into one universal binary. Make the `.app` bundle (bundle identifier `io.github.MedaiP90.Inverso`, minimum macOS 13) and the DMG.
+- **macOS**: build for `aarch64-apple-darwin` only. Make the `.app` bundle (bundle identifier `io.github.MedaiP90.Inverso`, minimum macOS 13) and the DMG.
 - Each job also builds `inverso-cli` and adds it as a separate archive (`.tar.gz` for Linux and macOS, `.zip` for Windows).
 
 **Signing**
@@ -448,7 +448,7 @@ Each milestone gives a result that you can use.
 ### M9 — Distribution
 - **Linux**: AppImage, x86_64. Build on Ubuntu 22.04 (glibc 2.35), so that the AppImage runs on newer distributions too.
 - **Windows**: MSI installer (`cargo-wix`) or Inno Setup, x86_64.
-- **macOS**: `.app` bundle + DMG for x86_64 and arm64 (universal binary or two separate builds; minimum macOS 13), with code signing and notarization (this needs an Apple Developer account).
+- **macOS**: `.app` bundle + DMG for arm64 (minimum macOS 13), with code signing and notarization (this needs an Apple Developer account).
 - Complete `release.yml`: macOS signing and notarization, `SHA256SUMS`, release notes from `CHANGELOG.md`, AppImage update information (see 7.3).
 - Optional `nightly.yml` (see 7.4).
 - Publish release candidates (`v1.0.0-rc.N`), then the first release `v1.0.0`.
@@ -490,7 +490,7 @@ Each milestone gives a result that you can use.
 - **Flat-field**: optional. The app works without it.
 - **Catalog software**: export to a folder only. Correct EXIF/XMP metadata is sufficient for catalog software. There is no special integration.
 - **Minimum operating systems**: Windows 10 22H2 or Windows 11, macOS 13 or later, Linux with glibc 2.35 or later (for example Ubuntu 22.04).
-- **CPU architectures**: x86_64 on all three platforms, and arm64 on macOS (Apple Silicon).
+- **CPU architectures**: x86_64 on Linux and Windows, and arm64 on macOS (Apple Silicon).
 - **App name**: Inverso. App ID: `io.github.MedaiP90.Inverso`. Use this ID for the AppImage desktop file, the macOS bundle identifier, and the configuration folders.
 
 ### Open questions
