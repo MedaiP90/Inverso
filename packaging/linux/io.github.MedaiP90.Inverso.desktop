@@ -4,6 +4,7 @@ Name=Inverso
 Comment=Convert scanned film negatives and slides to positive images
 Exec=inverso %f
 Icon=io.github.MedaiP90.Inverso
+StartupWMClass=io.github.MedaiP90.Inverso
 Terminal=false
 Categories=Graphics;Photography;
 MimeType=application/x-inverso-roll;
