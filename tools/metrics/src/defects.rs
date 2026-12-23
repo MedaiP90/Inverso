@@ -29,7 +29,7 @@ use crate::synthetic::{Defect, Kind, paint, rescan};
 /// Smallest IoU of a region and a defect that counts as a match.
 const MIN_IOU: f64 = 0.3;
 /// Dust fainter than this is not counted in the dust recall.
-const DUST_MIN_DELTA_D: f32 = 0.3;
+pub(crate) const DUST_MIN_DELTA_D: f32 = 0.3;
 /// Hairs and scratches fainter than this, about the grain level, are not
 /// counted in a recall.
 const LINE_MIN_DELTA_D: f32 = 0.1;
@@ -154,7 +154,7 @@ impl Counts {
     }
 }
 
-fn ratio(part: usize, whole: usize) -> f64 {
+pub(crate) fn ratio(part: usize, whole: usize) -> f64 {
     if whole == 0 {
         1.0
     } else {
@@ -415,7 +415,7 @@ fn add_matches(
     }
 }
 
-fn pixels_of(runs: &[Run]) -> Vec<(usize, usize)> {
+pub(crate) fn pixels_of(runs: &[Run]) -> Vec<(usize, usize)> {
     runs.iter()
         .flat_map(|run| (run.x_start..run.x_end).map(move |x| (x as usize, run.y as usize)))
         .collect()
@@ -423,14 +423,14 @@ fn pixels_of(runs: &[Run]) -> Vec<(usize, usize)> {
 
 /// Pixel sets with a label each, for the IoU of a region with each set.
 /// The sets do not overlap.
-struct Labels {
+pub(crate) struct Labels {
     labels: HashMap<usize, usize>,
     sizes: Vec<usize>,
     width: usize,
 }
 
 impl Labels {
-    fn new(sets: impl Iterator<Item = Vec<(usize, usize)>>, width: usize) -> Self {
+    pub(crate) fn new(sets: impl Iterator<Item = Vec<(usize, usize)>>, width: usize) -> Self {
         let mut labels = HashMap::new();
         let mut sizes = Vec::new();
         for (label, pixels) in sets.enumerate() {
@@ -447,7 +447,7 @@ impl Labels {
     }
 
     /// Labels of the sets whose IoU with `pixels` is at least [`MIN_IOU`].
-    fn matches(&self, pixels: &[(usize, usize)]) -> Vec<usize> {
+    pub(crate) fn matches(&self, pixels: &[(usize, usize)]) -> Vec<usize> {
         let mut shared: HashMap<usize, usize> = HashMap::new();
         for &(x, y) in pixels {
             if let Some(&label) = self.labels.get(&(y * self.width + x)) {
@@ -477,7 +477,7 @@ fn recall_class(defect: &Defect) -> Option<&'static str> {
     }
 }
 
-fn film_name(film: FilmType) -> &'static str {
+pub(crate) fn film_name(film: FilmType) -> &'static str {
     match film {
         FilmType::C41 => "C-41",
         FilmType::Bw => "B&W",

@@ -7,7 +7,7 @@ mod mask;
 
 pub use components::{BoundingBox, Run};
 #[cfg(feature = "test-utils")]
-pub use detect::{CandidateMasks, candidate_masks};
+pub use detect::{CandidateMasks, candidate_masks, detect_defects_without_pattern_rule};
 pub use detect::{
     CredibilityMap, DefectClass, DefectFlag, DefectMap, DefectRegion, DetectInput, FilmAxis,
     PixelScale, Polarity, ScratchKind, detect_defects, detect_defects_with, write_debug_images,

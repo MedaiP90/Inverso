@@ -16,7 +16,7 @@ path = "src/main.rs"
 inverso-core = { path = "../../crates/core" }
 inverso-engine = { path = "../../crates/engine" }
 inverso-project = { path = "../../crates/project" }
-inverso-retouch = { path = "../../crates/retouch" }
+inverso-retouch = { path = "../../crates/retouch", features = ["test-utils"] }
 inverso-testdata = { path = "../testdata" }
 anyhow.workspace = true
 clap.workspace = true

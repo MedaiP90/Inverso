@@ -6,7 +6,7 @@ It is based on the repository at commit `c52c7dc` (19 Dec 2026).
 | Part | Change | Proposed decision |
 |---|---|---|
 | A | The pixel scale of the detector comes from the film size in mm, not from the scan megapixels. | D-210 |
-| B | A new hard-case rule lowers the dust score of repeated spots with the same size, contrast and spacing (polka dots, fabric, mesh). | D-201 |
+| B | A new hard-case rule lowers the dust score of repeated spots with the same size, contrast and spacing (polka dots, fabric, mesh). | D-213 |
 
 Do Part A first. Part B uses the scale of Part A for its search radius.
 
@@ -177,6 +177,11 @@ Add the floors in the scaling helpers, not in the call sites, so every use gets 
 
 # Part B — Pattern rule
 
+> **Changed (D-213).** M10-07 replaced the start values and the spacing test of this part:
+> - The spacing test uses the median, not the coefficient of variation (B.2, B.3): 80% of the group must be within 10% of the median spacing. Only these spots become members.
+> - `pattern_min_neighbors` is 8, not 3. `pattern_spacing_cv_max` does not exist; `pattern_spacing_tolerance` (0.1) and `pattern_regular_share` (0.8) replace it (B.6).
+> - `pattern_weight` is 6.0, and there is no neutral relief (B.4).
+
 ## B.1 Problem
 
 Some image content is a group of small spots with the same size and contrast: polka dots, woven fabric, a mesh, perforated metal, tiles. Each spot can pass all current rules:
@@ -309,7 +314,7 @@ Tune these values with the synthetic test set (B.7).
 - `docs/inverso-defect-detection.md` section 7.4: new row "Repeated small spots".
 - Section 7.1: new feature `f_p`. Section 7.3: its weight.
 - Section 4.2: new flag `PatternSuspected`.
-- `docs/README.md`: new decision D-201.
+- `docs/README.md`: new decision D-213.
 
 ---
 
@@ -324,14 +329,14 @@ Tune these values with the synthetic test set (B.7).
 | 5 | Feature, weight, score tests | 4 |
 | 6 | Flag and app message | 5 |
 | 7 | Synthetic pattern frames, metrics, tuning | 3, 6 |
-| 8 | Documentation (D-210, D-201) | 7 |
+| 8 | Documentation (D-210, D-213) | 7 |
 
 ---
 
 ## 3. Decisions
 
 1. **Format sizes:** the nominal table of A.3 is used. A per-roll field for the image area size is not in scope.
-2. **Neutral relief:** the start value is 0.5. The synthetic tests of B.7 set the final value: lower it if black-and-white polka dots on color film still pass, raise it if neutral dust in a regular-looking group is lost.
+2. **Neutral relief:** the start value is 0.5. The synthetic tests of B.7 set the final value: lower it if black-and-white polka dots on color film still pass, raise it if neutral dust in a regular-looking group is lost. The final value is 0, so the code has no relief (D-213).
 3. **Not in scope:** changes to the sharpness feature `f_s` and a width limit for line regions. The current behavior stays.
 
 There are no open questions.

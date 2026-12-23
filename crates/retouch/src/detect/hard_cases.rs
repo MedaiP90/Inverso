@@ -155,9 +155,7 @@ impl SpotPattern {
                 if group.len() <= params.pattern_min_neighbors {
                     return None;
                 }
-                let spacing: Option<Vec<f32>> =
-                    group.iter().map(|&member| nearest[member]).collect();
-                (variation(&spacing?) < params.pattern_spacing_cv_max).then_some(group)
+                regular_members(&group, &nearest, params)
             })
             .collect();
         let members = regular_groups
@@ -238,16 +236,30 @@ impl<'a> SpotGrid<'a> {
     }
 }
 
-/// Coefficient of variation: the standard deviation over the mean.
-fn variation(values: &[f32]) -> f32 {
-    let count = values.len() as f32;
-    let mean = values.iter().sum::<f32>() / count;
-    let variance = values
+/// The spots of `group` with about the median spacing of the group, or
+/// `None` if they are too few for a pattern. `nearest` has the distance of
+/// each spot to its nearest similar neighbor.
+///
+/// Dust on a pattern joins the groups of the spots around it. The median
+/// keeps such a group regular, and the dust itself has another spacing, so
+/// it does not become a member.
+fn regular_members(
+    group: &[usize],
+    nearest: &[Option<f32>],
+    params: &DetectParams,
+) -> Option<Vec<usize>> {
+    let spacing: Option<Vec<f32>> = group.iter().map(|&member| nearest[member]).collect();
+    let spacing = spacing?;
+    let median = median_of(&mut spacing.clone())?;
+    let tolerance = params.pattern_spacing_tolerance * median;
+    let regular: Vec<usize> = group
         .iter()
-        .map(|value| (value - mean).powi(2))
-        .sum::<f32>()
-        / count;
-    variance.sqrt() / mean
+        .zip(&spacing)
+        .filter(|(_, distance)| (*distance - median).abs() <= tolerance)
+        .map(|(member, _)| *member)
+        .collect();
+    let needed = params.pattern_regular_share * group.len() as f32;
+    (regular.len() as f32 >= needed).then_some(regular)
 }
 
 /// Removes each group of parallel hairs of a similar length that are near
@@ -372,8 +384,7 @@ mod tests {
 
     #[test]
     fn dots_at_random_positions_are_not_a_pattern() {
-        // Some random sets are regular by chance. This seed is far from the
-        // limit: its lowest variation is about 0.5.
+        // Some random sets are regular by chance, but not this seed.
         let mut random = Random::new(7);
         let mut position = || (random.uniform() * 240.0) as u32;
         let spots: Vec<Component> = (0..25)
@@ -385,8 +396,8 @@ mod tests {
     #[test]
     fn dots_of_another_size_are_not_similar_neighbors() {
         // Dots of the same size also make a regular grid, on the diagonals.
-        // At this spacing they are farther apart than the search radius.
-        let spacing = 150;
+        // At this spacing, too few of them are in the search radius.
+        let spacing = 105;
         let mut spots = dot_grid(5, 5, spacing);
         assert_eq!(members_of(&spots).len(), 25);
         for (k, spot) in spots.iter_mut().enumerate().skip(1).step_by(2) {
@@ -405,12 +416,22 @@ mod tests {
     #[test]
     fn dots_nearer_than_the_smallest_gap_are_not_counted() {
         let fragments = |spacing: u32| -> Vec<Component> {
-            (0..4u32)
-                .map(|k| dot(k % 2 * spacing, k / 2 * spacing, 4, 4))
+            (0..9u32)
+                .map(|k| dot(k % 3 * spacing, k / 3 * spacing, 4, 4))
                 .collect()
         };
         assert_eq!(members_of(&fragments(8)), []);
-        assert_eq!(members_of(&fragments(60)), [0, 1, 2, 3]);
+        assert_eq!(members_of(&fragments(60)), (0..9).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_similar_speck_between_the_dots_is_not_a_pattern_member() {
+        let mut spots = dot_grid(6, 6, 60);
+        spots.push(dot(150, 150, DOT_SIDE, DOT_SIDE));
+        let members = members_of(&spots);
+        assert!(!members.contains(&36), "{members:?}");
+        // The four dots around the speck lose their regular spacing.
+        assert_eq!(members.len(), 32);
     }
 
     /// Horizontal hair of 300 × 10 px at row `top`.

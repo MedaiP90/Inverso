@@ -130,9 +130,12 @@ pub(crate) struct DetectParams {
     pub pattern_peak_ratio: RangeInclusive<f32>,
     /// Smallest number of similar neighbors of a spot in a pattern.
     pub pattern_min_neighbors: usize,
-    /// The spacing of a group is regular below this coefficient of
-    /// variation. A grid has about 0.1, random points about 0.5.
-    pub pattern_spacing_cv_max: f32,
+    /// Largest difference between the spacing of a spot and the median
+    /// spacing of its group, as a part of the median, in a pattern.
+    pub pattern_spacing_tolerance: f32,
+    /// Part of a group that must have the median spacing in a pattern. It
+    /// is almost all of a grid, but only about 0.15 of random points.
+    pub pattern_regular_share: f32,
     /// Part of the scored regions that must fail because of texture to
     /// flag a frame with high texture.
     pub high_texture_fraction: f32,
@@ -200,8 +203,9 @@ impl Default for DetectParams {
             pattern_min_gap_px: 12.0,
             pattern_area_ratio: 0.6..=1.65,
             pattern_peak_ratio: 0.7..=1.45,
-            pattern_min_neighbors: 3,
-            pattern_spacing_cv_max: 0.25,
+            pattern_min_neighbors: 8,
+            pattern_spacing_tolerance: 0.1,
+            pattern_regular_share: 0.8,
             high_texture_fraction: 0.4,
             trace_step_px: 32.0,
             trace_segment_px: 64.0,
@@ -216,6 +220,16 @@ impl Default for DetectParams {
 }
 
 impl DetectParams {
+    /// The default parameters with the rule for repeated spots off: no spot
+    /// has enough neighbors.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub(crate) fn without_pattern_rule() -> Self {
+        Self {
+            pattern_min_neighbors: usize::MAX,
+            ..Self::default()
+        }
+    }
+
     /// Side of the noise blocks at `scale`.
     pub(crate) fn scaled_noise_block(&self, scale: f32) -> usize {
         scaled_px(self.noise_block_px as f32, scale).max(MIN_NOISE_BLOCK_PX)

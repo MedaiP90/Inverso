@@ -24,12 +24,10 @@ const BW_SOFT_DETAIL_SHARPNESS: f32 = 6.0;
 const BW_SHARP_EDGE: f32 = 0.5;
 /// Bias added to dust in a star field cell.
 const STAR_FIELD_BIAS: f32 = 1.5;
-/// Score loss of dust that is a pattern member.
-const PATTERN_WEIGHT: f32 = 3.0;
-/// Share of the pattern loss that a fully neutral spot does not get. Dust
-/// is neutral and colored fabric dots are not, but black-and-white dots are
-/// also almost neutral, so a part of the loss stays.
-const PATTERN_NEUTRAL_RELIEF: f32 = 0.5;
+/// Score loss of dust that is a pattern member. Sharp B&W dots and neutral
+/// dots on color film need this much to fail. The neutrality does not make
+/// it smaller, because black-and-white dots are as neutral as dust.
+const PATTERN_WEIGHT: f32 = 6.0;
 
 /// Weights, bias and contrast gate of one class.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -164,7 +162,6 @@ impl ScoreRule {
         if features.contrast < w.gate {
             return None;
         }
-        let pattern_relief = 1.0 - PATTERN_NEUTRAL_RELIEF * features.neutrality.unwrap_or(0.0);
         let sum = w.contrast * features.contrast
             + w.neutrality * features.neutrality.unwrap_or(0.0)
             + w.isolation * features.isolation
@@ -175,7 +172,7 @@ impl ScoreRule {
             + w.ridge * features.ridge
             - w.texture * features.texture
             - w.context * features.context
-            - w.pattern * features.pattern * pattern_relief
+            - w.pattern * features.pattern
             - w.bias;
         Some(1.0 / (1.0 + (-sum).exp()))
     }
@@ -303,19 +300,19 @@ mod tests {
     #[test]
     fn colored_pattern_member_gets_the_full_loss() {
         let loss = pattern_loss(DefectClass::Dust, FilmType::C41, Some(0.0));
-        assert_close(loss, 3.0);
+        assert_close(loss, 6.0);
     }
 
     #[test]
-    fn neutral_pattern_member_gets_half_of_the_loss() {
+    fn neutral_pattern_member_gets_the_full_loss() {
         let loss = pattern_loss(DefectClass::Dust, FilmType::C41, Some(1.0));
-        assert_close(loss, 1.5);
+        assert_close(loss, 6.0);
     }
 
     #[test]
     fn bw_pattern_member_gets_the_full_loss() {
         let loss = pattern_loss(DefectClass::Dust, FilmType::Bw, None);
-        assert_close(loss, 3.0);
+        assert_close(loss, 6.0);
     }
 
     #[test]

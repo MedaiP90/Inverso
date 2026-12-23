@@ -63,7 +63,18 @@ pub struct DetectInput<'a> {
 
 /// Finds the dust, hairs and scratches of one frame (design sections 6, 7).
 pub fn detect_defects(input: &DetectInput<'_>) -> DefectMap {
-    match Detection::run(input, &DetectParams::default()) {
+    detect_with_params(input, &DetectParams::default())
+}
+
+/// [`detect_defects`] without the rule for repeated spots, to measure what
+/// the rule changes.
+#[cfg(feature = "test-utils")]
+pub fn detect_defects_without_pattern_rule(input: &DetectInput<'_>) -> DefectMap {
+    detect_with_params(input, &DetectParams::without_pattern_rule())
+}
+
+fn detect_with_params(input: &DetectInput<'_>, params: &DetectParams) -> DefectMap {
+    match Detection::run(input, params) {
         Some(detection) => detection.into_map(),
         None => DefectMap::new(
             input.image.width(),

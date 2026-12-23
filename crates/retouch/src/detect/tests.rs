@@ -31,6 +31,12 @@ struct Dust {
 }
 
 impl Dust {
+    /// Fast test that skips the pixels far from the blob.
+    fn reaches(&self, x: f32, y: f32) -> bool {
+        let reach = 1.2 * self.radius + 1.0;
+        (self.x - x).abs() < reach && (self.y - y).abs() < reach
+    }
+
     fn coverage(&self, x: f32, y: f32) -> f32 {
         let (dx, dy) = (x - self.x, y - self.y);
         let lobes = 1.0 + 0.2 * (3.0 * dy.atan2(dx) + self.radius).sin();
@@ -160,10 +166,7 @@ impl Frame {
             let dust: f32 = self
                 .dust
                 .iter()
-                .filter(|d| {
-                    let reach = 1.2 * d.radius + 1.0;
-                    (d.x - px).abs() < reach && (d.y - py).abs() < reach
-                })
+                .filter(|d| d.reaches(px, py))
                 .map(|d| d.delta * d.coverage(px, py))
                 .fold(0.0, f32::max);
             scene + dust + lines[y * WIDTH + x] + 0.012 * random.gaussian()
@@ -534,4 +537,221 @@ fn debug_images_are_written() {
         "P6\n200 160\n255\n".len() + 200 * 160 * 3
     );
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Side of the frames with a pattern.
+const PATTERN_SIDE: usize = 900;
+/// Distance between two spots of a pattern.
+const PATTERN_SPACING: usize = 60;
+/// Distance along a row between two parallel lines of the mesh.
+const MESH_LINE_SPACING: usize = 90;
+/// Density share of each channel for neutral dots and for colored dots.
+const NEUTRAL: [f32; 3] = [1.0; 3];
+const COLORED: [f32; 3] = [0.1, 1.0, 0.1];
+
+/// Flat frame with grain, a pattern of spots and random neutral dust.
+struct PatternScene {
+    pattern: Vec<Dust>,
+    pattern_color: [f32; 3],
+    /// Density of the lines through the pattern spots, for a mesh.
+    line_delta: f32,
+    dust: Vec<Dust>,
+}
+
+impl PatternScene {
+    /// A patch of 8 × 8 equal dots, with dust in and around it.
+    fn polka_dots(pattern_color: [f32; 3]) -> Self {
+        let pattern = square_grid(8, 5.0, 0.8);
+        let dust = scattered_dust(20, (3.0, 8.0), (0.4, 1.4), &pattern);
+        Self {
+            pattern,
+            pattern_color,
+            line_delta: 0.0,
+            dust,
+        }
+    }
+
+    /// Dense dust of a similar size and contrast, without a pattern.
+    fn dense_dust() -> Self {
+        Self {
+            pattern: Vec::new(),
+            pattern_color: NEUTRAL,
+            line_delta: 0.0,
+            dust: scattered_dust(100, (4.0, 6.0), (0.5, 0.8), &[]),
+        }
+    }
+
+    /// Thin diagonal lines with a small knot at each crossing. Stronger
+    /// lines are line regions for the detector, and the knots a part of them.
+    fn mesh() -> Self {
+        const COUNT: usize = PATTERN_SIDE / MESH_LINE_SPACING;
+        let step = MESH_LINE_SPACING as f32 / 2.0;
+        let pattern = (0..4 * COUNT * COUNT)
+            .map(|k| (k % (2 * COUNT), k / (2 * COUNT)))
+            .filter(|(column, row)| (column + row) % 2 == 0)
+            .map(|(column, row)| Dust {
+                x: step * column as f32,
+                y: step * row as f32,
+                radius: 4.0,
+                delta: 0.6,
+            })
+            .filter(|knot| knot.x > 10.0 && knot.y > 10.0)
+            .collect();
+        Self {
+            pattern,
+            pattern_color: NEUTRAL,
+            line_delta: 0.01,
+            dust: Vec::new(),
+        }
+    }
+
+    fn image(&self) -> LinearImage {
+        let mut random = Random::new(5);
+        negative(PATTERN_SIDE, PATTERN_SIDE, &base(), |x, y, c| {
+            let pattern = self.pattern_color[c] * density_of(&self.pattern, x, y);
+            let diagonals = [x + y, x + PATTERN_SIDE - y];
+            let on_line = diagonals.iter().any(|at| at % MESH_LINE_SPACING < 2);
+            let line = if on_line { self.line_delta } else { 0.0 };
+            0.7 + pattern.max(line).max(density_of(&self.dust, x, y)) + 0.012 * random.gaussian()
+        })
+    }
+
+    /// Runs the detector on `film_type` with and without the pattern rule.
+    fn detect(&self, film_type: FilmType) -> PatternResult {
+        let image = self.image();
+        let input = DetectInput {
+            image: &image,
+            film_base: &base(),
+            film_type,
+            film_axis: FilmAxis::Horizontal,
+            scale: scan_scale(),
+            settings: &DefectSettings::default(),
+        };
+        let without_rule = detect_with_params(&input, &DetectParams::without_pattern_rule());
+        let with_rule = detect_defects(&input);
+        PatternResult {
+            pattern: accepted_share(&self.pattern, &with_rule),
+            pattern_without_rule: accepted_share(&self.pattern, &without_rule),
+            dust: accepted_share(&self.dust, &with_rule),
+            dust_without_rule: accepted_share(&self.dust, &without_rule),
+        }
+    }
+}
+
+/// Accepted share of the pattern spots and of the dust in one scene.
+#[derive(Debug)]
+struct PatternResult {
+    pattern: f32,
+    pattern_without_rule: f32,
+    dust: f32,
+    dust_without_rule: f32,
+}
+
+impl PatternResult {
+    /// The detector accepts the pattern without the rule and rejects it with
+    /// the rule. A dot next to a dust speck has no regular spacing and can
+    /// stay, so a few accepted dots are correct.
+    #[track_caller]
+    fn assert_pattern_is_rejected(&self) {
+        const MAX_ACCEPTED: f32 = 0.15;
+        assert!(self.pattern_without_rule > 0.9, "{self:?}");
+        assert!(self.pattern <= MAX_ACCEPTED, "{self:?}");
+    }
+
+    /// The rule loses at most the share `max_loss` of the dust.
+    #[track_caller]
+    fn assert_dust_is_kept(&self, max_loss: f32) {
+        assert!(self.dust_without_rule >= 0.95, "{self:?}");
+        assert!(self.dust >= self.dust_without_rule - max_loss, "{self:?}");
+    }
+}
+
+/// Share of the `spots` that a dust region of `map` holds.
+fn accepted_share(spots: &[Dust], map: &DefectMap) -> f32 {
+    let centers: Vec<_> = spots.iter().map(|s| (s.x as usize, s.y as usize)).collect();
+    found(map, DefectClass::Dust, &centers) as f32 / spots.len().max(1) as f32
+}
+
+/// `count` × `count` equal spots in a square grid.
+fn square_grid(count: usize, radius: f32, delta: f32) -> Vec<Dust> {
+    (0..count * count)
+        .map(|k| Dust {
+            x: (PATTERN_SPACING * (k % count + 1)) as f32,
+            y: (PATTERN_SPACING * (k / count + 1)) as f32,
+            radius,
+            delta,
+        })
+        .collect()
+}
+
+/// Random dust that does not touch other dust or the `taken` spots.
+fn scattered_dust(
+    count: usize,
+    radius: (f32, f32),
+    delta: (f32, f32),
+    taken: &[Dust],
+) -> Vec<Dust> {
+    const FREE_PX: f32 = 24.0;
+    let mut random = Random::new(7);
+    let mut between = |(low, high): (f32, f32)| low + (high - low) * random.uniform();
+    let place = (20.0, PATTERN_SIDE as f32 - 20.0);
+    let mut dust: Vec<Dust> = Vec::new();
+    while dust.len() < count {
+        let speck = Dust {
+            x: between(place),
+            y: between(place),
+            radius: between(radius),
+            delta: between(delta),
+        };
+        let is_near = |other: &Dust| (other.x - speck.x).hypot(other.y - speck.y) < FREE_PX;
+        if !taken.iter().chain(&dust).any(is_near) {
+            dust.push(speck);
+        }
+    }
+    dust
+}
+
+fn density_of(spots: &[Dust], x: usize, y: usize) -> f32 {
+    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+    spots
+        .iter()
+        .filter(|spot| spot.reaches(px, py))
+        .map(|spot| spot.delta * spot.coverage(px, py))
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn colored_dots_are_rejected_and_neutral_dust_is_kept() {
+    let result = PatternScene::polka_dots(COLORED).detect(FilmType::C41);
+    result.assert_pattern_is_rejected();
+    result.assert_dust_is_kept(0.0);
+}
+
+#[test]
+fn neutral_dots_on_color_film_are_rejected_and_dust_is_kept() {
+    let result = PatternScene::polka_dots(NEUTRAL).detect(FilmType::C41);
+    result.assert_pattern_is_rejected();
+    result.assert_dust_is_kept(0.0);
+}
+
+#[test]
+fn gray_dots_on_black_and_white_are_rejected_and_dust_is_kept() {
+    let result = PatternScene::polka_dots(NEUTRAL).detect(FilmType::Bw);
+    result.assert_pattern_is_rejected();
+    result.assert_dust_is_kept(0.0);
+}
+
+#[test]
+fn dense_dust_of_a_similar_size_is_kept() {
+    for film_type in [FilmType::C41, FilmType::Bw] {
+        let result = PatternScene::dense_dust().detect(film_type);
+        result.assert_dust_is_kept(0.02);
+    }
+}
+
+#[test]
+fn the_crossings_of_a_mesh_are_not_dust() {
+    let result = PatternScene::mesh().detect(FilmType::Bw);
+    assert!(result.pattern_without_rule > 0.9, "{result:?}");
+    assert_eq!(result.pattern, 0.0, "{result:?}");
 }

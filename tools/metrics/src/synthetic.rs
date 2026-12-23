@@ -5,8 +5,14 @@
 //! that is scaled down, the defects keep their size in mm; the optics blur
 //! keeps its size in pixels, as in a real scan of a larger format.
 
+mod pattern;
+
+use std::ops::Range;
+
 use inverso_core::{CHANNELS, LinearImage, downscale};
 use inverso_engine::FilmAxis;
+
+pub use pattern::{PatternCase, PatternFrame};
 
 /// Defects of each kind on one tile.
 const DUST_PER_TILE: usize = 10;
@@ -126,6 +132,12 @@ impl Random {
     fn range(&mut self, low: f32, high: f32) -> f32 {
         let unit = (self.next() >> 40) as f32 / (1u64 << 24) as f32;
         low + (high - low) * unit
+    }
+
+    /// Standard normal value (Box-Muller).
+    fn gaussian(&mut self) -> f32 {
+        let radius = (-2.0 * self.range(f32::MIN_POSITIVE, 1.0).ln()).sqrt();
+        radius * self.range(0.0, std::f32::consts::TAU).cos()
     }
 
     fn chance(&mut self, probability: f32) -> bool {
@@ -363,12 +375,8 @@ pub fn paint(
     ratio: f32,
     seed: u64,
 ) -> (LinearImage, Vec<Defect>) {
-    let size = (tile.width(), tile.height());
-    let canvas = Canvas { size, ratio };
     let mut random = Random::new(seed);
-    let mut data = tile.clone().into_data();
-    let mut placed: Vec<[f32; 4]> = Vec::new();
-    let mut defects = Vec::new();
+    let mut painter = Painter::new(tile, film_base, ratio, SPACING_PX);
     let plan = [
         (Kind::Dust, DUST_PER_TILE),
         (Kind::Hair, HAIRS_PER_TILE),
@@ -377,39 +385,88 @@ pub fn paint(
     ];
     for (kind, count) in plan {
         for _ in 0..count {
-            for _ in 0..PLACE_TRIES {
-                let Some(shape) = Shape::random(kind, &mut random, canvas, axis) else {
-                    continue;
-                };
-                let spaced = shape.stamp.spaced_box(SPACING_PX * ratio);
-                if placed.iter().any(|other| overlaps(other, &spaced)) {
-                    continue;
-                }
-                let seen = shape.stamp.blurred(size);
-                let pixels = seen.truth();
-                if pixels.is_empty() {
-                    continue;
-                }
-                let before = data.clone();
-                seen.apply(&mut data, size.0, shape.delta, film_base);
-                for side in &shape.side_lines {
-                    side.0
-                        .blurred(size)
-                        .apply(&mut data, size.0, side.1, film_base);
-                }
-                placed.push(spaced);
-                defects.push(Defect {
-                    kind,
-                    delta_d: painted_delta(&before, &data, &pixels, size.0),
-                    width_px: shape.width_px,
-                    pixels,
-                });
+            painter.place(kind, |canvas| {
+                Shape::random(kind, &mut random, canvas, axis)
+            });
+        }
+    }
+    painter.finish()
+}
+
+/// A tile while it gets its defects.
+struct Painter {
+    canvas: Canvas,
+    data: Vec<f32>,
+    film_base: [f32; CHANNELS],
+    /// Free space around each defect, in pixels of the original scan.
+    spacing: f32,
+    /// Boxes of the defects with their free space.
+    placed: Vec<[f32; 4]>,
+    defects: Vec<Defect>,
+}
+
+impl Painter {
+    fn new(tile: &LinearImage, film_base: [f32; CHANNELS], ratio: f32, spacing: f32) -> Self {
+        Self {
+            canvas: Canvas {
+                size: (tile.width(), tile.height()),
+                ratio,
+            },
+            data: tile.clone().into_data(),
+            film_base,
+            spacing,
+            placed: Vec::new(),
+            defects: Vec::new(),
+        }
+    }
+
+    /// Paints the first shape of `next_shape` that has enough free space.
+    /// After too many tries, it paints nothing.
+    fn place(&mut self, kind: Kind, mut next_shape: impl FnMut(Canvas) -> Option<Shape>) {
+        for _ in 0..PLACE_TRIES {
+            if let Some(shape) = next_shape(self.canvas)
+                && self.paint(kind, &shape)
+            {
                 break;
             }
         }
     }
-    let image = LinearImage::try_new(size.0, size.1, data).expect("same size as the tile");
-    (image, defects)
+
+    /// Paints `shape`, or returns `false` if it has no free space or no
+    /// pixel on the tile.
+    fn paint(&mut self, kind: Kind, shape: &Shape) -> bool {
+        let size = self.canvas.size;
+        let spaced = shape.stamp.spaced_box(self.spacing * self.canvas.ratio);
+        if self.placed.iter().any(|other| overlaps(other, &spaced)) {
+            return false;
+        }
+        let seen = shape.stamp.blurred(size);
+        let pixels = seen.truth();
+        if pixels.is_empty() {
+            return false;
+        }
+        let before = self.data.clone();
+        seen.apply(&mut self.data, size.0, shape.delta, self.film_base);
+        for (stamp, delta) in &shape.side_lines {
+            stamp
+                .blurred(size)
+                .apply(&mut self.data, size.0, *delta, self.film_base);
+        }
+        self.placed.push(spaced);
+        self.defects.push(Defect {
+            kind,
+            delta_d: painted_delta(&before, &self.data, &pixels, size.0),
+            width_px: shape.width_px,
+            pixels,
+        });
+        true
+    }
+
+    fn finish(self) -> (LinearImage, Vec<Defect>) {
+        let (width, height) = self.canvas.size;
+        let image = LinearImage::try_new(width, height, self.data).expect("same size as the tile");
+        (image, self.defects)
+    }
 }
 
 /// Mean over `pixels` of the largest density change of a channel between
@@ -458,7 +515,18 @@ impl Shape {
     /// An irregular blob of 2 to 15 px with a soft edge of 1 px and a
     /// neutral density rise of 0.1 to 1.5.
     fn dust(random: &mut Random, canvas: Canvas) -> Option<Self> {
-        let original_radius = random.range(1.0, 7.5);
+        Self::blob(random, canvas, 1.0..7.5, 0.1..1.5)
+    }
+
+    /// An irregular neutral blob with a radius and a density rise in the
+    /// given ranges.
+    fn blob(
+        random: &mut Random,
+        canvas: Canvas,
+        radius: Range<f32>,
+        delta: Range<f32>,
+    ) -> Option<Self> {
+        let original_radius = random.range(radius.start, radius.end);
         let radius = original_radius * canvas.ratio;
         let (cx, cy) = (
             random.range(0.0, canvas.size.0 as f32),
@@ -488,7 +556,7 @@ impl Shape {
                     + harmonics[1].0 * (3.0 * angle + harmonics[1].1).sin());
             (edge - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0.0, 1.0)
         });
-        let delta = random.range(0.1, 1.5);
+        let delta = random.range(delta.start, delta.end);
         Some(Self {
             stamp,
             delta: [delta; CHANNELS],
