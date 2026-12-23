@@ -180,7 +180,7 @@ inverso-cli print ./photos --film kodak_ektar_100 --color-space display-p3 --out
 | `--exposure <stops>` | Exposure of the film, −3 to 3. Positive is brighter. |
 | `--temperature <value>`, `--tint <value>` | White balance, −1 to 1. Positive is warmer, or more magenta. |
 | `--print-exposure <stops>` | Exposure of the print, −2 to 2. Positive is brighter. |
-| `--filter-magenta <value>`, `--filter-yellow <value>` | Filters of the enlarger, −30 to 30. More magenta makes the print greener, and more yellow makes it bluer. |
+| `--filter-magenta <value>`, `--filter-yellow <value>` | Color filters of the print in CC, −30 to 30. Positive is more magenta, or more yellow. Negative is greener, or bluer. |
 | `--film-format <format>` | `35mm`, `6x45`, `6x6`, `6x7`, or `6x9`. A larger film has smaller grain. |
 | `--grain <amount>`, `--halation <amount>` | Amount of the effect: 0 is none, 1 is normal, 2 is double. |
 

@@ -22,9 +22,11 @@ pub struct PrintSettings {
     /// Exposure of the print in stops; positive is brighter. This is the
     /// opposite of a darkroom, where more light makes the paper darker.
     pub print_exposure: f32,
-    /// Magenta filter of the enlarger, added to the neutral value.
+    /// Green-magenta balance of the print in CC (100 CC = density 1.0);
+    /// positive is more magenta. This is the opposite of a darkroom, where
+    /// more magenta filter makes the print greener.
     pub filter_magenta: f32,
-    /// Yellow filter of the enlarger, added to the neutral value.
+    /// Blue-yellow balance of the print in CC; positive is more yellow.
     pub filter_yellow: f32,
     /// Amount of grain: 0.0 is none, 1.0 is the amount of the real film.
     pub grain: f32,
@@ -37,9 +39,10 @@ impl PrintSettings {
     pub const EXPOSURE_RANGE: (f32, f32) = (-3.0, 3.0);
     /// Smallest and largest print exposure in stops.
     pub const PRINT_EXPOSURE_RANGE: (f32, f32) = (-2.0, 2.0);
-    // shortcut: a temporary range, set the final one after the user looks at test prints.
-    /// Smallest and largest value of the two enlarger filters.
+    /// Smallest and largest value of the two print filters in CC.
     pub const FILTER_RANGE: (f32, f32) = (-30.0, 30.0);
+    /// Step of the controls for the two print filters in CC.
+    pub const FILTER_STEP: f32 = 1.0;
     /// Smallest and largest amount of grain or halation.
     pub const EFFECT_RANGE: (f32, f32) = (0.0, 2.0);
 }

@@ -112,16 +112,16 @@ pub struct PrintArgs {
     )]
     pub print_exposure: f32,
 
-    /// Magenta filter of the enlarger, -30 to 30. Positive makes the print
-    /// greener. It has no effect on a slide film.
+    /// Magenta filter of the print in CC, -30 (greener) to 30 (more
+    /// magenta). It has no effect on a slide film.
     #[arg(
         long, value_name = "VALUE", default_value = "0", allow_negative_numbers = true,
         value_parser = |text: &str| parse_in_range(text, PrintSettings::FILTER_RANGE)
     )]
     pub filter_magenta: f32,
 
-    /// Yellow filter of the enlarger, -30 to 30. Positive makes the print
-    /// bluer. It has no effect on a slide film.
+    /// Yellow filter of the print in CC, -30 (bluer) to 30 (more yellow).
+    /// It has no effect on a slide film.
     #[arg(
         long, value_name = "VALUE", default_value = "0", allow_negative_numbers = true,
         value_parser = |text: &str| parse_in_range(text, PrintSettings::FILTER_RANGE)

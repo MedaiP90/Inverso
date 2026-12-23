@@ -279,12 +279,14 @@ This list is a proposal from the usual purpose of each film. Change it after you
 | Film | White balance: temperature and tint | As in the roll workflow | As shot |
 | Print | Paper | 9 materials | From the film |
 | Print | Print exposure | −2 to +2 stops | 0 |
-| Print | Magenta filter, yellow filter | To define in M11-05 | 0 |
+| Print | Magenta filter, yellow filter | −30 to +30 CC, step 1 | 0 |
 | Effects | Film format | 35mm, 6x4.5, 6x6, 6x7, 6x9 | 35mm |
 | Effects | Grain | 0 to 200% | 100% |
 | Effects | Halation | 0 to 200% | 100% |
 
 The film format changes the size of the grain and the halation in the image.
+
+The controls work as in a normal photo editor, not as in a darkroom. A positive value gives more of what the name says: a brighter, warmer, more magenta, or more yellow print.
 
 ---
 

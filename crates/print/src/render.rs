@@ -100,7 +100,7 @@ pub(crate) mod tests {
     use inverso_core::color::SRGB_TO_XYZ;
 
     use super::*;
-    use crate::films;
+    use crate::{films, papers};
 
     /// Linear value of mid-gray in the engine.
     pub(crate) const MID_GRAY: f32 = 0.184;
@@ -149,6 +149,15 @@ pub(crate) mod tests {
         (0..levels.len())
             .map(|x| picture.pixel(x, 0).unwrap())
             .collect()
+    }
+
+    /// The linear picture of one gray pixel for each level, before the
+    /// limits of the output encoding.
+    fn engine_output(settings: &PrintSettings, levels: &[f32]) -> LinearImage {
+        let data = levels.iter().flat_map(|level| [*level; 3]).collect();
+        let light = LinearImage::try_new(levels.len(), 1, data).unwrap();
+        let printer = Printer::new(settings, &COLORS_ONLY).unwrap();
+        printer.simulation.run(light).unwrap()
     }
 
     fn print(settings: &PrintSettings, output: &PrintOutput, photo: CameraImage) -> LinearImage {
@@ -329,8 +338,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn each_filter_changes_the_print() {
-        let normal = print_grays(&PrintSettings::default(), &[MID_GRAY])[0];
+    fn a_positive_filter_gives_its_own_color() {
+        let [normal] = print_grays(&PrintSettings::default(), &[MID_GRAY])[..] else {
+            panic!("one gray gives one pixel");
+        };
         let magenta = PrintSettings {
             filter_magenta: 20.0,
             ..PrintSettings::default()
@@ -339,12 +350,42 @@ pub(crate) mod tests {
             filter_yellow: 20.0,
             ..PrintSettings::default()
         };
-        // On a negative print, a magenta filter gives green and a yellow filter gives blue.
+        // Magenta is the opposite of green, and yellow is the opposite of blue.
         let [_, green, _] = print_grays(&magenta, &[MID_GRAY])[0];
         let [_, _, blue] = print_grays(&yellow, &[MID_GRAY])[0];
 
-        assert!(green > normal[1] + 0.02, "{green}, {normal:?}");
-        assert!(blue > normal[2] + 0.02, "{blue}, {normal:?}");
+        assert!(green < normal[1] - 0.02, "{green}, {normal:?}");
+        assert!(blue < normal[2] - 0.02, "{blue}, {normal:?}");
+    }
+
+    #[test]
+    fn filters_at_the_ends_of_the_range_give_finite_values() {
+        let (min, max) = PrintSettings::FILTER_RANGE;
+        // Black, mid-gray, and light far above white.
+        let levels = [0.0, MID_GRAY / 64.0, MID_GRAY, MID_GRAY * 64.0];
+        films()
+            .par_iter()
+            .filter(|film| default_paper(film).is_some())
+            .flat_map(|film| papers().par_iter().map(move |paper| (film, paper)))
+            .for_each(|(film, paper)| {
+                // The most and the least light that the filters can give.
+                for filter in [min, max] {
+                    let settings = PrintSettings {
+                        paper: Some(paper.id().into()),
+                        filter_magenta: filter,
+                        filter_yellow: filter,
+                        ..on_film(film.id())
+                    };
+                    // The output encoding would hide an infinite value.
+                    let output = engine_output(&settings, &levels);
+                    assert!(
+                        output.data().iter().all(|value| value.is_finite()),
+                        "{} on {}, filters {filter}: {output:?}",
+                        film.name(),
+                        paper.name()
+                    );
+                }
+            });
     }
 
     #[test]

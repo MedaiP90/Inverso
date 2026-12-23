@@ -27,8 +27,10 @@ pub(crate) fn runtime_params(
     params.camera.film_format_mm = output.film_long_side_mm;
     // A higher factor of the engine makes the print darker, as in a darkroom.
     params.enlarger.print_exposure = (-settings.print_exposure).exp2();
-    params.enlarger.m_filter_shift = settings.filter_magenta;
-    params.enlarger.y_filter_shift = settings.filter_yellow;
+    // The engine has the filters of an enlarger: on a negative print, more
+    // filter gives the opposite color.
+    params.enlarger.m_filter_shift = -settings.filter_magenta;
+    params.enlarger.y_filter_shift = -settings.filter_yellow;
     params.settings.use_enlarger_lut = true;
     params.settings.use_scanner_lut = true;
     params.settings.lut_resolution = TABLE_POINTS;
