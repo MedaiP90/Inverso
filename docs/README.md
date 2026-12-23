@@ -405,7 +405,7 @@ Plan: [inverso-scale-and-pattern-plan.md](inverso-scale-and-pattern-plan.md). M1
 Plan: [inverso-color-fringe-plan.md](inverso-color-fringe-plan.md). M11-01, M11-02, and M11-04 do not depend on another prompt.
 
 - [x] [M11-01 Remove "Flip horizontally" from the "New roll" dialog](prompts/m11-color-fringes/01-remove-flip-from-new-roll.md)
-- [ ] [M11-02 Color shift in the crop step](prompts/m11-color-fringes/02-color-shift-in-crop.md)
+- [x] [M11-02 Color shift in the crop step](prompts/m11-color-fringes/02-color-shift-in-crop.md) — `ColorShift` and `crop_with_geometry` in `core`, the same math in `crop_rotate.wgsl`. No caller sets a shift yet (M11-05). Tests ran on Linux only, with a GPU.
 - [ ] [M11-03 Measure the color shift of a roll](prompts/m11-color-fringes/03-measure-color-shift.md)
 - [ ] [M11-04 Fringe rule for purple fringing](prompts/m11-color-fringes/04-fringe-rule.md)
 - [ ] [M11-05 Roll setting, pipeline, and CLI](prompts/m11-color-fringes/05-roll-setting-pipeline-cli.md)

@@ -42,7 +42,10 @@ pub use flat_field::{FlatField, FlatFieldError, MIN_FLAT_DIVISOR};
 pub use image::{CHANNELS, CameraImage, ImageError, LinearImage};
 pub use negative::NegativeParams;
 pub use output::{OutputColorSpace, OutputTransform, TransferCurve};
-pub use resample::{CropGeometry, NormRect, crop_rotate, downscale, orient, orient_pixels};
+pub use resample::{
+    ColorShift, CropGeometry, NormRect, crop_rotate, crop_with_geometry, downscale, orient,
+    orient_pixels,
+};
 pub use robust::{MAD_TO_SIGMA, median_of, robust_sigma};
 pub use slide::{
     MIN_SLIDE_VALUE, SLIDE_BLACK_PERCENTILE, gray_world, levels, log_values, rebase_slide_points,

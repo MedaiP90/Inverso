@@ -10,13 +10,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use inverso_core::color::srgb_encode;
 use inverso_core::test_utils::{ChannelDifference, gradient_positive, synthetic_negative};
 use inverso_core::{
-    CHANNELS, DensityRange, EndPoints, FilmBase, FilmicCurve, LinearImage, NormRect,
-    OutputColorSpace, ToneCurve, crop_rotate,
+    CHANNELS, ColorShift, CropGeometry, DensityRange, EndPoints, FilmBase, FilmicCurve,
+    LinearImage, NormRect, OutputColorSpace, ToneCurve, crop_rotate, crop_with_geometry,
 };
 use inverso_engine::{
     Backend, Engine, EngineError, EngineOptions, ExportJob, ExportReport, ExportSettings,
     FileFormat, FrameError, Progress, RenderSize, Step, ViewPipeline,
 };
+use inverso_gpu::{FrameImage, FrameJob};
 use inverso_io::ExportOptions;
 use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, Orientation, Roll};
 
@@ -1025,4 +1026,48 @@ fn gpu_renders_match_the_cpu_for_every_film_type() {
         }
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// The turned crop with a color shift is the same on the GPU and the CPU,
+/// within the tolerance of the renders. Without a usable GPU the test skips
+/// itself.
+#[test]
+fn gpu_crop_with_a_color_shift_matches_the_cpu() {
+    let Some(gpu) = common::usable_gpu() else {
+        return;
+    };
+    let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
+    let scan = scan(&positive(1.0), &base);
+    let rect = NormRect {
+        x: 0.05,
+        y: 0.1,
+        width: 0.6,
+        height: 0.7,
+    };
+    let plain = CropGeometry::new(scan.width(), scan.height(), rect, 3.0);
+    let shifted = plain.with_color_shift(ColorShift {
+        red: 0.01,
+        blue: -0.008,
+    });
+    let cpu = crop_with_geometry(&scan, &shifted);
+    assert_ne!(cpu, crop_with_geometry(&scan, &plain));
+
+    let gpu = gpu
+        .run(&FrameJob {
+            image: FrameImage::Cpu(&scan),
+            flat_field: None,
+            crop: Some(shifted),
+            conversion: None,
+        })
+        .unwrap();
+
+    let difference = ChannelDifference::between(&cpu, &gpu);
+    println!("{difference:?}");
+    for channel in 0..CHANNELS {
+        assert!(
+            difference.max[channel] <= GPU_MAX_DIFFERENCE
+                && difference.mean[channel] <= GPU_MEAN_DIFFERENCE,
+            "{difference:?}"
+        );
+    }
 }

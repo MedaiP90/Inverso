@@ -14,6 +14,19 @@ pub struct NormRect {
     pub height: f32,
 }
 
+/// Size difference of the red and blue images against the green image, from
+/// the lateral chromatic aberration of the scanning lens. A value of 0.001
+/// moves a point at 1000 px from the scan center by 1 px.
+///
+/// Sign: with the shift `s`, the scan has `C(r) = G(r · (1 + s))`, where `r`
+/// is the vector from the scan center. The corrected channel is
+/// `C'(r) = C(r · (1 − s))`. Green never moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ColorShift {
+    pub red: f32,
+    pub blue: f32,
+}
+
 /// Downscales so that the long side becomes `long_side`. The aspect ratio stays.
 ///
 /// Each output pixel is the mean of the source area that it covers, so the
@@ -36,7 +49,14 @@ pub fn downscale(image: &LinearImage, long_side: usize) -> LinearImage {
 /// source take the value of the nearest edge.
 pub fn crop_rotate(image: &LinearImage, rect: NormRect, angle_deg: f32) -> LinearImage {
     let crop = CropGeometry::new(image.width(), image.height(), rect, angle_deg);
+    crop_with_geometry(image, &crop)
+}
+
+/// The same crop as [`crop_rotate`], with a geometry made for the size of
+/// `image`. It also corrects the [`ColorShift`] of the geometry.
+pub fn crop_with_geometry(image: &LinearImage, crop: &CropGeometry) -> LinearImage {
     let (width, height) = (crop.width, crop.height);
+    let has_shift = crop.color_shift != ColorShift::default();
     let row_len = width * CHANNELS;
 
     let mut data = vec![0.0; row_len * height];
@@ -48,6 +68,12 @@ pub fn crop_rotate(image: &LinearImage, rect: NormRect, angle_deg: f32) -> Linea
                 let local_x = column as f32 + 0.5 - width as f32 / 2.0;
                 let (x, y) = crop.source_position(local_x, local_y);
                 *pixel = image.sample_bilinear(x, y);
+                if has_shift {
+                    let (red_x, red_y) = crop.shifted_position(x, y, crop.color_shift.red);
+                    let (blue_x, blue_y) = crop.shifted_position(x, y, crop.color_shift.blue);
+                    pixel[0] = image.sample_bilinear(red_x, red_y)[0];
+                    pixel[2] = image.sample_bilinear(blue_x, blue_y)[2];
+                }
             }
         });
 
@@ -56,7 +82,8 @@ pub fn crop_rotate(image: &LinearImage, rect: NormRect, angle_deg: f32) -> Linea
 }
 
 /// The pixel geometry of [`crop_rotate`] for a source image of a given
-/// size: the output size and the turn around the crop center.
+/// size: the output size, the turn around the crop center, and the color
+/// shift around the source center.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CropGeometry {
     /// Output size in pixels, at least 1.
@@ -68,11 +95,18 @@ pub struct CropGeometry {
     /// Sine and cosine of the turn.
     pub sin: f32,
     pub cos: f32,
+    /// Center of the source image in pixels.
+    pub source_center_x: f32,
+    pub source_center_y: f32,
+    /// The shift to correct. It is relative to the source center, because
+    /// the optical axis of the scanning lens is there.
+    pub color_shift: ColorShift,
 }
 
 impl CropGeometry {
     /// The geometry of the crop `rect` turned by `angle_deg` (see
-    /// [`crop_rotate`]) in a source of `source_width` × `source_height`.
+    /// [`crop_rotate`]) in a source of `source_width` × `source_height`,
+    /// with no color shift.
     pub fn new(source_width: usize, source_height: usize, rect: NormRect, angle_deg: f32) -> Self {
         let (source_width, source_height) = (source_width as f32, source_height as f32);
         let (sin, cos) = angle_deg.to_radians().sin_cos();
@@ -83,6 +117,18 @@ impl CropGeometry {
             center_y: (rect.y + rect.height / 2.0) * source_height,
             sin,
             cos,
+            source_center_x: source_width / 2.0,
+            source_center_y: source_height / 2.0,
+            color_shift: ColorShift::default(),
+        }
+    }
+
+    /// The same crop with the correction of `color_shift`.
+    #[must_use]
+    pub fn with_color_shift(self, color_shift: ColorShift) -> Self {
+        Self {
+            color_shift,
+            ..self
         }
     }
 
@@ -92,6 +138,16 @@ impl CropGeometry {
         (
             self.center_x + local_x * self.cos - local_y * self.sin,
             self.center_y + local_x * self.sin + local_y * self.cos,
+        )
+    }
+
+    /// Where to sample a channel with the given `shift` for the source
+    /// position (`x`, `y`): `center + (p − center) · (1 − shift)`, in a form
+    /// that keeps `p` exact for a zero shift.
+    fn shifted_position(&self, x: f32, y: f32, shift: f32) -> (f32, f32) {
+        (
+            x - (x - self.source_center_x) * shift,
+            y - (y - self.source_center_y) * shift,
         )
     }
 }
@@ -371,5 +427,112 @@ mod tests {
     fn crop_rotate_keeps_rectangle_pixel_size() {
         let crop = crop_rotate(&numbered(10, 8), FULL, 3.0);
         assert_eq!((crop.width(), crop.height()), (10, 8));
+    }
+
+    const SHIFT: ColorShift = ColorShift {
+        red: 0.01,
+        blue: -0.008,
+    };
+
+    /// A crop away from the scan center, with a turn.
+    const OFF_CENTER: NormRect = NormRect {
+        x: 0.08,
+        y: 0.1,
+        width: 0.4,
+        height: 0.35,
+    };
+
+    /// A smooth neutral scene as a lens with [`SHIFT`] scans it:
+    /// `C(r) = G(r · (1 + s))` from the scan center.
+    fn shifted_scan() -> LinearImage {
+        let (width, height) = (400, 300);
+        let (center_x, center_y) = (width as f32 / 2.0, height as f32 / 2.0);
+        let scene = |x: f32, y: f32| 0.5 + 0.2 * (x / 11.0).sin() + 0.2 * (y / 13.0).cos();
+        let data = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x as f32 + 0.5, y as f32 + 0.5)))
+            .flat_map(|(x, y)| {
+                [SHIFT.red, 0.0, SHIFT.blue].map(|shift| {
+                    scene(
+                        center_x + (x - center_x) * (1.0 + shift),
+                        center_y + (y - center_y) * (1.0 + shift),
+                    )
+                })
+            })
+            .collect();
+        LinearImage::try_new(width, height, data).unwrap()
+    }
+
+    /// Mean of `|channel − green|`.
+    fn mean_error(image: &LinearImage, channel: usize) -> f32 {
+        let pixels = image.data().as_chunks::<CHANNELS>().0;
+        let sum: f32 = pixels.iter().map(|p| (p[channel] - p[1]).abs()).sum();
+        sum / pixels.len() as f32
+    }
+
+    /// The correction removes at least 90 % of the red and blue errors.
+    fn assert_shift_is_corrected(rect: NormRect, angle_deg: f32) {
+        let scan = shifted_scan();
+        let crop = CropGeometry::new(scan.width(), scan.height(), rect, angle_deg);
+        let before = crop_with_geometry(&scan, &crop);
+        let after = crop_with_geometry(&scan, &crop.with_color_shift(SHIFT));
+        for channel in [0, 2] {
+            let (before, after) = (mean_error(&before, channel), mean_error(&after, channel));
+            assert!(
+                after <= 0.1 * before,
+                "channel {channel}: error {before} before, {after} after"
+            );
+        }
+    }
+
+    #[test]
+    fn color_shift_is_corrected_in_a_centered_crop() {
+        let rect = NormRect {
+            x: 0.1,
+            y: 0.1,
+            width: 0.8,
+            height: 0.8,
+        };
+        assert_shift_is_corrected(rect, 0.0);
+    }
+
+    #[test]
+    fn color_shift_is_relative_to_the_scan_center_in_a_turned_crop() {
+        assert_shift_is_corrected(OFF_CENTER, 5.0);
+    }
+
+    #[test]
+    fn color_shift_does_not_move_green() {
+        let scan = shifted_scan();
+        let crop = CropGeometry::new(scan.width(), scan.height(), OFF_CENTER, 5.0);
+        let green = |image: &LinearImage| -> Vec<f32> {
+            image
+                .data()
+                .iter()
+                .skip(1)
+                .step_by(CHANNELS)
+                .copied()
+                .collect()
+        };
+        assert_eq!(
+            green(&crop_with_geometry(&scan, &crop.with_color_shift(SHIFT))),
+            green(&crop_with_geometry(&scan, &crop))
+        );
+    }
+
+    #[test]
+    fn zero_color_shift_takes_the_plain_bilinear_samples() {
+        let scan = shifted_scan();
+        let crop = CropGeometry::new(scan.width(), scan.height(), OFF_CENTER, 5.0);
+        let expected: Vec<f32> = (0..crop.height)
+            .flat_map(|y| (0..crop.width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                let (x, y) = crop.source_position(
+                    x as f32 + 0.5 - crop.width as f32 / 2.0,
+                    y as f32 + 0.5 - crop.height as f32 / 2.0,
+                );
+                scan.sample_bilinear(x, y)
+            })
+            .collect();
+        assert_eq!(crop_rotate(&scan, OFF_CENTER, 5.0).data(), expected);
     }
 }
