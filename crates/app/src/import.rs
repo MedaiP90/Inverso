@@ -68,10 +68,11 @@ mod tests {
         let folder = dir.join("roll");
         std::fs::create_dir_all(folder.join("subfolder")).unwrap();
         let jpeg = [0xff, 0xd8, 0xff, 0xe0];
-        let files: [(&str, &[u8]); 5] = [
+        let files: [(&str, &[u8]); 6] = [
             ("roll/01.tif", b"II*\0"),
             ("roll/02.jpg", &jpeg),
             ("roll/notes.txt", b"text"),
+            ("roll/photo.png", b"\x89PNG\r\n\x1a\n"),
             ("roll/._01.tif", b"II*\0"),
             ("single.RAF", b"FUJIFILM"),
         ];
@@ -89,8 +90,10 @@ mod tests {
                 (dir.join("single.RAF"), SourceKind::Raw),
             ]
         );
-        assert_eq!(result.skipped.len(), 1);
+        result.skipped.sort();
+        assert_eq!(result.skipped.len(), 2);
         assert!(result.skipped[0].contains("notes.txt"));
+        assert!(result.skipped[1].contains("photo.png"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

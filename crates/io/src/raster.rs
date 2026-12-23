@@ -1,4 +1,4 @@
-//! TIFF and JPEG decoding: pixel values plus ICC profile to linear RGB.
+//! TIFF, JPEG, and PNG decoding: pixel values plus ICC profile to linear RGB.
 
 use std::io::Cursor;
 use std::path::Path;
@@ -10,9 +10,9 @@ use tiff::decoder::{Decoder, DecodingResult, Limits};
 use tiff::tags::Tag;
 use tiff::{ColorType, TiffError};
 
-use crate::decode::source_info_from_tiff;
+use crate::decode::{orientation_from_tiff, source_info_from_tiff};
 use crate::icc::ColorEncoding;
-use crate::{DecodeError, DecodeWarning, DecodedFrame, SourceInfo, SourceKind};
+use crate::{DecodeError, DecodeWarning, DecodedFrame, ExifOrientation, SourceInfo, SourceKind};
 
 /// Encoded sample values of a file, before linearization.
 enum Samples {
@@ -73,21 +73,109 @@ pub(crate) fn decode_tiff(path: &Path, bytes: &[u8]) -> Result<DecodedFrame, Dec
         samples,
     };
 
-    let mut warnings = Vec::new();
-    let encoding = match icc {
-        Some(icc) => ColorEncoding::from_icc(path, &icc, channels)?,
-        None => {
-            warnings.push(DecodeWarning::MissingIccProfile);
-            ColorEncoding::srgb()
-        }
-    };
+    let (encoding, warnings) = encoding_or_srgb(path, icc.as_deref(), channels)?;
     Ok(DecodedFrame {
         camera_image: linear_image(path, raster, encoding)?,
         kind: SourceKind::Tiff,
         white_balance: [1.0; 3],
         warnings,
+        orientation: orientation_from_tiff(bytes),
         source_info: source_info_from_tiff(bytes),
     })
+}
+
+/// The color encoding of a file from its ICC profile. Without a profile it
+/// is sRGB, with a warning.
+fn encoding_or_srgb(
+    path: &Path,
+    icc: Option<&[u8]>,
+    channels: usize,
+) -> Result<(ColorEncoding, Vec<DecodeWarning>), DecodeError> {
+    Ok(match icc {
+        Some(icc) => (ColorEncoding::from_icc(path, icc, channels)?, Vec::new()),
+        None => (
+            ColorEncoding::srgb(),
+            vec![DecodeWarning::MissingIccProfile],
+        ),
+    })
+}
+
+/// Decodes an 8-bit or 16-bit PNG, gray or RGB. A palette becomes RGB, and
+/// gray with less than 8 bits becomes 8-bit gray.
+///
+/// The color rules are the same as for TIFF.
+pub(crate) fn decode_png(path: &Path, bytes: &[u8]) -> Result<DecodedFrame, DecodeError> {
+    let png_error = |source| DecodeError::corrupt(path, source);
+    let mut reader = png_reader(bytes).map_err(png_error)?;
+    let (color_type, bit_depth) = reader.output_color_type();
+    let channels = match color_type {
+        png::ColorType::Grayscale => 1,
+        png::ColorType::Rgb => 3,
+        // A palette or a gray image with a transparent color also comes here.
+        _ => {
+            return Err(DecodeError::unsupported_format(
+                path,
+                "PNG with transparency, only gray and RGB without alpha are supported",
+            ));
+        }
+    };
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| png_error(png::DecodingError::LimitsExceeded))?;
+    let mut data = vec![0; size];
+    let frame = reader.next_frame(&mut data).map_err(png_error)?;
+    data.truncate(frame.buffer_size());
+    let samples = if bit_depth == png::BitDepth::Sixteen {
+        let (pairs, _) = data.as_chunks::<2>();
+        Samples::U16(pairs.iter().map(|pair| u16::from_be_bytes(*pair)).collect())
+    } else {
+        Samples::U8(data)
+    };
+    let raster = Raster {
+        width: frame.width as usize,
+        height: frame.height as usize,
+        channels,
+        samples,
+    };
+
+    let (encoding, warnings) =
+        encoding_or_srgb(path, reader.info().icc_profile.as_deref(), channels)?;
+    let exif = png_exif(&mut reader);
+    Ok(DecodedFrame {
+        camera_image: linear_image(path, raster, encoding)?,
+        kind: SourceKind::Png,
+        white_balance: [1.0; 3],
+        warnings,
+        orientation: exif_orientation(exif.as_deref()),
+        source_info: exif.as_deref().map(exif_source_info).unwrap_or_default(),
+    })
+}
+
+fn png_reader(bytes: &[u8]) -> Result<png::Reader<Cursor<&[u8]>>, png::DecodingError> {
+    // The default limit of 64 MB is too small for large photos.
+    let limits = png::Limits { bytes: usize::MAX };
+    let mut decoder = png::Decoder::new_with_limits(Cursor::new(bytes), limits);
+    decoder.set_transformations(png::Transformations::EXPAND);
+    decoder.read_info()
+}
+
+/// The EXIF block of a PNG file. It can come after the pixels, so this
+/// reads the file to its end. Damage after the pixels is not an error.
+fn png_exif(reader: &mut png::Reader<Cursor<&[u8]>>) -> Option<Vec<u8>> {
+    if let Err(error) = reader.finish() {
+        tracing::debug!(%error, "cannot read the end of the PNG file");
+    }
+    reader.info().exif_metadata.as_deref().map(<[u8]>::to_vec)
+}
+
+/// Reads the metadata of a PNG file without its pixels. Missing or broken
+/// metadata gives empty fields.
+pub(crate) fn png_source_info(bytes: &[u8]) -> SourceInfo {
+    png_reader(bytes)
+        .ok()
+        .and_then(|mut reader| png_exif(&mut reader))
+        .map(|exif| exif_source_info(&exif))
+        .unwrap_or_default()
 }
 
 /// Decodes a JPEG file. The ICC profile gives the curves and the matrix;
@@ -118,7 +206,8 @@ pub(crate) fn decode_jpeg(path: &Path, bytes: &[u8]) -> Result<DecodedFrame, Dec
         kind: SourceKind::Jpeg,
         white_balance: [1.0; 3],
         warnings: vec![DecodeWarning::CameraToneCurve],
-        source_info: exif.map(|exif| exif_source_info(&exif)).unwrap_or_default(),
+        orientation: exif_orientation(exif.as_deref()),
+        source_info: exif.as_deref().map(exif_source_info).unwrap_or_default(),
     })
 }
 
@@ -132,9 +221,20 @@ pub(crate) fn jpeg_source_info(bytes: &[u8]) -> SourceInfo {
         .unwrap_or_default()
 }
 
-/// Reads the metadata of the EXIF block of a JPEG file.
+/// Reads the metadata of the EXIF block of a JPEG or PNG file.
 fn exif_source_info(exif: &[u8]) -> SourceInfo {
-    source_info_from_tiff(exif.strip_prefix(b"Exif\0\0").unwrap_or(exif))
+    source_info_from_tiff(tiff_part(exif))
+}
+
+/// Reads the orientation of the EXIF block of a JPEG or PNG file.
+fn exif_orientation(exif: Option<&[u8]>) -> ExifOrientation {
+    exif.map(|exif| orientation_from_tiff(tiff_part(exif)))
+        .unwrap_or_default()
+}
+
+/// The TIFF data of an EXIF block, without the JPEG prefix.
+fn tiff_part(exif: &[u8]) -> &[u8] {
+    exif.strip_prefix(b"Exif\0\0").unwrap_or(exif)
 }
 
 /// Linearizes the samples with the curves and attaches the matrix.
@@ -246,6 +346,178 @@ mod tests {
             .unwrap()
             .icc()
             .unwrap()
+    }
+
+    /// An EXIF block that has only the orientation 6 (a quarter turn clockwise).
+    fn exif_turned_clockwise() -> Vec<u8> {
+        let mut exif = b"II*\0\x08\0\0\0\x01\0".to_vec();
+        exif.extend([0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0]);
+        exif.extend([0; 4]);
+        exif
+    }
+
+    const TURNED_CLOCKWISE: ExifOrientation = ExifOrientation {
+        mirror: false,
+        quarter_turns: 1,
+    };
+
+    /// A one-row PNG in memory. `data` has 16-bit samples in big-endian order.
+    fn png_bytes(info: png::Info<'_>, data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut writer = png::Encoder::with_info(&mut out, info)
+            .unwrap()
+            .write_header()
+            .unwrap();
+        writer.write_image_data(data).unwrap();
+        writer.finish().unwrap();
+        out
+    }
+
+    fn png_info(
+        width: u32,
+        color_type: png::ColorType,
+        bit_depth: png::BitDepth,
+    ) -> png::Info<'static> {
+        let mut info = png::Info::with_size(width, 1);
+        info.color_type = color_type;
+        info.bit_depth = bit_depth;
+        info
+    }
+
+    fn decode_test_png(bytes: &[u8]) -> Result<DecodedFrame, DecodeError> {
+        decode_png(Path::new("test.png"), bytes)
+    }
+
+    #[test]
+    fn png_8_bit_rgb_without_profile_is_srgb_with_warning() {
+        let info = png_info(2, png::ColorType::Rgb, png::BitDepth::Eight);
+        let bytes = png_bytes(info, &[0, 128, 255, 255, 64, 0]);
+
+        let frame = decode_test_png(&bytes).unwrap();
+
+        assert_pixel(&frame, 0, [0.0, srgb_decode(128.0 / 255.0), 1.0], 1e-6);
+        assert_pixel(&frame, 1, [1.0, srgb_decode(64.0 / 255.0), 0.0], 1e-6);
+        assert_eq!(frame.camera_image.camera_to_xyz, SRGB_TO_XYZ);
+        assert_eq!(frame.warnings, [DecodeWarning::MissingIccProfile]);
+        assert_eq!(frame.kind, SourceKind::Png);
+        assert_eq!(frame.orientation, ExifOrientation::default());
+    }
+
+    #[test]
+    fn png_16_bit_rgb_with_linear_profile_keeps_values() {
+        let mut info = png_info(1, png::ColorType::Rgb, png::BitDepth::Sixteen);
+        info.icc_profile = Some(linear_rgb_profile().into());
+        let bytes = png_bytes(info, &[0, 0, 0x80, 0, 0xff, 0xff]);
+
+        let frame = decode_test_png(&bytes).unwrap();
+
+        assert_pixel(&frame, 0, [0.0, 32768.0 / 65535.0, 1.0], 1e-4);
+        assert!(frame.warnings.is_empty());
+    }
+
+    #[test]
+    fn png_gray_with_gamma_profile_fills_all_channels() {
+        for (bit_depth, data) in [
+            (png::BitDepth::Eight, &[128][..]),
+            (png::BitDepth::Sixteen, &[128, 128][..]),
+        ] {
+            let mut info = png_info(1, png::ColorType::Grayscale, bit_depth);
+            info.icc_profile = Some(gray_profile(2.2).into());
+
+            let frame = decode_test_png(&png_bytes(info, data)).unwrap();
+
+            assert_pixel(&frame, 0, [(128.0_f32 / 255.0).powf(2.2); 3], 1e-3);
+        }
+    }
+
+    #[test]
+    fn png_palette_becomes_rgb() {
+        let mut info = png_info(2, png::ColorType::Indexed, png::BitDepth::Eight);
+        info.palette = Some(vec![255, 0, 0, 0, 0, 255].into());
+
+        let frame = decode_test_png(&png_bytes(info, &[1, 0])).unwrap();
+
+        assert_pixel(&frame, 0, [0.0, 0.0, 1.0], 1e-6);
+        assert_pixel(&frame, 1, [1.0, 0.0, 0.0], 1e-6);
+    }
+
+    #[test]
+    fn png_with_transparency_is_unsupported() {
+        let rgba = png_info(1, png::ColorType::Rgba, png::BitDepth::Eight);
+        let mut palette = png_info(1, png::ColorType::Indexed, png::BitDepth::Eight);
+        palette.palette = Some(vec![255, 0, 0].into());
+        palette.trns = Some(vec![0].into());
+        for bytes in [png_bytes(rgba, &[1, 2, 3, 4]), png_bytes(palette, &[0])] {
+            let error = decode_test_png(&bytes).unwrap_err();
+
+            assert!(
+                matches!(error, DecodeError::UnsupportedFormat { .. }),
+                "{error:?}"
+            );
+            assert!(error.to_string().contains("transparency"), "{error}");
+        }
+    }
+
+    #[test]
+    fn truncated_png_is_corrupt() {
+        let info = png_info(1, png::ColorType::Rgb, png::BitDepth::Eight);
+        let bytes = png_bytes(info, &[1, 2, 3]);
+
+        let error = decode_test_png(&bytes[..40]).unwrap_err();
+
+        assert!(matches!(error, DecodeError::Corrupt { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn png_orientation_is_read_before_and_after_the_pixels() {
+        let info = || png_info(1, png::ColorType::Rgb, png::BitDepth::Eight);
+        let mut early = info();
+        early.exif_metadata = Some(exif_turned_clockwise().into());
+        let mut late = Vec::new();
+        let mut writer = png::Encoder::with_info(&mut late, info())
+            .unwrap()
+            .write_header()
+            .unwrap();
+        writer.write_image_data(&[1, 2, 3]).unwrap();
+        writer
+            .write_chunk(png::chunk::eXIf, &exif_turned_clockwise())
+            .unwrap();
+        writer.finish().unwrap();
+
+        for bytes in [png_bytes(early, &[1, 2, 3]), late] {
+            let frame = decode_test_png(&bytes).unwrap();
+            assert_eq!(frame.orientation, TURNED_CLOCKWISE);
+        }
+    }
+
+    #[test]
+    fn jpeg_orientation_is_read() {
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut bytes);
+        encoder.set_exif_metadata(exif_turned_clockwise()).unwrap();
+        encoder
+            .write_image(&[128; 3 * 8 * 4], 8, 4, ExtendedColorType::Rgb8)
+            .unwrap();
+
+        let frame = decode_jpeg(Path::new("test.jpg"), &bytes).unwrap();
+
+        assert_eq!(frame.orientation, TURNED_CLOCKWISE);
+        // The decoder must not turn the pixels itself.
+        assert_eq!(frame.camera_image.image.width(), 8);
+    }
+
+    #[test]
+    fn tiff_orientation_is_read() {
+        let mut out = Cursor::new(Vec::new());
+        let mut encoder = TiffEncoder::new(&mut out).unwrap();
+        let mut image = encoder.new_image::<colortype::RGB8>(2, 1).unwrap();
+        image.encoder().write_tag(Tag::Orientation, 6_u16).unwrap();
+        image.write_data(&[1, 2, 3, 4, 5, 6]).unwrap();
+
+        let frame = decode_tiff(Path::new(PATH), &out.into_inner()).unwrap();
+
+        assert_eq!(frame.orientation, TURNED_CLOCKWISE);
+        assert_eq!(frame.camera_image.image.width(), 2);
     }
 
     /// Writes a TIFF in memory, with an optional ICC profile and camera make.

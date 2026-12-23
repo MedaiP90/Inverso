@@ -1,6 +1,6 @@
 [package]
 name = "inverso-io"
-description = "Decoding of RAW, TIFF, and JPEG files, export, metadata, and ICC profiles."
+description = "Decoding of RAW, TIFF, JPEG, and PNG files, export, metadata, and ICC profiles."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

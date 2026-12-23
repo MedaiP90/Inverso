@@ -1,23 +1,25 @@
-//! Decoding of RAW, TIFF, and JPEG files, export, metadata, and ICC profiles.
+//! Decoding of RAW, TIFF, JPEG, and PNG files, export, metadata, and ICC profiles.
 
 mod decode;
 mod exif_ifd;
 mod export;
 mod icc;
 mod metadata;
+mod orientation;
 mod raster;
 mod raw;
 mod xmp;
 
 pub use decode::{
-    DecodeWarning, DecodedFrame, SourceInfo, SourceKind, decode, has_supported_extension, probe,
-    read_source_info,
+    DecodeWarning, DecodedFrame, SourceInfo, SourceKind, WhiteBalance, decode, decode_photo,
+    has_photo_extension, has_supported_extension, probe, read_source_info,
 };
 pub use export::{
     BitDepth, DEFAULT_JPEG_QUALITY, ExportError, ExportFormat, ExportOptions, InvalidBitDepth,
     TiffCompression, export,
 };
 pub use metadata::{MetadataBlock, MetadataTemplate};
+pub use orientation::ExifOrientation;
 
 use std::error::Error as StdError;
 use std::path::{Path, PathBuf};

@@ -7,11 +7,11 @@ use std::path::Path;
 
 use inverso_core::CameraImage;
 use rawler::exif::Exif;
-use rawler::formats::tiff::GenericTiffReader;
 use rawler::formats::tiff::reader::TiffReader;
+use rawler::formats::tiff::{GenericTiffReader, Value};
 use rawler::tags::{DngTag, TiffCommonTag};
 
-use crate::{DecodeError, raster, raw};
+use crate::{DecodeError, ExifOrientation, raster, raw};
 
 /// Kind of the input file, found from its content.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -20,6 +20,20 @@ pub enum SourceKind {
     Dng,
     Tiff,
     Jpeg,
+    /// Only for digital photos. The functions for film scans refuse it.
+    Png,
+}
+
+/// White balance that the decoder applies to RAW and DNG data.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub enum WhiteBalance {
+    /// Fixed multipliers of the camera model for D65 light. All files of one
+    /// camera get the same values, so use it for film scans.
+    #[default]
+    Daylight,
+    /// The values that the camera stored for the light of the scene. Use it
+    /// for digital photos.
+    AsShot,
 }
 
 /// Problem in the input that does not stop the decode. Show it to the user.
@@ -30,6 +44,9 @@ pub enum DecodeWarning {
     MissingIccProfile,
     /// A JPEG file: the camera applied its tone curve before the decoder.
     CameraToneCurve,
+    /// The RAW file has no valid "as shot" white balance, so the decoder
+    /// used daylight.
+    MissingAsShotWhiteBalance,
 }
 
 impl fmt::Display for DecodeWarning {
@@ -37,6 +54,9 @@ impl fmt::Display for DecodeWarning {
         let text = match self {
             Self::MissingIccProfile => "no ICC profile: sRGB is assumed",
             Self::CameraToneCurve => "lower quality: the camera already applied its tone curve",
+            Self::MissingAsShotWhiteBalance => {
+                "no white balance from the camera: daylight is assumed"
+            }
         };
         f.write_str(text)
     }
@@ -100,15 +120,19 @@ pub(crate) fn scan_exposure(exif: &Exif) -> Option<f32> {
 pub struct DecodedFrame {
     pub camera_image: CameraImage,
     pub kind: SourceKind,
-    /// Fixed multipliers that the decoder applied to camera RGB. The camera
-    /// matrix already includes their inverse. All 1.0 for TIFF and JPEG.
+    /// Multipliers that the decoder applied to camera RGB. The camera matrix
+    /// fits the balanced data: it changes (1, 1, 1) to the D65 white. All 1.0
+    /// for TIFF, JPEG, and PNG.
     pub white_balance: [f32; 3],
     pub warnings: Vec<DecodeWarning>,
+    /// Orientation from the EXIF data. The decoder does not turn the pixels.
+    pub orientation: ExifOrientation,
     pub source_info: SourceInfo,
 }
 
-/// Decodes a RAW, DNG, TIFF, or JPEG file into linear RGB with its
-/// matrix to XYZ (D65 white).
+/// Decodes a film scan (RAW, DNG, TIFF, or JPEG) into linear RGB with its
+/// matrix to XYZ (D65 white). RAW data gets the daylight white balance; use
+/// [`decode_photo`] for a digital photo.
 ///
 /// The file content selects the decoder. The extension is used only to
 /// tell a plain TIFF from a TIFF-based camera RAW file (NEF, CR2, ARW, …).
@@ -116,17 +140,43 @@ pub struct DecodedFrame {
 /// # Errors
 ///
 /// Returns an error if the file cannot be read, has an unsupported format
-/// or camera, or is damaged.
+/// or camera, or is damaged. A PNG file is an unsupported format.
 pub fn decode(path: &Path) -> Result<DecodedFrame, DecodeError> {
-    let bytes = fs::read(path).map_err(|source| DecodeError::Io {
+    let bytes = read_file(path)?;
+    let kind = scan_kind(path, &bytes)?;
+    decode_bytes(path, &bytes, kind, WhiteBalance::default())
+}
+
+/// Decodes a digital photo like [`decode`], with a choice of the white
+/// balance for RAW and DNG files. It also reads PNG files. The other
+/// formats ignore `white_balance`, because their colors are final.
+///
+/// # Errors
+///
+/// Returns the same errors as [`decode`], but accepts PNG files.
+pub fn decode_photo(path: &Path, white_balance: WhiteBalance) -> Result<DecodedFrame, DecodeError> {
+    let bytes = read_file(path)?;
+    decode_bytes(path, &bytes, detect_kind(path, &bytes), white_balance)
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>, DecodeError> {
+    fs::read(path).map_err(|source| DecodeError::Io {
         path: path.to_owned(),
         source,
-    })?;
-    let kind = detect_kind(path, &bytes);
+    })
+}
+
+fn decode_bytes(
+    path: &Path,
+    bytes: &[u8],
+    kind: SourceKind,
+    white_balance: WhiteBalance,
+) -> Result<DecodedFrame, DecodeError> {
     let frame = match kind {
-        SourceKind::Jpeg => raster::decode_jpeg(path, &bytes),
-        SourceKind::Tiff => raster::decode_tiff(path, &bytes),
-        SourceKind::Raw | SourceKind::Dng => raw::decode_raw(path, &bytes, kind),
+        SourceKind::Jpeg => raster::decode_jpeg(path, bytes),
+        SourceKind::Tiff => raster::decode_tiff(path, bytes),
+        SourceKind::Png => raster::decode_png(path, bytes),
+        SourceKind::Raw | SourceKind::Dng => raw::decode_raw(path, bytes, kind, white_balance),
     }?;
     for warning in &frame.warnings {
         tracing::warn!(path = %path.display(), "{warning}");
@@ -142,18 +192,16 @@ pub fn decode(path: &Path) -> Result<DecodedFrame, DecodeError> {
 ///
 /// Returns an error if the file cannot be read.
 pub fn read_source_info(path: &Path) -> Result<SourceInfo, DecodeError> {
-    let bytes = fs::read(path).map_err(|source| DecodeError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
+    let bytes = read_file(path)?;
     Ok(match detect_kind(path, &bytes) {
         SourceKind::Tiff => source_info_from_tiff(&bytes),
         SourceKind::Jpeg => raster::jpeg_source_info(&bytes),
+        SourceKind::Png => raster::png_source_info(&bytes),
         SourceKind::Raw | SourceKind::Dng => raw::raw_source_info(&bytes),
     })
 }
 
-/// Finds the kind of an input file from its first bytes, without a decode,
+/// Finds the kind of a film scan from its first bytes, without a decode,
 /// so that many files can be checked fast (for example at roll import).
 ///
 /// A file without JPEG or TIFF magic bytes is a RAW file only if its
@@ -163,6 +211,7 @@ pub fn read_source_info(path: &Path) -> Result<SourceInfo, DecodeError> {
 /// # Errors
 ///
 /// Returns an error if the file cannot be read or is not of a supported format.
+/// A PNG file is not supported for film scans.
 pub fn probe(path: &Path) -> Result<SourceKind, DecodeError> {
     // Enough for the first image directory of a TIFF or DNG file.
     const HEADER_LEN: u64 = 64 * 1024;
@@ -175,7 +224,7 @@ pub fn probe(path: &Path) -> Result<SourceKind, DecodeError> {
     fs::File::open(path)
         .and_then(|file| file.take(HEADER_LEN).read_to_end(&mut header))
         .map_err(io_error)?;
-    let kind = detect_kind(path, &header);
+    let kind = scan_kind(path, &header)?;
     if kind == SourceKind::Raw && !has_raw_extension(path) {
         return Err(DecodeError::unsupported_format(
             path,
@@ -185,11 +234,25 @@ pub fn probe(path: &Path) -> Result<SourceKind, DecodeError> {
     Ok(kind)
 }
 
+/// Finds the kind of a film scan. Refuses PNG, which is only for digital photos.
+fn scan_kind(path: &Path, bytes: &[u8]) -> Result<SourceKind, DecodeError> {
+    match detect_kind(path, bytes) {
+        SourceKind::Png => Err(DecodeError::unsupported_format(
+            path,
+            "a film scan cannot be a PNG file",
+        )),
+        kind => Ok(kind),
+    }
+}
+
 fn detect_kind(path: &Path, bytes: &[u8]) -> SourceKind {
     const TIFF_MAGIC: [&[u8]; 4] = [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"];
 
     if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         return SourceKind::Jpeg;
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return SourceKind::Png;
     }
     if !TIFF_MAGIC.iter().any(|magic| bytes.starts_with(magic)) {
         return SourceKind::Raw;
@@ -205,8 +268,9 @@ fn detect_kind(path: &Path, bytes: &[u8]) -> SourceKind {
     }
 }
 
-/// Returns `true` if the file extension is one of a format that
-/// [`decode`] can read: TIFF, JPEG, DNG, or a camera RAW format.
+/// Returns `true` if the file extension is one of a film scan that
+/// [`decode`] can read: TIFF, JPEG, DNG, or a camera RAW format. PNG is not
+/// in this list; for digital photos use [`has_photo_extension`].
 pub fn has_supported_extension(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
         return false;
@@ -215,6 +279,15 @@ pub fn has_supported_extension(path: &Path) -> bool {
         .iter()
         .chain(rawler::decoders::supported_extensions())
         .any(|known| ext.eq_ignore_ascii_case(known))
+}
+
+/// Returns `true` if the file extension is one of a digital photo that
+/// [`decode_photo`] can read: all formats of film scans, and PNG.
+pub fn has_photo_extension(path: &Path) -> bool {
+    has_supported_extension(path)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
 }
 
 fn has_raw_extension(path: &Path) -> bool {
@@ -233,8 +306,26 @@ fn has_tiff_extension(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("tif") || ext.eq_ignore_ascii_case("tiff"))
 }
 
+/// Reads the orientation tag from TIFF-structured data: a TIFF file or an
+/// EXIF block. Missing or broken data gives no change.
+pub(crate) fn orientation_from_tiff(bytes: &[u8]) -> ExifOrientation {
+    let tag = GenericTiffReader::new_with_buffer(bytes, 0, 0, None)
+        .ok()
+        .and_then(|reader| {
+            match &reader
+                .root_ifd()
+                .get_entry(TiffCommonTag::Orientation)?
+                .value
+            {
+                Value::Short(values) => values.first().copied(),
+                _ => None,
+            }
+        });
+    ExifOrientation::from_tag(tag)
+}
+
 /// Reads make, model, and date from TIFF-structured data: a TIFF file or
-/// the EXIF block of a JPEG file. Missing or broken data gives empty fields.
+/// the EXIF block of a JPEG or PNG file. Missing or broken data gives empty fields.
 pub(crate) fn source_info_from_tiff(bytes: &[u8]) -> SourceInfo {
     let Ok(reader) = GenericTiffReader::new_with_buffer(bytes, 0, 0, None) else {
         return SourceInfo::default();
@@ -348,6 +439,37 @@ mod tests {
         }
         for name in ["a.txt", "roll.inverso.toml", "noext"] {
             assert!(!has_supported_extension(Path::new(name)), "{name}");
+            assert!(!has_photo_extension(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn png_extension_is_only_for_photos() {
+        for name in ["a.png", "a.PNG"] {
+            assert!(has_photo_extension(Path::new(name)), "{name}");
+            assert!(!has_supported_extension(Path::new(name)), "{name}");
+        }
+        assert!(has_photo_extension(Path::new("a.RAF")));
+    }
+
+    #[test]
+    fn png_file_decodes_as_a_photo_but_not_as_a_scan() {
+        // The wrong extension checks that the content decides.
+        let path = std::env::temp_dir().join(format!("inverso-png-{}.tif", std::process::id()));
+        image::RgbImage::new(2, 2)
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+        let photo = decode_photo(&path, WhiteBalance::AsShot);
+        let scan = decode(&path);
+        let probed = probe(&path);
+        fs::remove_file(&path).unwrap();
+
+        assert_eq!(photo.unwrap().kind, SourceKind::Png);
+        for error in [scan.unwrap_err(), probed.unwrap_err()] {
+            assert!(
+                matches!(error, DecodeError::UnsupportedFormat { .. }),
+                "{error:?}"
+            );
         }
     }
 
