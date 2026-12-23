@@ -71,6 +71,18 @@ impl FrameFormat {
             Self::Mm67 => 1.24,
         }
     }
+
+    /// Nominal long and short side of the image area on the film, in mm.
+    /// Real cameras differ by a few percent.
+    pub fn size_mm(self) -> (f32, f32) {
+        match self {
+            Self::Mm35 => (36.0, 24.0),
+            Self::Mm645 => (56.0, 41.5),
+            Self::Mm66 => (56.0, 56.0),
+            Self::Mm67 => (69.5, 56.0),
+            Self::Mm69 => (84.0, 56.0),
+        }
+    }
 }
 
 /// One side of the image area.

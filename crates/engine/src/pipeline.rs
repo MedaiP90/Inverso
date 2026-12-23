@@ -19,7 +19,7 @@ use inverso_retouch::{
 };
 
 use crate::backend::{Backend, GpuNotice};
-use crate::defects::{DefectCache, DefectKey, film_axis};
+use crate::defects::{DefectCache, DefectKey, film_axis, film_scale};
 use crate::dust::{DustSpots, needs_dust_fill, remove_dust};
 use crate::engine::{Progress, Step};
 use crate::error::{EngineError, FrameError};
@@ -422,17 +422,11 @@ pub struct DefectScan {
     pub image: LinearImage,
     pub film_base: FilmBase,
     pub film_axis: FilmAxis,
-    /// Size of the whole scan, which sets the pixel scale of the detector.
-    pub scan_size: (usize, usize),
+    /// The scale of the detector parameters for this scan.
+    pub scale: PixelScale,
 }
 
 impl DefectScan {
-    /// The scale of the detector parameters for this scan.
-    pub fn detector_scale(&self) -> PixelScale {
-        let (width, height) = self.scan_size;
-        PixelScale::from_scan_size(width, height)
-    }
-
     /// The detector input for the whole crop of this scan.
     pub fn detect_input<'a>(
         &'a self,
@@ -444,7 +438,7 @@ impl DefectScan {
             film_base: &self.film_base,
             film_type,
             film_axis: self.film_axis,
-            scale: self.detector_scale(),
+            scale: self.scale,
             settings,
         }
     }
@@ -884,16 +878,18 @@ impl<'a> Pipeline<'a> {
     }
 
     /// The input of the defect detection of `frame`: its full-resolution
-    /// crop after the flat field, with the film base and the film axis.
+    /// crop after the flat field, with the film base, the film axis, and
+    /// the pixel scale.
     pub fn defect_scan(&self, frame: &Frame) -> Result<DefectScan, FrameError> {
         let scan = self.crop_scan(frame, self.decoded_scan(frame)?)?;
         let (film_base, film_axis) =
             self.defect_input(frame, &scan.image, scan.scan_size, scan.gain);
+        let (scale, _) = film_scale(self.roll, frame, scan.scan_size);
         Ok(DefectScan {
             image: scan.image,
             film_base,
             film_axis,
-            scan_size: scan.scan_size,
+            scale,
         })
     }
 
@@ -930,12 +926,11 @@ impl<'a> Pipeline<'a> {
         gain: f32,
         progress: &dyn Fn(Progress),
     ) -> (Option<Arc<DustMask>>, Option<GpuNotice>) {
-        let Some(key) = DefectKey::of(self.roll, frame) else {
-            return (None, None);
-        };
         let Some(settings) = frame.overrides.defects else {
             return (None, None);
         };
+        let (scale, scale_source) = film_scale(self.roll, frame, scan_size);
+        let key = DefectKey::new(self.roll, frame, settings, scale);
         let notice = Cell::new(None);
         let step = |done| Progress {
             step: Step::Defects,
@@ -956,7 +951,7 @@ impl<'a> Pipeline<'a> {
                     film_base: &film_base,
                     film_type: self.roll.film,
                     film_axis,
-                    scale: PixelScale::from_scan_size(scan_size.0, scan_size.1),
+                    scale,
                     settings: &settings,
                 };
                 let (map, gpu_notice) = self.backend.run(
@@ -972,6 +967,8 @@ impl<'a> Pipeline<'a> {
                     frame = frame.number,
                     regions = map.regions.len(),
                     flags = ?map.flags,
+                    scale = scale.factor(),
+                    scale_source = ?scale_source,
                     "defects detected"
                 );
                 map.dust_mask()

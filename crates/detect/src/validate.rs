@@ -155,6 +155,20 @@ mod tests {
     }
 
     #[test]
+    fn the_nominal_sizes_have_the_expected_aspect_ratios() {
+        for format in [
+            FrameFormat::Mm35,
+            FrameFormat::Mm645,
+            FrameFormat::Mm66,
+            FrameFormat::Mm67,
+            FrameFormat::Mm69,
+        ] {
+            let (long, short) = format.size_mm();
+            assert!(aspect_error(long, short, format) < 0.002, "{format:?}");
+        }
+    }
+
+    #[test]
     fn factors_follow_the_design_table() {
         assert_eq!(aspect_factor(None), 1.0);
         assert!((aspect_factor(Some(0.05)) - 0.5).abs() < 1e-6);

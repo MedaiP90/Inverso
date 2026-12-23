@@ -44,12 +44,12 @@ Results on 120 film:
 - More image detail passes as dust (the largest dust is too large).
 - Short hairs are missed (the shortest hair is too long).
 
-A 35mm frame that does not fill the sensor (for example, a scan that also shows the holder) has a smaller error of the same kind.
+A 35mm frame almost never fills the scan: the scan also shows the rebate or the holder. So 35mm has a smaller error of the same kind (about 15% on the xtra400 scans).
 
 ## A.2 Goal
 
 1. Every `_px` parameter keeps its value. Its meaning becomes "pixels at the reference scale".
-2. For a 35mm frame that fills a 24 MP sensor, the detector gives the same result as now.
+2. The detected image area is the real frame and has the size in mm of the table in A.3, also if it covers only a part of the scan. A 35mm image area of 6000 × 4000 px has the factor 1.00. A smaller area has a smaller factor, so its result can differ from the megapixel rule (D-209).
 3. For other formats and magnifications, the parameters have the same size in mm as for 35mm.
 
 ## A.3 Format sizes
@@ -73,10 +73,10 @@ The engine calculates `px_per_mm` for each frame. It uses the first source that 
 1. **Detected image area** (`Frame::geometry`).
    1. Convert the normalized `quad` corners to full-scan pixels.
    2. Measure the four sides. Pair them as long and short sides.
-   3. Ignore a side that is in `fallback_sides`. Its position comes from the expected size, so it is not a measurement.
+   3. Ignore a dimension that a side in `fallback_sides` limits (D-207): `Left` or `Right` makes the width unmeasured, `Top` or `Bottom` makes the height unmeasured. The position of the side comes from the expected size or a fixed limit, so the distance to the opposite side is not a measurement. If no dimension is measured, go to source 2.
    4. `long_scale = mean long side px / long side mm`. `short_scale = mean short side px / short side mm`.
-   5. If both scales are available and they agree within 5%, use their mean. Else use the scale from the side with more measured edges (the long side if equal), and log a warning.
-2. **Effective crop** (`effective_params(roll, frame).crop`), if there is no detected geometry and the crop aspect ratio agrees with the format within 4%. Divide by 0.98 to remove the 1% inner margin on each side. A crop with another aspect ratio is a user crop of a detail, so it does not give the film size.
+   5. If both scales are available and they agree within 5%, use their mean. If only one is available, use it. If they do not agree, use the long side and log a warning.
+2. **Effective crop** (`effective_params(roll, frame).crop`), if there is no detected geometry and the crop aspect ratio agrees with the format within 4%. Divide by `1 - 2 × inner_margin` of the roll (`detect_params`, 1.5% on each side by default) to remove the inner margin (D-208). A crop with another aspect ratio is a user crop of a detail, so it does not give the film size.
 3. **Megapixel rule** (current behavior), if there is no geometry and no usable crop.
 
 Then clamp the pixel scale to `0.25..=4.0` and log the source and the value.
@@ -147,7 +147,7 @@ Add the floors in the scaling helpers, not in the call sites, so every use gets 
 - 35mm image area of 6000 × 4000 px → factor 1.00.
 - 6x6 image area of 4000 × 4000 px → factor 0.43.
 - 6x9 image area of 6000 × 4000 px → factor 0.43.
-- A fallback long side → only the short side is used.
+- A fallback that limits the long side (`Left` or `Right` of a landscape frame) → only the short side is used.
 - Long and short scales that differ by 10% → the long side is used, and a warning is logged.
 - No geometry, crop with the format aspect ratio → crop source.
 - No geometry, crop of a detail with another aspect ratio → scan size source.
@@ -165,7 +165,7 @@ Add the floors in the scaling helpers, not in the call sites, so every use gets 
 
 **Metrics (M6-07 set)**
 
-- The 35mm metrics do not change by more than 0.5 point.
+- The 35mm metrics with the scale of the image area are the baseline (D-209). Later changes must not make them worse by more than 0.5 point. The values of the megapixel rule are only for information.
 - Add 6x6 frames (the 35mm synthetic frames, scaled down to 71 px/mm). Report the metrics before and after.
 
 ## A.8 Documentation

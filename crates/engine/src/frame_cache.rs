@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use inverso_core::{DefectSettings, LinearImage, Matrix3, NegativeParams, NormRect, downscale};
+use inverso_detect::FrameGeometry;
 use inverso_gpu::GpuImage;
 use inverso_project::{FilmFormat, FilmType, Frame, ManualDust, Roll};
 
@@ -35,6 +36,9 @@ pub(crate) struct InputKey {
     film: FilmType,
     /// The format sets the film axis of the defect detection.
     format: FilmFormat,
+    /// The image area sets the pixel scale of the defect detection, also if
+    /// the user set the crop.
+    geometry: Option<FrameGeometry>,
     defects: Option<DefectSettings>,
     manual_dust: ManualDust,
     /// Sets the exposure gain of the scan.
@@ -52,6 +56,7 @@ impl InputKey {
             size,
             film: roll.film,
             format: roll.format,
+            geometry: frame.geometry.clone(),
             defects: frame.overrides.defects,
             manual_dust: frame.overrides.manual_dust.clone(),
             reference_exposure: params.reference_exposure,
