@@ -3,6 +3,7 @@
 pub mod bw;
 pub mod channels;
 pub mod color;
+pub mod color_shift;
 pub mod corrections;
 pub mod defect_filters;
 pub mod defects;
@@ -10,6 +11,7 @@ pub mod density;
 pub mod film_base;
 pub mod film_type;
 pub mod flat_field;
+pub mod fringe;
 pub mod image;
 pub mod negative;
 pub mod output;
@@ -23,6 +25,7 @@ pub mod tone_curve;
 pub use bw::BwSource;
 pub use channels::{EndPoints, PerChannel};
 pub use color::Matrix3;
+pub use color_shift::{Quartiles, ShiftStatistics, measure_patch_shifts};
 pub use corrections::{Corrections, EXPOSURE_RANGE, WHITE_BALANCE_RANGE};
 pub use defect_filters::{
     DefectFilters, FilterError, FilterJob, FilterPlane, FilterPlanes, OctagonLines, OrientedFilter,
@@ -39,10 +42,14 @@ pub use film_base::{
 };
 pub use film_type::FilmType;
 pub use flat_field::{FlatField, FlatFieldError, MIN_FLAT_DIVISOR};
+pub use fringe::remove_fringes;
 pub use image::{CHANNELS, CameraImage, ImageError, LinearImage};
 pub use negative::NegativeParams;
 pub use output::{OutputColorSpace, OutputTransform, TransferCurve};
-pub use resample::{CropGeometry, NormRect, crop_rotate, downscale, orient, orient_pixels};
+pub use resample::{
+    ColorShift, CropGeometry, NormRect, crop_rotate, crop_with_geometry, downscale, orient,
+    orient_pixels,
+};
 pub use robust::{MAD_TO_SIGMA, median_of, robust_sigma};
 pub use slide::{
     MIN_SLIDE_VALUE, SLIDE_BLACK_PERCENTILE, gray_world, levels, log_values, rebase_slide_points,

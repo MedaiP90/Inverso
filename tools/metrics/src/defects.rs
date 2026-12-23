@@ -6,6 +6,9 @@
 //! positives, and once per seed with painted defects, for the recall and
 //! the precision. The scans stay on the computer of the user, so CI does
 //! not run this metric.
+//!
+//! The scans can be scaled down to a smaller number of pixels per mm, to
+//! measure a larger film format with defects of the same size in mm.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -16,16 +19,17 @@ use inverso_core::{CHANNELS, DefectSettings, LinearImage, Sensitivity};
 use inverso_engine::{DefectScan, Engine, EngineOptions};
 use inverso_project::FilmType;
 use inverso_retouch::{
-    DefectClass, DefectMap, DefectRegion, Run, detect_defects, write_debug_images,
+    DefectClass, DefectMap, DefectRegion, DetectInput, PixelScale, Run, detect_defects,
+    write_debug_images,
 };
 use serde::Deserialize;
 
-use crate::synthetic::{Defect, Kind, paint};
+use crate::synthetic::{Defect, Kind, paint, rescan};
 
 /// Smallest IoU of a region and a defect that counts as a match.
 const MIN_IOU: f64 = 0.3;
 /// Dust fainter than this is not counted in the dust recall.
-const DUST_MIN_DELTA_D: f32 = 0.3;
+pub(crate) const DUST_MIN_DELTA_D: f32 = 0.3;
 /// Hairs and scratches fainter than this, about the grain level, are not
 /// counted in a recall.
 const LINE_MIN_DELTA_D: f32 = 0.1;
@@ -60,6 +64,26 @@ struct TileSpec {
 }
 
 impl TileSpec {
+    /// The same square in a scan of `ratio` times the size.
+    fn scaled(&self, ratio: f32) -> Self {
+        let px = |v: usize| (v as f32 * ratio) as usize;
+        Self {
+            x: px(self.x),
+            y: px(self.y),
+            size: px(self.size),
+            real_lines: self
+                .real_lines
+                .iter()
+                .map(|&[left, top, right, bottom]| {
+                    let low = |v: u32| (v as f32 * ratio).floor() as u32;
+                    let high = |v: u32| (v as f32 * ratio).ceil() as u32;
+                    [low(left), low(top), high(right), high(bottom)]
+                })
+                .collect(),
+            ..self.clone()
+        }
+    }
+
     fn is_real_line(&self, region: &DefectRegion) -> bool {
         let b = region.bbox;
         self.real_lines.iter().any(|&[left, top, right, bottom]| {
@@ -76,6 +100,8 @@ struct Counts {
     found: BTreeMap<&'static str, (usize, usize)>,
     /// Clean regions of each class: dust, hair, scratch.
     clean_by_class: [usize; 3],
+    /// Clean area in pixels of the original scan, so that the counts per
+    /// megapixel compare per film area.
     clean_px: usize,
     time: Duration,
     detected_px: usize,
@@ -128,7 +154,7 @@ impl Counts {
     }
 }
 
-fn ratio(part: usize, whole: usize) -> f64 {
+pub(crate) fn ratio(part: usize, whole: usize) -> f64 {
     if whole == 0 {
         1.0
     } else {
@@ -138,11 +164,12 @@ fn ratio(part: usize, whole: usize) -> f64 {
 
 /// Measures the detector on the tiles of `list_path` with `seeds` painted
 /// variants per tile, prints a table per film type and class, and returns
-/// `true` if all targets pass.
+/// `true` if all targets pass. `px_per_mm` scales the scans down first.
 pub fn run(
     list_path: &Path,
     seeds: u64,
     sensitivity: Sensitivity,
+    px_per_mm: Option<f32>,
     debug: Option<&Path>,
 ) -> anyhow::Result<bool> {
     let text = std::fs::read_to_string(list_path)
@@ -162,26 +189,25 @@ pub fn run(
             .iter()
             .position(|frame| frame.number == number)
             .with_context(|| format!("no frame {number} in {}", project.display()))?;
-        let scan = engine.defect_scan(&roll, index)?;
+        let mut scan = engine.defect_scan(&roll, index)?;
+        let ratio = match px_per_mm {
+            Some(px_per_mm) => scale_down(&mut scan, px_per_mm)?,
+            None => 1.0,
+        };
         let film_counts = by_film.entry(film_name(roll.film)).or_default();
         // The time is that of the whole frame: the detector has a fixed
         // cost per frame that tiles would hide.
         let start = Instant::now();
-        detect_defects(
-            &scan.image,
-            &scan.film_base,
-            roll.film,
-            scan.film_axis,
-            scan.scan_size,
-            &settings,
-        );
+        detect_defects(&scan.detect_input(roll.film, &settings));
         film_counts.time += start.elapsed();
         film_counts.detected_px += scan.image.width() * scan.image.height();
         for spec in specs {
+            let spec = spec.scaled(ratio);
             let tile = Tile {
                 spec: &spec,
                 image: cut(&scan.image, &spec)?,
                 scan: &scan,
+                ratio,
                 film: roll.film,
                 settings: &settings,
             };
@@ -204,6 +230,19 @@ pub fn run(
     }
     print_table("all", &all);
     Ok(check_targets(&all))
+}
+
+/// Scales `scan` down to `px_per_mm` and returns its new size as a part of
+/// the old one.
+fn scale_down(scan: &mut DefectScan, px_per_mm: f32) -> anyhow::Result<f32> {
+    let current = scan.scale.factor() * PixelScale::REFERENCE_PX_PER_MM;
+    if !(px_per_mm > 0.0 && px_per_mm <= current) {
+        bail!("{px_per_mm} px/mm is not in the range of the scan, 0 to {current:.1} px/mm");
+    }
+    let ratio = px_per_mm / current;
+    scan.image = rescan(&scan.image, ratio);
+    scan.scale = PixelScale::from_px_per_mm(px_per_mm);
+    Ok(ratio)
 }
 
 /// Tiles grouped by project and frame, so each scan is decoded once.
@@ -246,7 +285,8 @@ fn measure_tile(tile: &Tile<'_>, seeds: u64, debug: Option<&Path>) -> anyhow::Re
         };
         counts.clean_by_class[class] += 1;
     }
-    counts.clean_px = tile.image.width() * tile.image.height();
+    let original_side = tile.image.width() as f32 / tile.ratio;
+    counts.clean_px = original_side.powi(2).round() as usize;
     if let Some(dir) = debug {
         tile.write_debug(
             &tile.image,
@@ -259,6 +299,7 @@ fn measure_tile(tile: &Tile<'_>, seeds: u64, debug: Option<&Path>) -> anyhow::Re
             &tile.image,
             tile.scan.film_base.channels(),
             tile.scan.film_axis,
+            tile.ratio,
             tile_seed(&tile.spec.name, variant),
         );
         let map = tile.detect(&painted);
@@ -279,21 +320,23 @@ struct Tile<'a> {
     spec: &'a TileSpec,
     image: LinearImage,
     scan: &'a DefectScan,
+    /// Size of the scan as a part of the original scan.
+    ratio: f32,
     film: FilmType,
     settings: &'a DefectSettings,
 }
 
 impl Tile<'_> {
     fn detect(&self, image: &LinearImage) -> DefectMap {
-        let scan = self.scan;
-        detect_defects(
+        detect_defects(&self.input(image))
+    }
+
+    /// The detector input for `image`, this tile clean or painted.
+    fn input<'b>(&'b self, image: &'b LinearImage) -> DetectInput<'b> {
+        DetectInput {
             image,
-            &scan.film_base,
-            self.film,
-            scan.film_axis,
-            scan.scan_size,
-            self.settings,
-        )
+            ..self.scan.detect_input(self.film, self.settings)
+        }
     }
 
     /// Writes the debug images of the detector for `image` to `folder`,
@@ -305,17 +348,8 @@ impl Tile<'_> {
         truth: &[Defect],
         folder: &Path,
     ) -> anyhow::Result<()> {
-        let scan = self.scan;
-        write_debug_images(
-            image,
-            &scan.film_base,
-            self.film,
-            scan.film_axis,
-            scan.scan_size,
-            self.settings,
-            folder,
-        )
-        .with_context(|| format!("cannot write the debug images to {}", folder.display()))?;
+        write_debug_images(&self.input(image), folder)
+            .with_context(|| format!("cannot write the debug images to {}", folder.display()))?;
         let mut table = String::from("kind\tleft\ttop\tright\tbottom\tdelta_d\twidth\n");
         for defect in truth {
             let [left, top, right, bottom] = defect
@@ -381,7 +415,7 @@ fn add_matches(
     }
 }
 
-fn pixels_of(runs: &[Run]) -> Vec<(usize, usize)> {
+pub(crate) fn pixels_of(runs: &[Run]) -> Vec<(usize, usize)> {
     runs.iter()
         .flat_map(|run| (run.x_start..run.x_end).map(move |x| (x as usize, run.y as usize)))
         .collect()
@@ -389,14 +423,14 @@ fn pixels_of(runs: &[Run]) -> Vec<(usize, usize)> {
 
 /// Pixel sets with a label each, for the IoU of a region with each set.
 /// The sets do not overlap.
-struct Labels {
+pub(crate) struct Labels {
     labels: HashMap<usize, usize>,
     sizes: Vec<usize>,
     width: usize,
 }
 
 impl Labels {
-    fn new(sets: impl Iterator<Item = Vec<(usize, usize)>>, width: usize) -> Self {
+    pub(crate) fn new(sets: impl Iterator<Item = Vec<(usize, usize)>>, width: usize) -> Self {
         let mut labels = HashMap::new();
         let mut sizes = Vec::new();
         for (label, pixels) in sets.enumerate() {
@@ -413,7 +447,7 @@ impl Labels {
     }
 
     /// Labels of the sets whose IoU with `pixels` is at least [`MIN_IOU`].
-    fn matches(&self, pixels: &[(usize, usize)]) -> Vec<usize> {
+    pub(crate) fn matches(&self, pixels: &[(usize, usize)]) -> Vec<usize> {
         let mut shared: HashMap<usize, usize> = HashMap::new();
         for &(x, y) in pixels {
             if let Some(&label) = self.labels.get(&(y * self.width + x)) {
@@ -443,7 +477,7 @@ fn recall_class(defect: &Defect) -> Option<&'static str> {
     }
 }
 
-fn film_name(film: FilmType) -> &'static str {
+pub(crate) fn film_name(film: FilmType) -> &'static str {
     match film {
         FilmType::C41 => "C-41",
         FilmType::Bw => "B&W",
@@ -570,6 +604,18 @@ mod tests {
         };
         assert!(spec.is_real_line(&line(18, 5)));
         assert!(!spec.is_real_line(&line(20, 5)));
+    }
+
+    #[test]
+    fn a_scaled_tile_keeps_its_place_and_its_real_lines() {
+        let spec: TileSpec = serde_json::from_str(
+            r#"{"name": "t", "project": "p", "frame": 1, "x": 100, "y": 40, "size": 64,
+                "real_lines": [[11, 10, 21, 40]]}"#,
+        )
+        .unwrap();
+        let half = spec.scaled(0.5);
+        assert_eq!((half.x, half.y, half.size), (50, 20, 32));
+        assert_eq!(half.real_lines, vec![[5, 5, 11, 20]]);
     }
 
     #[test]

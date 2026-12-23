@@ -5,25 +5,29 @@ use std::path::Path;
 use std::sync::Arc;
 
 use inverso_core::{
-    BwSource, CropGeometry, DEFAULT_BASE_PERCENTILE, DefectSettings, DensityError,
+    BwSource, ColorShift, CropGeometry, DEFAULT_BASE_PERCENTILE, DefectSettings, DensityError,
     DensityHistogram, EndPointPercentiles, EndPoints, FilmBase, FlatField, LinearImage,
     MIN_SLIDE_VALUE, Matrix3, NegativeParams, NormRect, OutputColorSpace, OutputTransform,
-    SLIDE_BLACK_PERCENTILE, ToneLut, crop_rotate, density, downscale, frame_sample_in_rect,
-    frame_sample_percentile, gray_world, levels, log_values, normalize, orient, slide_end_points,
+    SLIDE_BLACK_PERCENTILE, ToneLut, crop_with_geometry, density, downscale, frame_sample_in_rect,
+    frame_sample_percentile, gray_world, levels, log_values, normalize, orient, remove_fringes,
+    slide_end_points,
 };
 use inverso_gpu::{Conversion, FrameImage, FrameJob, GpuError, GpuImage, Inversion};
 use inverso_project::{BwOutput, FilmType, Frame, Roll};
 use inverso_retouch::{
-    DefectMap, DustMask, FilmAxis, detect_defects, detect_defects_with, write_debug_images,
+    DefectMap, DetectInput, DustMask, FilmAxis, PixelScale, detect_defects, detect_defects_with,
+    write_debug_images,
 };
 
 use crate::backend::{Backend, GpuNotice};
-use crate::defects::{DefectCache, DefectKey, film_axis};
+use crate::defects::{DefectCache, DefectKey, film_axis, film_scale};
 use crate::dust::{DustSpots, needs_dust_fill, remove_dust};
 use crate::engine::{Progress, Step};
 use crate::error::{EngineError, FrameError};
 use crate::frame_cache::{ConversionInput, FrameCache, InputKey};
-use crate::params::{effective_params, frame_curve, frame_end_points};
+use crate::params::{
+    FULL_SCAN, effective_params, frame_curve, frame_end_points, fringe_correction,
+};
 use crate::view::FrameView;
 
 /// Size of a rendered image.
@@ -183,18 +187,21 @@ pub(crate) fn frame_stats(
 }
 
 /// The pixel geometry of the crop of `frame` in a scan of `scan_size`
-/// pixels, or `None` if the frame has no crop.
+/// pixels, with the color shift to correct. Returns `None` if there is
+/// nothing to do: the frame has no crop and the roll has no active shift.
 fn crop_geometry(roll: &Roll, frame: &Frame, scan_size: (usize, usize)) -> Option<CropGeometry> {
     let (width, height) = scan_size;
-    let crop = effective_params(roll, frame).crop;
-    crop.map(|(rect, angle_deg)| CropGeometry::new(width, height, rect, angle_deg))
+    let shift = fringe_correction(roll).unwrap_or_default().shift;
+    let full_scan = (shift != ColorShift::default()).then_some((FULL_SCAN, 0.0));
+    let (rect, angle_deg) = effective_params(roll, frame).crop.or(full_scan)?;
+    Some(CropGeometry::new(width, height, rect, angle_deg).with_color_shift(shift))
 }
 
-/// Cuts the crop of `frame` (see [`effective_params`]) from `image`, a full scan
+/// Cuts the crop of `frame` (see [`crop_geometry`]) from `image`, a full scan
 /// at any scale. The crop keeps its shape: only the user turns a frame.
 pub(crate) fn crop_frame(roll: &Roll, frame: &Frame, image: LinearImage) -> LinearImage {
-    match effective_params(roll, frame).crop {
-        Some((rect, angle_deg)) => crop_rotate(&image, rect, angle_deg),
+    match crop_geometry(roll, frame, (image.width(), image.height())) {
+        Some(crop) => crop_with_geometry(&image, &crop),
         None => image,
     }
 }
@@ -421,8 +428,26 @@ pub struct DefectScan {
     pub image: LinearImage,
     pub film_base: FilmBase,
     pub film_axis: FilmAxis,
-    /// Size of the whole scan, which sets the pixel scale of the detector.
-    pub scan_size: (usize, usize),
+    /// The scale of the detector parameters for this scan.
+    pub scale: PixelScale,
+}
+
+impl DefectScan {
+    /// The detector input for the whole crop of this scan.
+    pub fn detect_input<'a>(
+        &'a self,
+        film_type: FilmType,
+        settings: &'a DefectSettings,
+    ) -> DetectInput<'a> {
+        DetectInput {
+            image: &self.image,
+            film_base: &self.film_base,
+            film_type,
+            film_axis: self.film_axis,
+            scale: self.scale,
+            settings,
+        }
+    }
 }
 
 impl<'a> Pipeline<'a> {
@@ -520,8 +545,9 @@ impl<'a> Pipeline<'a> {
     }
 
     /// The steps of `scan` of `frame` before the conversion, on the
-    /// backend: the flat field, the crop, the defect detection, the
-    /// downscale to `size`, the dust fill, and the exposure gain of a slide.
+    /// backend: the flat field, the crop with the color shift, the defect
+    /// detection, the fringe rule, the downscale to `size`, the dust fill,
+    /// and the exposure gain of a slide.
     fn conversion_input(
         &self,
         frame: &Frame,
@@ -538,6 +564,10 @@ impl<'a> Pipeline<'a> {
         } = self.crop_scan(frame, scan)?;
         let (detected, defect_notice) =
             self.detected_defects(frame, &image, scan_size, gain, progress);
+        // The width of a fringe is in scan pixels, so the rule needs the full
+        // resolution. It comes after the detection, so a change of its
+        // strength keeps the detected defects.
+        let image = remove_fringes(image, self.fringe_strength());
         let rendered = Rendered::new(image, size);
         // Dust is repaired on the linear data at the rendered size: on the
         // proxy for a preview, at full resolution for the export.
@@ -695,13 +725,19 @@ impl<'a> Pipeline<'a> {
     }
 
     /// Returns `true` if nothing between the crop and the conversion of
-    /// `frame` needs the CPU: a full-size render without a histogram, dust
-    /// to fill, or the gray world of a slide.
+    /// `frame` needs the CPU: a full-size render without a histogram, the
+    /// fringe rule, dust to fill, or the gray world of a slide.
     fn needs_no_cpu_step(&self, frame: &Frame, size: RenderSize, histogram: bool) -> bool {
         size == RenderSize::Full
             && !histogram
+            && self.fringe_strength() == 0.0
             && !needs_dust_fill(frame)
             && !needs_frame_image(self.roll, frame)
+    }
+
+    /// Strength of the fringe rule on the frames of the roll, 0.0 = off.
+    fn fringe_strength(&self) -> f32 {
+        fringe_correction(self.roll).unwrap_or_default().strength
     }
 
     /// Converts `scan` of `frame` at full size in one GPU chain, from the
@@ -859,16 +895,18 @@ impl<'a> Pipeline<'a> {
     }
 
     /// The input of the defect detection of `frame`: its full-resolution
-    /// crop after the flat field, with the film base and the film axis.
+    /// crop after the flat field, with the film base, the film axis, and
+    /// the pixel scale.
     pub fn defect_scan(&self, frame: &Frame) -> Result<DefectScan, FrameError> {
         let scan = self.crop_scan(frame, self.decoded_scan(frame)?)?;
         let (film_base, film_axis) =
             self.defect_input(frame, &scan.image, scan.scan_size, scan.gain);
+        let (scale, _) = film_scale(self.roll, frame, scan.scan_size);
         Ok(DefectScan {
             image: scan.image,
             film_base,
             film_axis,
-            scan_size: scan.scan_size,
+            scale,
         })
     }
 
@@ -881,18 +919,11 @@ impl<'a> Pipeline<'a> {
         folder: &Path,
     ) -> Result<DefectMap, FrameError> {
         let scan = self.defect_scan(frame)?;
-        write_debug_images(
-            &scan.image,
-            &scan.film_base,
-            self.roll.film,
-            scan.film_axis,
-            scan.scan_size,
-            settings,
-            folder,
-        )
-        .map_err(|source| FrameError::DebugImages {
-            path: folder.to_owned(),
-            source,
+        write_debug_images(&scan.detect_input(self.roll.film, settings), folder).map_err(|source| {
+            FrameError::DebugImages {
+                path: folder.to_owned(),
+                source,
+            }
         })
     }
 
@@ -912,12 +943,11 @@ impl<'a> Pipeline<'a> {
         gain: f32,
         progress: &dyn Fn(Progress),
     ) -> (Option<Arc<DustMask>>, Option<GpuNotice>) {
-        let Some(key) = DefectKey::of(self.roll, frame) else {
-            return (None, None);
-        };
         let Some(settings) = frame.overrides.defects else {
             return (None, None);
         };
+        let (scale, scale_source) = film_scale(self.roll, frame, scan_size);
+        let key = DefectKey::new(self.roll, frame, settings, scale);
         let notice = Cell::new(None);
         let step = |done| Progress {
             step: Step::Defects,
@@ -932,23 +962,30 @@ impl<'a> Pipeline<'a> {
                 progress(step(0));
             },
             || {
-                let (film_base, axis) = self.defect_input(frame, image, scan_size, gain);
-                let film = self.roll.film;
+                let (film_base, film_axis) = self.defect_input(frame, image, scan_size, gain);
+                let input = DetectInput {
+                    image,
+                    film_base: &film_base,
+                    film_type: self.roll.film,
+                    film_axis,
+                    scale,
+                    settings: &settings,
+                };
                 let (map, gpu_notice) = self.backend.run(
                     (),
                     |gpu, ()| {
-                        detect_defects_with(
-                            image, &film_base, film, axis, scan_size, &settings, gpu,
-                        )
-                        .map_err(|error| GpuError::Job(error.to_string()))
+                        detect_defects_with(&input, gpu)
+                            .map_err(|error| GpuError::Job(error.to_string()))
                     },
-                    |()| detect_defects(image, &film_base, film, axis, scan_size, &settings),
+                    |()| detect_defects(&input),
                 );
                 notice.set(gpu_notice);
                 tracing::info!(
                     frame = frame.number,
                     regions = map.regions.len(),
                     flags = ?map.flags,
+                    scale = scale.factor(),
+                    scale_source = ?scale_source,
                     "defects detected"
                 );
                 map.dust_mask()

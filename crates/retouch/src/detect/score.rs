@@ -24,6 +24,10 @@ const BW_SOFT_DETAIL_SHARPNESS: f32 = 6.0;
 const BW_SHARP_EDGE: f32 = 0.5;
 /// Bias added to dust in a star field cell.
 const STAR_FIELD_BIAS: f32 = 1.5;
+/// Score loss of dust that is a pattern member. Sharp B&W dots and neutral
+/// dots on color film need this much to fail. The neutrality does not make
+/// it smaller, because black-and-white dots are as neutral as dust.
+const PATTERN_WEIGHT: f32 = 6.0;
 
 /// Weights, bias and contrast gate of one class.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -40,6 +44,8 @@ struct Weights {
     texture: f32,
     /// Subtracted.
     context: f32,
+    /// Subtracted.
+    pattern: f32,
     /// Bias `b` at `Medium` sensitivity.
     bias: f32,
     /// Lowest contrast feature `f_z`.
@@ -65,6 +71,7 @@ const DUST: Weights = Weights {
     ridge: 0.0,
     texture: 2.0,
     context: 1.5,
+    pattern: PATTERN_WEIGHT,
     bias: 4.0,
     gate: 0.5,
 };
@@ -80,6 +87,7 @@ const HAIR: Weights = Weights {
     ridge: RIDGE,
     texture: 1.5,
     context: 1.0,
+    pattern: 0.0,
     bias: 4.2 + RIDGE_BIAS,
     gate: 0.4,
 };
@@ -99,6 +107,7 @@ const SCRATCH: Weights = Weights {
     ridge: RIDGE,
     texture: 1.0,
     context: 0.5,
+    pattern: 0.0,
     bias: 6.7 + RIDGE_BIAS,
     gate: 0.4,
 };
@@ -149,18 +158,6 @@ impl ScoreRule {
 
     /// Score from 0 to 1, or `None` if the contrast gate fails.
     pub(crate) fn score(&self, features: &Features) -> Option<f32> {
-        self.score_with_texture(features, features.texture)
-    }
-
-    /// Returns `true` if the region is rejected only because of its
-    /// background texture: it would pass with no texture.
-    pub(crate) fn fails_by_texture(&self, features: &Features, threshold: f32) -> bool {
-        let rejected = self.score(features).is_some_and(|score| score < threshold);
-        let without = self.score_with_texture(features, 0.0);
-        rejected && without.is_some_and(|score| score >= threshold)
-    }
-
-    fn score_with_texture(&self, features: &Features, texture: f32) -> Option<f32> {
         let w = &self.weights;
         if features.contrast < w.gate {
             return None;
@@ -173,10 +170,38 @@ impl ScoreRule {
             + w.axis * features.axis
             + w.length * features.length
             + w.ridge * features.ridge
-            - w.texture * texture
+            - w.texture * features.texture
             - w.context * features.context
+            - w.pattern * features.pattern
             - w.bias;
         Some(1.0 / (1.0 + (-sum).exp()))
+    }
+
+    /// Returns `true` if the region is rejected only because of its
+    /// background texture: it would pass with no texture.
+    pub(crate) fn fails_by_texture(&self, features: &Features, threshold: f32) -> bool {
+        let without_texture = Features {
+            texture: 0.0,
+            ..*features
+        };
+        self.passes_only_as(&without_texture, features, threshold)
+    }
+
+    /// Returns `true` if the region is rejected only because it is a
+    /// pattern member: it would pass outside a pattern.
+    pub(crate) fn fails_by_pattern(&self, features: &Features, threshold: f32) -> bool {
+        let without_pattern = Features {
+            pattern: 0.0,
+            ..*features
+        };
+        self.passes_only_as(&without_pattern, features, threshold)
+    }
+
+    /// Returns `true` if the region is rejected with its `features`, but
+    /// passes with the `changed` ones.
+    fn passes_only_as(&self, changed: &Features, features: &Features, threshold: f32) -> bool {
+        let rejected = self.score(features).is_some_and(|score| score < threshold);
+        rejected && self.score(changed).is_some_and(|score| score >= threshold)
     }
 }
 
@@ -192,6 +217,7 @@ mod tests {
             sharpness: 0.7,
             texture,
             context: 0.0,
+            pattern: 0.0,
             shape: 0.8,
             axis: 0.0,
             length: 0.0,
@@ -246,6 +272,63 @@ mod tests {
         );
     }
 
+    /// The weighted sum `s` of a region, from its score at `Medium`.
+    fn weighted_sum(class: DefectClass, film_type: FilmType, features: &Features) -> f32 {
+        let rule = ScoreRule::new(class, film_type, Sensitivity::Medium, false);
+        let score = rule.score(features).unwrap();
+        (score / (1.0 - score)).ln()
+    }
+
+    /// How much `s` falls when the region becomes a pattern member.
+    fn pattern_loss(class: DefectClass, film_type: FilmType, neutrality: Option<f32>) -> f32 {
+        let sum = |pattern| {
+            let region = Features {
+                neutrality,
+                pattern,
+                ..features(0.6, 0.0)
+            };
+            weighted_sum(class, film_type, &region)
+        };
+        sum(0.0) - sum(1.0)
+    }
+
+    #[track_caller]
+    fn assert_close(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1e-3, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn colored_pattern_member_gets_the_full_loss() {
+        let loss = pattern_loss(DefectClass::Dust, FilmType::C41, Some(0.0));
+        assert_close(loss, 6.0);
+    }
+
+    #[test]
+    fn neutral_pattern_member_gets_the_full_loss() {
+        let loss = pattern_loss(DefectClass::Dust, FilmType::C41, Some(1.0));
+        assert_close(loss, 6.0);
+    }
+
+    #[test]
+    fn bw_pattern_member_gets_the_full_loss() {
+        let loss = pattern_loss(DefectClass::Dust, FilmType::Bw, None);
+        assert_close(loss, 6.0);
+    }
+
+    #[test]
+    fn dust_outside_a_pattern_keeps_its_score() {
+        // The sum of the other terms and the bias, without a pattern term.
+        let sum = weighted_sum(DefectClass::Dust, FilmType::C41, &features(0.6, 0.0));
+        assert_close(sum, 3.0);
+    }
+
+    #[test]
+    fn pattern_does_not_change_lines() {
+        for class in [DefectClass::Hair, DefectClass::Scratch(ScratchKind::Base)] {
+            assert_eq!(pattern_loss(class, FilmType::C41, Some(0.0)), 0.0);
+        }
+    }
+
     #[test]
     fn texture_failure_needs_a_pass_without_texture() {
         let rule = ScoreRule::new(DefectClass::Dust, FilmType::C41, Sensitivity::Low, false);
@@ -255,6 +338,20 @@ mod tests {
         };
         assert!(!rule.fails_by_texture(&with_neutrality(0.0), 0.5));
         assert!(rule.fails_by_texture(&with_neutrality(1.0), 0.5));
+    }
+
+    #[test]
+    fn pattern_failure_needs_a_pass_without_pattern() {
+        let rule = ScoreRule::new(DefectClass::Dust, FilmType::C41, Sensitivity::Medium, false);
+        let with_pattern = |contrast, pattern| Features {
+            neutrality: Some(0.3),
+            pattern,
+            ..features(contrast, 0.0)
+        };
+        assert!(!rule.fails_by_pattern(&with_pattern(0.8, 0.0), 0.5));
+        assert!(rule.fails_by_pattern(&with_pattern(0.8, 1.0), 0.5));
+        // The contrast gate rejects this spot also without the pattern.
+        assert!(!rule.fails_by_pattern(&with_pattern(0.3, 1.0), 0.5));
     }
 
     #[test]

@@ -185,13 +185,22 @@ The app does this step on the linear data, before the inversion. Without an infr
 
 Dust, hair, and base scratches add density in the scan for all film types; emulsion scratches remove density.
 
+#### Color fringes of the scanning lens
+
+This step is a roll setting for color film. It is off by default. The design is in [inverso-color-fringe-plan.md](inverso-color-fringe-plan.md).
+
+1. **Color shift.** The app measures the size difference of the red and blue images against green on at most 8 scans of the roll. The crop step corrects it, before the defect detection.
+2. **Purple fringing.** At strong edges, the color must stay between the colors of the two sides of the edge. This rule runs at full resolution, after the defect detection and before the downscale and the dust fill.
+
+The thumbnails of an analyzed roll do not have this step: a fringe is not visible at their size.
+
 ### 3.9 Orientation
 
 The app does not guess the orientation of the picture content. Only the user knows it.
 
 1. **No automatic turn.** A frame keeps the shape of its crop. The app does not turn portrait frames to landscape.
 2. **User control.** The user turns a frame by 90° with one click or one keyboard shortcut, frame by frame, or all selected frames in the roll grid. A frame that is correct stays as it is.
-3. **Mirror.** The user flips a frame horizontally or vertically, frame by frame (for example, a frame scanned with the emulsion side to the camera).
+3. **Mirror.** The user flips a frame horizontally or vertically, frame by frame (for example, a frame scanned with the emulsion side to the camera). For a roll scanned from the back of the film, the user flips all frames horizontally at the same time in the side panel of the light table.
 
 ### 3.10 GPU processing (optional)
 
@@ -202,15 +211,15 @@ The app does not guess the orientation of the picture content. Only the user kno
 - The GPU makes previews faster at full resolution and makes the export of a full roll faster.
 - The GPU is used only where it is faster than the CPU. The data transfer to and from the GPU costs time, so:
   - The GPU buffers are reused from frame to frame (no new buffer and no zero clear for each frame).
-  - While the user edits a frame, the input of the conversion (the frame after the flat field, the crop, and the dust fill) stays in memory: on the GPU for the GPU backend. A slider change (exposure, white balance, curve, end points, film base) runs only the conversion again, not the decode and the steps before it.
+  - While the user edits a frame, the input of the conversion (the frame after the flat field, the crop, the color fringe removal, and the dust fill) stays in memory: on the GPU for the GPU backend. A slider change (exposure, white balance, curve, end points, film base) runs only the conversion again, not the decode and the steps before it.
   - The filter steps of the defect detection run on the GPU: they are the slowest per-pixel step on the CPU (seconds per frame).
-  - Frame detection, the dust fill, and the statistics on proxies stay on the CPU: they are cheap or do not fit the GPU.
+  - Frame detection, the fringe rule, the dust fill, and the statistics on proxies stay on the CPU: they are cheap or do not fit the GPU.
 - The `gpu` crate uses the same wgpu version as iced. The app shows the output texture with the iced `Shader` widget, without a copy to memory. If iced uses the `tiny-skia` software renderer, the app copies the result to memory and shows it with the `image` widget.
 - **Automatic tests** compare the GPU output with the CPU output. The difference must be less than a small tolerance.
 
 ### 3.11 Two levels of parameters
 
-- **Roll parameters**: film type, format, film base, channel end points, curve, median rotation and crop.
+- **Roll parameters**: film type, format, film base, channel end points, curve, median rotation and crop, color fringe removal.
 - **Per-frame overrides**: save only the differences (rotation, crop, orientation and mirror, exposure, fine white balance, defect detection settings, manual dust corrections).
 - Save the project in a sidecar file (`roll.inverso.toml`). Processing is non-destructive. The app never changes the original files.
 
@@ -234,7 +243,7 @@ The app does not guess the orientation of the picture content. Only the user kno
 - Multiple selection, to apply one correction to more than one frame.
 - A **field note** a few pixels under the selected frame, over the strips below (they do not move): the manual edits of the frame as chips (or "Automatic settings"), the reason to check the crop, errors, "Open frame", and "Copy / paste settings" and "Reset to automatic" for the selected frames. The close button or Escape clears the selection and closes the note.
 - The roll name in the top bar.
-- A side panel with the film type and format of the roll, and the editable **roll settings**: the "Show only frames to check" filter. The roll metadata will also go here.
+- A side panel with the film type and format of the roll, and the editable **roll settings**: "Flip all horizontally", the "Remove color fringes" switch (color film only) with its sliders "Purple fringing" and "Color shift" while it is on, and the "Show only frames to check" filter. The roll metadata will also go here.
 - An icon-only "App settings" button in the top bar. There is no menu.
 
 **Single-frame view**

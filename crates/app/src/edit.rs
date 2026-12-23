@@ -10,7 +10,9 @@ use std::mem;
 
 use inverso_core::{EndPoints, FilmBase, ToneCurve};
 use inverso_engine::{crop_offset, effective_params, frame_curve};
-use inverso_project::{CropOffset, FrameOverrides, NormRect, Orientation, Roll, RollMetadata};
+use inverso_project::{
+    CropOffset, FrameOverrides, FringeRemoval, NormRect, Orientation, Roll, RollMetadata,
+};
 
 /// Largest number of commands that undo can go back.
 pub const MAX_HISTORY: usize = 100;
@@ -23,6 +25,7 @@ struct RollValues {
     crop_offset: Option<CropOffset>,
     end_points: Option<EndPoints>,
     curve: ToneCurve,
+    fringe_removal: Option<FringeRemoval>,
 }
 
 impl RollValues {
@@ -33,6 +36,7 @@ impl RollValues {
             crop_offset: roll.crop_offset,
             end_points: roll.end_points,
             curve: roll.curve.clone(),
+            fringe_removal: roll.fringe_removal,
         }
     }
 
@@ -42,6 +46,7 @@ impl RollValues {
         mem::swap(&mut self.crop_offset, &mut roll.crop_offset);
         mem::swap(&mut self.end_points, &mut roll.end_points);
         mem::swap(&mut self.curve, &mut roll.curve);
+        mem::swap(&mut self.fringe_removal, &mut roll.fringe_removal);
     }
 }
 
@@ -342,6 +347,16 @@ impl Command {
         };
         Self {
             changes: vec![change],
+        }
+    }
+
+    /// Sets the color fringe removal of the roll.
+    pub fn set_fringe_removal(roll: &Roll, value: FringeRemoval) -> Self {
+        Self {
+            changes: vec![Change::Roll(RollValues {
+                fringe_removal: Some(value),
+                ..RollValues::of(roll)
+            })],
         }
     }
 
@@ -667,7 +682,7 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::DensityRange;
+    use inverso_core::{ColorShift, DensityRange};
     use inverso_engine::FrameGeometry;
     use inverso_project::{FilmFormat, FilmType, Frame};
 
@@ -929,6 +944,31 @@ mod tests {
         let reset = Command::set_curve(&roll, None, None);
         history.apply(&mut roll, reset);
         assert_eq!(roll.curve, ToneCurve::default());
+    }
+
+    #[test]
+    fn fringe_removal_undoes_and_keeps_the_other_roll_values() {
+        let mut roll = roll(2);
+        roll.crop = Some(rect(0.1, 0.1, 0.8, 0.8));
+        roll.rotation = 1.5;
+        roll.curve = contrast_curve(3.0);
+        let start = roll.clone();
+        let setting = FringeRemoval::new(ColorShift {
+            red: -0.001,
+            blue: 0.002,
+        });
+        let mut history = History::default();
+
+        let command = Command::set_fringe_removal(&roll, setting);
+        history.apply(&mut roll, command);
+
+        let expected = Roll {
+            fringe_removal: Some(setting),
+            ..start.clone()
+        };
+        assert_eq!(roll, expected);
+        history.undo(&mut roll);
+        assert_eq!(roll, start);
     }
 
     #[test]

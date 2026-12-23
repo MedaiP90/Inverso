@@ -136,6 +136,7 @@ pub enum DefectFlag {
     DarkFieldMismatch,   // dark-field image ignored, software-only path used
     StarFieldSuspected,  // dust score lowered in one or more areas
     HighTextureFrame,    // many candidates rejected by the texture rule
+    PatternSuspected,    // dust spots rejected only because they repeat (fabric, mesh)
 }
 ```
 
@@ -293,6 +294,8 @@ All features are measured inside a box around the region. The box is 3 × the re
 
 > **Changed (D-163).** `f_z` of a line is the larger of the core median and the 75th percentile of `z_line` along the line. `f_t` uses the grain factor of 6.2. New feature `f_len` (hair and scratch): `clamp((L − 300 px) / (1000 px − 300 px), 0, 1)`.
 
+> **Changed (D-213).** New feature `f_p` (dust only): 1 for a spot of a regular pattern (section 7.4, "Repeated small spots"), else 0.
+
 ### 7.2 Score formula
 
 Each class uses a gated logistic score:
@@ -331,6 +334,8 @@ These weights are a start. Tune them with the synthetic test set (section 11).
 
 > **Changed (D-175).** B&W dust and hairs: sharpness weight + 6, `b` + 3 (neutral at sharpness 0.5). Without color, blurred image detail (sky through leaves, grass blades) is the main false defect.
 
+> **Changed (D-213).** Dust: `f_p` (minus) 6.0, on all film types. The neutrality does not make the loss smaller.
+
 ### 7.4 Hard cases
 
 | Case | Film types | Rule |
@@ -340,6 +345,7 @@ These weights are a start. Tune them with the synthetic test set (section 11).
 | Backlit fine hair of a person, rigging, wires | All | Texture energy and context lower the score. A real hair of a person is often in a group of parallel lines. If 3 or more parallel line regions are within 20 px of each other, reject them. |
 | Dark wires against a bright sky | All | Opposite polarity to dust. Only the `DensityDown` path can see them. The scratch rules need length, straightness and film-axis alignment, so most wires fail. |
 | Foliage, fabric, gravel | All | Neutrality (color films), isolation and texture energy |
+| Repeated small spots (polka dots, fabric, mesh, rows of bulbs) | All | A spot is a pattern member if it has 8 or more similar neighbors (area ratio 0.6 to 1.65, peak ratio 0.7 to 1.45, distance 12 to 200 px) and at least 80% of this group has a spacing within 10% of the median spacing of the group. Spots of the group with another spacing are not members. A member loses 6.0 in the dust score. Set `PatternSuspected` if a spot fails only because of this. |
 | Out-of-focus areas | All | No special rule. Defects are sharper than the image, so detection is easier here. |
 
 If more than 40% of the candidates in a frame fail because of `f_t`, set `HighTextureFrame`.
@@ -472,7 +478,15 @@ The settings are per frame only (D-150). There is no roll value and no app defau
 | `df_add_min_p` | 0.7 | 8.5 |
 | `df_add_min_scan_z` | 2.0 | 8.5 |
 
-All pixel values are for a 24 MP scan. For other sizes, scale them by `sqrt(megapixels / 24)`.
+All pixel values are for the reference scale of 166.7 px/mm on the film: a 35mm frame (36 mm) on the 6000 px side of a 24 MP scan. For another scale, multiply the lengths by `px_per_mm / 166.7` and the areas by its square. The factor stays in 0.25 to 4.0.
+
+The engine takes the px/mm of a frame from the first source that is available (D-210):
+
+1. The detected image area and the nominal size of the film format. A dimension that a fallback side limits is not used (D-207).
+2. The crop, if its aspect ratio is that of the format within 4%. The inner margin of the roll is added back (D-208).
+3. The scan size, if the film size is not known: the factor is `sqrt(megapixels / 24)`.
+
+Three values have a floor for small scales: `noise_block_px` 16 px, the line scales 0.7 px (half resolution), and `min_area_px` 2 px².
 
 ---
 

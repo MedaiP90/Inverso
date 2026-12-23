@@ -5,7 +5,7 @@ use super::candidates::Candidates;
 use super::density::Polarity;
 use super::lines::LineCandidate;
 use super::output::{DefectClass, ScratchKind};
-use super::params::DetectParams;
+use super::params::{DetectParams, scaled_area, scaled_length};
 use crate::components::{BoundingBox, Component, Run, runs_overlap};
 use crate::mask::merged;
 
@@ -156,7 +156,7 @@ impl Moments {
     }
 }
 
-/// Class limits of the region step, scaled to the scan size.
+/// Class limits of the region step, at the scale of the scan.
 struct Limits {
     min_area: f32,
     max_spot_area: f32,
@@ -169,12 +169,12 @@ struct Limits {
 impl Limits {
     fn new(params: &DetectParams, scale: f32) -> Self {
         Self {
-            min_area: params.min_area_px * scale * scale,
-            max_spot_area: params.max_spot_area_px * scale * scale,
+            min_area: params.scaled_min_area(scale),
+            max_spot_area: scaled_area(params.max_spot_area_px, scale),
             max_dust_elongation: params.max_dust_elongation,
-            hair_min_length: params.hair_min_length_px * scale,
-            scratch_min_length: params.scratch_min_length_px * scale,
-            scratch_max_fit_residual: params.scratch_max_fit_residual_px * scale,
+            hair_min_length: scaled_length(params.hair_min_length_px, scale),
+            scratch_min_length: scaled_length(params.scratch_min_length_px, scale),
+            scratch_max_fit_residual: scaled_length(params.scratch_max_fit_residual_px, scale),
         }
     }
 

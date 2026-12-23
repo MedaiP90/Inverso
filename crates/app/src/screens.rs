@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use iced::Task;
 use inverso_engine::ExportPresets;
-use inverso_project::Roll;
+use inverso_project::{FringeRemoval, Roll};
 
 use crate::edit::{Command, Turn};
 use crate::settings::Settings;
@@ -101,6 +101,14 @@ pub enum Action<M> {
     Drag(Command),
     /// End the drag: its steps make one undo step.
     DragEnd,
+    /// Measure the color shift of the scanning lens, then turn on the color
+    /// fringe removal of the roll with the result.
+    MeasureLens,
+    /// Set the color fringe removal of the roll as one undo step.
+    SetFringeRemoval(FringeRemoval),
+    /// Apply one step of a drag of a fringe removal slider; see
+    /// [`Action::DragEnd`].
+    DragFringeRemoval(FringeRemoval),
     /// Copy the overrides of the frame at this index.
     CopySettings(usize),
     /// Paste the copied overrides to the frames at these indices.
@@ -145,6 +153,9 @@ impl<M: Send + 'static> Action<M> {
             Self::Edit(command) => Action::Edit(command),
             Self::Drag(command) => Action::Drag(command),
             Self::DragEnd => Action::DragEnd,
+            Self::MeasureLens => Action::MeasureLens,
+            Self::SetFringeRemoval(value) => Action::SetFringeRemoval(value),
+            Self::DragFringeRemoval(value) => Action::DragFringeRemoval(value),
             Self::CopySettings(frame) => Action::CopySettings(frame),
             Self::PasteSettings(frames) => Action::PasteSettings(frames),
             Self::ResetFrames(frames) => Action::ResetFrames(frames),

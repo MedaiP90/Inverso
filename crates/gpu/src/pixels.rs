@@ -302,6 +302,10 @@ impl PixelPipeline {
                     center_y: crop.center_y,
                     sin: crop.sin,
                     cos: crop.cos,
+                    source_center_x: crop.source_center_x,
+                    source_center_y: crop.source_center_y,
+                    red_shift: crop.color_shift.red,
+                    blue_shift: crop.color_shift.blue,
                 };
                 let output = buffers
                     .crop
@@ -425,6 +429,10 @@ struct CropParams {
     center_y: f32,
     sin: f32,
     cos: f32,
+    source_center_x: f32,
+    source_center_y: f32,
+    red_shift: f32,
+    blue_shift: f32,
 }
 
 impl CropParams {

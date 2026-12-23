@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-23
+
+Removal of the color fringes of the scanning lens, a horizontal flip of the
+full roll, and better dust and scratch detection.
+
+### Added
+
+- Horizontal flip of the full roll, for film that you scan from the back:
+  "Flip all horizontally" in the side panel of the light table.
+- Removal of the color fringes of the scanning lens (chromatic aberration and
+  purple fringing) on color film, with the CLI option
+  `convert --remove-fringes`.
+- "Remove color fringes" switch in the side panel of the light table, for
+  color film. The app measures the scanning lens when you turn it on for the
+  first time. The sliders "Purple fringing" and "Color shift" set the amounts.
+- A message in the frame view when a frame has repeated small spots, for
+  example fabric or a mesh. Some dust can stay on such a frame.
+
+### Changed
+
+- The dust, hair, and scratch detection uses the real size of the film in the
+  scan, not the number of megapixels. It finds more defects on 120 film, but
+  it can also mark more fine image detail there. Check the dust mask.
+- The dust detection ignores most small spots that repeat at regular
+  distances, because they are usually part of the photo.
+- The detected defects of an existing project can be different from version
+  1.0.0.
+- The project file has format version 11. Older versions of Inverso cannot
+  open a project that this version saved.
+
 ## [1.0.0] - 2026-12-19
 
 First stable release of Inverso.
@@ -381,7 +411,8 @@ Packages are not signed. On macOS they are ad-hoc signed only.
 - File drag and drop does not work on native Wayland.
 - Only C-41 color negatives in 35 mm format.
 
-[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/MedaiP90/Inverso/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/MedaiP90/Inverso/compare/v0.5.0-beta.1...v1.0.0
 [0.5.0-beta.1]: https://github.com/MedaiP90/Inverso/compare/v0.4.0-alpha.1...v0.5.0-beta.1
 [0.4.0-alpha.1]: https://github.com/MedaiP90/Inverso/compare/v0.3.0-alpha.1...v0.4.0-alpha.1

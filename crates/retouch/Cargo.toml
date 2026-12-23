@@ -13,7 +13,8 @@ inverso-core = { path = "../core" }
 rayon.workspace = true
 
 [features]
-# Exposes the candidate masks to the GPU comparison tests of other crates.
+# Exposes the candidate masks to the GPU comparison tests of other crates,
+# and the detector without the pattern rule to the metrics tool.
 test-utils = []
 
 [lints]

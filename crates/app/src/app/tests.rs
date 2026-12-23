@@ -243,6 +243,25 @@ fn grid_rotation_of_three_frames_is_one_undo_step() {
 }
 
 #[test]
+fn flip_of_the_roll_changes_all_frames_in_one_undo_step() {
+    let mut state = state_with_roll(3);
+    state.project.as_mut().unwrap().roll.frames[1]
+        .overrides
+        .orientation = Some(Orientation::Cw90);
+    let _ = state.update(Message::RollGrid(roll_grid::Message::Clicked(0)));
+
+    let _ = state.update(Message::RollGrid(roll_grid::Message::FlipRoll));
+
+    assert_eq!(orientation(&state, 0), (Orientation::Upright, true));
+    assert_eq!(orientation(&state, 1), (Orientation::Cw270, true));
+    assert_eq!(orientation(&state, 2), (Orientation::Upright, true));
+    let _ = state.update(Message::Undo);
+    assert_eq!(orientation(&state, 0), (Orientation::Upright, false));
+    assert_eq!(orientation(&state, 1), (Orientation::Cw90, false));
+    assert_eq!(orientation(&state, 2), (Orientation::Upright, false));
+}
+
+#[test]
 fn a_rendered_thumbnail_clears_only_its_own_stale_generation() {
     let mut state = state_with_roll(2);
     state.stale.insert(0, 2);
@@ -577,4 +596,190 @@ fn invalid_project_file_shows_an_error() {
     assert_eq!(state.destination(), Destination::Welcome);
     assert!(state.project().is_none());
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+const LENS_SHIFT: ColorShift = ColorShift {
+    red: -0.001,
+    blue: 0.002,
+};
+
+fn fringe_removal(state: &State) -> Option<FringeRemoval> {
+    state.project.as_ref().unwrap().roll.fringe_removal
+}
+
+/// Moves the fringe switch of the roll grid.
+fn toggle_fringe_removal(state: &mut State, on: bool) {
+    let message = roll_grid::Message::FringeRemovalToggled(on);
+    let _ = state.update(Message::RollGrid(message));
+}
+
+/// Turns the fringe switch on for the first time and returns the cancel flag
+/// of its measurement.
+fn start_measurement(state: &mut State) -> Arc<AtomicBool> {
+    toggle_fringe_removal(state, true);
+    Arc::clone(&state.lens_cancel)
+}
+
+/// A state on the roll grid with the measured fringe removal turned on.
+fn state_with_fringe_removal() -> State {
+    let mut state = state_with_roll(2);
+    let cancel = start_measurement(&mut state);
+    let _ = state.update(Message::LensMeasured(cancel, Ok(LENS_SHIFT)));
+    state
+}
+
+#[test]
+fn a_measured_lens_turns_the_fringe_removal_on_and_undo_turns_it_off() {
+    let mut state = state_with_roll(2);
+
+    let cancel = start_measurement(&mut state);
+    assert!(grid(&state).is_measuring_lens());
+    assert_eq!(fringe_removal(&state), None);
+    let _ = state.update(Message::LensMeasured(cancel, Ok(LENS_SHIFT)));
+
+    let on = Some(FringeRemoval::new(LENS_SHIFT));
+    assert_eq!(fringe_removal(&state), on);
+    assert_eq!(grid(&state).fringe_removal(), on);
+    assert!(!grid(&state).is_measuring_lens());
+    let _ = state.update(Message::Undo);
+    assert_eq!(fringe_removal(&state), None);
+    assert_eq!(grid(&state).fringe_removal(), None);
+    let _ = state.update(Message::Redo);
+    assert_eq!(grid(&state).fringe_removal(), on);
+}
+
+#[test]
+fn a_lens_measured_behind_the_frame_view_updates_the_grid() {
+    let mut state = state_with_roll(2);
+    let cancel = start_measurement(&mut state);
+    let _ = state.update(Message::RollGrid(roll_grid::Message::Opened(0)));
+
+    let _ = state.update(Message::LensMeasured(cancel, Ok(LENS_SHIFT)));
+    let _ = state.update(Message::FrameView(frame_view::Message::BackToGrid));
+
+    assert!(!grid(&state).is_measuring_lens());
+    assert_eq!(
+        grid(&state).fringe_removal(),
+        Some(FringeRemoval::new(LENS_SHIFT))
+    );
+}
+
+#[test]
+fn off_and_on_keeps_the_fringe_values_without_a_measurement() {
+    let mut state = state_with_fringe_removal();
+    let setting = FringeRemoval {
+        shift_amount: 1.5,
+        fringe_amount: 0.25,
+        ..FringeRemoval::new(LENS_SHIFT)
+    };
+    let _ = state.perform(Action::SetFringeRemoval(setting));
+    let measurement = Arc::clone(&state.lens_cancel);
+
+    toggle_fringe_removal(&mut state, false);
+    let off = FringeRemoval {
+        enabled: false,
+        ..setting
+    };
+    assert_eq!(fringe_removal(&state), Some(off));
+    toggle_fringe_removal(&mut state, true);
+
+    assert_eq!(fringe_removal(&state), Some(setting));
+    assert!(!grid(&state).is_measuring_lens());
+    assert!(Arc::ptr_eq(&measurement, &state.lens_cancel));
+}
+
+#[test]
+fn a_drag_of_a_fringe_slider_is_one_undo_step_of_its_amount() {
+    type SliderMessage = fn(f32) -> roll_grid::Message;
+    let start = FringeRemoval::new(LENS_SHIFT);
+    let cases: [(SliderMessage, FringeRemoval); 2] = [
+        (
+            roll_grid::Message::FringeAmountChanged,
+            FringeRemoval {
+                fringe_amount: 0.2,
+                ..start
+            },
+        ),
+        (
+            roll_grid::Message::ShiftAmountChanged,
+            FringeRemoval {
+                shift_amount: 0.2,
+                ..start
+            },
+        ),
+    ];
+    for (moved_to, expected) in cases {
+        let mut state = state_with_fringe_removal();
+
+        for amount in [0.8, 0.5, 0.2] {
+            let _ = state.update(Message::RollGrid(moved_to(amount)));
+        }
+        let _ = state.update(Message::RollGrid(roll_grid::Message::FringeSliderReleased));
+
+        assert_eq!(fringe_removal(&state), Some(expected));
+        let _ = state.update(Message::Undo);
+        assert_eq!(fringe_removal(&state), Some(start));
+        assert_eq!(grid(&state).fringe_removal(), Some(start));
+    }
+}
+
+#[test]
+fn a_change_of_the_fringe_removal_renders_no_thumbnails() {
+    let mut state = state_with_fringe_removal();
+    toggle_fringe_removal(&mut state, false);
+    let _ = state.update(Message::Undo);
+
+    assert!(state.stale.is_empty());
+    assert!(state.unsaved);
+}
+
+#[test]
+fn a_lens_measured_after_the_roll_closed_changes_nothing() {
+    let mut state = state_with_roll(2);
+    let cancel = start_measurement(&mut state);
+    let _ = state.do_leave(Leave::CloseRoll);
+
+    let _ = state.update(Message::LensMeasured(
+        Arc::clone(&cancel),
+        Err("cancelled".to_owned()),
+    ));
+    let _ = state.update(Message::LensMeasured(cancel, Ok(LENS_SHIFT)));
+
+    assert_eq!(fringe_removal(&state), None);
+    assert_eq!(state.error(), None);
+}
+
+#[test]
+fn a_lens_measured_for_another_roll_changes_nothing() {
+    let project = analyzed_project("lens-other-roll");
+    inverso_project::save(&project.roll, &project.file).unwrap();
+    let leaves = [
+        Leave::OpenProject(project.file.clone()),
+        Leave::Analyze(Box::new(project.clone())),
+    ];
+    for leave in leaves {
+        let mut state = state_with_roll(2);
+        let cancel = start_measurement(&mut state);
+        let _ = state.do_leave(leave);
+
+        let _ = state.update(Message::LensMeasured(cancel, Ok(LENS_SHIFT)));
+
+        assert_eq!(state.project(), Some(&project));
+    }
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_failed_measurement_leaves_the_fringe_removal_off_and_shows_the_error() {
+    let mut state = state_with_roll(2);
+    let cancel = start_measurement(&mut state);
+
+    let _ = state.update(Message::LensMeasured(
+        cancel,
+        Err("no frame can be read".to_owned()),
+    ));
+
+    assert_eq!(fringe_removal(&state), None);
+    assert!(!grid(&state).is_measuring_lens());
+    assert!(state.error().unwrap().contains("no frame can be read"));
 }

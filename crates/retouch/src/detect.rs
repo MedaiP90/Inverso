@@ -29,14 +29,15 @@ use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
 use candidates::Candidates;
 use features::{FeatureMeter, Features};
-use hard_cases::{StarField, reject_parallel_hairs};
-use params::{DetectParams, pixel_scale};
+use hard_cases::{SpotPattern, StarField, reject_parallel_hairs};
+use params::DetectParams;
 use regions::{Region, extract_regions};
 use score::ScoreRule;
 
 pub use debug::write_debug_images;
 pub use density::Polarity;
 pub use output::{CredibilityMap, DefectClass, DefectFlag, DefectMap, DefectRegion, ScratchKind};
+pub use params::PixelScale;
 
 /// Direction of the film length in the image that the detector gets.
 /// Transport scratches are almost always parallel to it.
@@ -46,29 +47,41 @@ pub enum FilmAxis {
     Vertical,
 }
 
+/// One frame to detect defects in, with the facts about its film and scan.
+#[derive(Copy, Clone, Debug)]
+pub struct DetectInput<'a> {
+    /// The linear frame inside its crop, before the film base division.
+    pub image: &'a LinearImage,
+    pub film_base: &'a FilmBase,
+    pub film_type: FilmType,
+    pub film_axis: FilmAxis,
+    /// Adapts the pixel parameters to the scan.
+    pub scale: PixelScale,
+    /// A class that is off gives no region.
+    pub settings: &'a DefectSettings,
+}
+
 /// Finds the dust, hairs and scratches of one frame (design sections 6, 7).
-///
-/// `image` is the linear frame inside its crop, before the film base
-/// division. `scan_size` is the width and height of the full scan: it sets
-/// the pixel scale of the parameters. A class that `settings` turns off
-/// gives no region.
-pub fn detect_defects(
-    image: &LinearImage,
-    film_base: &FilmBase,
-    film_type: FilmType,
-    film_axis: FilmAxis,
-    scan_size: (usize, usize),
-    settings: &DefectSettings,
-) -> DefectMap {
-    let input = Input {
-        film_type,
-        film_axis,
-        scan_size,
-        settings,
-    };
-    match Detection::run(image, film_base, &input, &DetectParams::default()) {
+pub fn detect_defects(input: &DetectInput<'_>) -> DefectMap {
+    detect_with_params(input, &DetectParams::default())
+}
+
+/// [`detect_defects`] without the rule for repeated spots, to measure what
+/// the rule changes.
+#[cfg(feature = "test-utils")]
+pub fn detect_defects_without_pattern_rule(input: &DetectInput<'_>) -> DefectMap {
+    detect_with_params(input, &DetectParams::without_pattern_rule())
+}
+
+fn detect_with_params(input: &DetectInput<'_>, params: &DetectParams) -> DefectMap {
+    match Detection::run(input, params) {
         Some(detection) => detection.into_map(),
-        None => DefectMap::new(image.width(), image.height(), Vec::new(), Vec::new()),
+        None => DefectMap::new(
+            input.image.width(),
+            input.image.height(),
+            Vec::new(),
+            Vec::new(),
+        ),
     }
 }
 
@@ -81,30 +94,18 @@ pub fn detect_defects(
 /// Returns the error of `filters`. The caller can then run
 /// [`detect_defects`] on the CPU.
 pub fn detect_defects_with(
-    image: &LinearImage,
-    film_base: &FilmBase,
-    film_type: FilmType,
-    film_axis: FilmAxis,
-    scan_size: (usize, usize),
-    settings: &DefectSettings,
+    input: &DetectInput<'_>,
     filters: &dyn DefectFilters,
 ) -> Result<DefectMap, FilterError> {
-    let input = Input {
-        film_type,
-        film_axis,
-        scan_size,
-        settings,
-    };
-    let detection = Detection::run_with(
-        image,
-        film_base,
-        &input,
-        &DetectParams::default(),
-        Some(filters),
-    )?;
+    let detection = Detection::run_with(input, &DetectParams::default(), Some(filters))?;
     Ok(match detection {
         Some(detection) => detection.into_map(),
-        None => DefectMap::new(image.width(), image.height(), Vec::new(), Vec::new()),
+        None => DefectMap::new(
+            input.image.width(),
+            input.image.height(),
+            Vec::new(),
+            Vec::new(),
+        ),
     })
 }
 
@@ -131,29 +132,15 @@ pub fn candidate_masks(
     image: &LinearImage,
     film_base: &FilmBase,
     film_axis: FilmAxis,
-    scan_size: (usize, usize),
+    scale: PixelScale,
     filters: Option<&dyn DefectFilters>,
 ) -> Result<CandidateMasks, FilterError> {
     let params = DetectParams::default();
-    let (scan_width, scan_height) = scan_size;
     let candidates = match filters {
-        Some(filters) => Candidates::find_with(
-            image,
-            film_base,
-            film_axis,
-            scan_width,
-            scan_height,
-            &params,
-            filters,
-        )?,
-        None => Candidates::find(
-            image,
-            film_base,
-            film_axis,
-            scan_width,
-            scan_height,
-            &params,
-        ),
+        Some(filters) => {
+            Candidates::find_with(image, film_base, film_axis, scale, &params, filters)?
+        }
+        None => Candidates::find(image, film_base, film_axis, scale, &params),
     };
     let (width, height) = (image.width(), image.height());
     let mask = |found: &mut dyn Iterator<Item = &crate::components::Component>| {
@@ -177,16 +164,7 @@ pub fn candidate_masks(
     })
 }
 
-/// The inputs of the detection besides the image and the film base.
-#[derive(Copy, Clone, Debug)]
-struct Input<'a> {
-    film_type: FilmType,
-    film_axis: FilmAxis,
-    scan_size: (usize, usize),
-    settings: &'a DefectSettings,
-}
-
-impl Input<'_> {
+impl DetectInput<'_> {
     fn class_settings(&self, class: DefectClass) -> ClassSettings {
         match class {
             DefectClass::Dust => self.settings.dust,
@@ -203,6 +181,7 @@ struct Scored {
     features: Features,
     score: Option<f32>,
     fails_by_texture: bool,
+    fails_by_pattern: bool,
 }
 
 /// All results of one detection, also the intermediate ones for the debug
@@ -217,13 +196,8 @@ struct Detection {
 
 impl Detection {
     /// Runs the detector on the CPU; `None` if every class is off.
-    fn run(
-        image: &LinearImage,
-        film_base: &FilmBase,
-        input: &Input,
-        params: &DetectParams,
-    ) -> Option<Self> {
-        match Self::run_with(image, film_base, input, params, None) {
+    fn run(input: &DetectInput<'_>, params: &DetectParams) -> Option<Self> {
+        match Self::run_with(input, params, None) {
             Ok(detection) => detection,
             // Without other filters the CPU runs them, and it cannot fail.
             Err(_) => unreachable!("internal error: the CPU filter steps failed"),
@@ -233,9 +207,7 @@ impl Detection {
     /// Runs the detector with the filter steps on `filters` (`None`: the
     /// CPU); `None` if every class is off.
     fn run_with(
-        image: &LinearImage,
-        film_base: &FilmBase,
-        input: &Input,
+        input: &DetectInput<'_>,
         params: &DetectParams,
         filters: Option<&dyn DefectFilters>,
     ) -> Result<Option<Self>, FilterError> {
@@ -246,29 +218,25 @@ impl Detection {
         {
             return Ok(None);
         }
-        let (scan_width, scan_height) = input.scan_size;
-        let scale = pixel_scale(scan_width, scan_height);
-        let film_axis = input.film_axis;
+        let scale = input.scale.factor();
+        let (image, film_base, film_axis) = (input.image, input.film_base, input.film_axis);
         let candidates = match filters {
-            Some(filters) => Candidates::find_with(
-                image,
-                film_base,
-                film_axis,
-                scan_width,
-                scan_height,
-                params,
-                filters,
-            )?,
-            None => Candidates::find(image, film_base, film_axis, scan_width, scan_height, params),
+            Some(filters) => {
+                Candidates::find_with(image, film_base, film_axis, input.scale, params, filters)?
+            }
+            None => Candidates::find(image, film_base, film_axis, input.scale, params),
         };
 
         let mut regions = extract_regions(&candidates, params, scale);
         regions.retain(|region| input.class_settings(region.class).enabled);
         reject_parallel_hairs(&mut regions, params, scale);
         let star_field = StarField::find(&candidates, input.film_type, params, scale);
+        let spot_pattern =
+            SpotPattern::find(candidates.spots.get(Polarity::DensityUp), params, scale);
 
         let meter = FeatureMeter {
             candidates: &candidates,
+            spot_pattern: &spot_pattern,
             film_type: input.film_type,
             film_axis: input.film_axis,
             params,
@@ -299,6 +267,7 @@ impl Detection {
                 Scored {
                     score,
                     fails_by_texture: rule.fails_by_texture(&features, threshold),
+                    fails_by_pattern: rule.fails_by_pattern(&features, threshold),
                     region,
                     features,
                 }
@@ -313,6 +282,9 @@ impl Detection {
         let texture_failures = scored.iter().filter(|s| s.fails_by_texture).count();
         if gated > 0 && texture_failures as f32 > params.high_texture_fraction * gated as f32 {
             flags.push(DefectFlag::HighTextureFrame);
+        }
+        if scored.iter().any(|s| s.fails_by_pattern) {
+            flags.push(DefectFlag::PatternSuspected);
         }
         Ok(Some(Self {
             candidates,

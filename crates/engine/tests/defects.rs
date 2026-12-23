@@ -8,11 +8,11 @@ use std::sync::Mutex;
 use inverso_core::color::srgb_encode;
 use inverso_core::test_utils::speckled_negative;
 use inverso_core::{
-    DefectSettings, DensityRange, EndPoints, FilmBase, LinearImage, NegativeParams,
+    ColorShift, DefectSettings, DensityRange, EndPoints, FilmBase, LinearImage, NegativeParams,
 };
 use inverso_engine::{Engine, EngineOptions, Progress, RenderSize, Rendered, Step};
 use inverso_io::ExportOptions;
-use inverso_project::{DustSpot, FilmFormat, FilmType, Frame, Roll};
+use inverso_project::{DustSpot, FilmFormat, FilmType, Frame, FringeRemoval, Roll};
 
 const SCAN: (usize, usize) = (1200, 800);
 /// Centers of the specks: the first one for the detection, the second one
@@ -143,6 +143,30 @@ fn detection_repairs_the_speck_and_a_second_render_uses_the_cache() {
             .len(),
         spots.len()
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_the_shift_amount_of_the_fringe_removal_detects_again() {
+    let dir = test_dir("fringes");
+    let mut roll = roll(&dir, Some(DefectSettings::default()));
+    let mut setting = FringeRemoval::new(ColorShift {
+        red: 0.001,
+        blue: -0.001,
+    });
+    roll.fringe_removal = Some(setting);
+    let engine = Engine::new(EngineOptions::default());
+    render(&engine, &roll);
+
+    setting.fringe_amount = 0.5;
+    roll.fringe_removal = Some(setting);
+    let (_, steps) = render_at(&engine, &roll, RenderSize::Full);
+    assert!(steps.is_empty(), "the strength keeps the mask: {steps:?}");
+
+    setting.shift_amount = 0.5;
+    roll.fringe_removal = Some(setting);
+    let (_, steps) = render_at(&engine, &roll, RenderSize::Full);
+    assert_eq!(steps.len(), 2, "the shift needs a new detection");
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::fringe_removal::FringeRemoval;
 use crate::metadata::RollMetadata;
 use crate::roll::Roll;
 
@@ -12,7 +13,7 @@ use crate::roll::Roll;
 pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 
 /// Version of the project file format that this code writes and reads.
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// Error of the project file save and load.
 #[derive(Debug, thiserror::Error)]
@@ -125,6 +126,7 @@ pub fn load(path: &Path) -> Result<Roll, ProjectError> {
     let mut table: toml::Table = toml::from_str(&text).map_err(parse_error)?;
     migrate(&mut table, header.schema_version);
     let mut roll = table.try_into::<ProjectFile>().map_err(parse_error)?.roll;
+    roll.fringe_removal = roll.fringe_removal.map(FringeRemoval::limited);
     let dir = project_dir(path).map_err(io_error)?;
     for source in source_paths(&mut roll) {
         *source = normalize(&dir.join(&*source));
@@ -177,7 +179,9 @@ fn migrate(file: &mut toml::Table, version: u32) {
     // loads with empty metadata. Older versions refuse it, because their
     // save would drop the metadata. Version 10 adds the last export
     // settings of the roll. An older file loads without them. Older versions
-    // refuse it, because their save would drop them.
+    // refuse it, because their save would drop them. Version 11 adds the
+    // removal of the color fringes. An older file loads with it off. Older
+    // versions refuse it, because their save would drop the setting.
     if version < SCHEMA_VERSION {
         file.insert("schema_version".into(), i64::from(SCHEMA_VERSION).into());
     }
@@ -240,7 +244,7 @@ mod tests {
     use std::num::NonZeroU32;
 
     use inverso_core::{
-        ClassSettings, CurvePoint, DefectSettings, DensityRange, EndPoints, FilmBase,
+        ClassSettings, ColorShift, CurvePoint, DefectSettings, DensityRange, EndPoints, FilmBase,
         NegativeParams, NormRect, Sensitivity,
     };
     use inverso_detect::{ConfidenceFactors, DetectionFlag, FrameGeometry, RollMedians, Side};
@@ -379,7 +383,7 @@ mod tests {
         save(&roll, &path).unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
-        assert!(text.starts_with("schema_version = 10\n"), "{text}");
+        assert!(text.starts_with("schema_version = 11\n"), "{text}");
         assert!(text.contains("orientation = \"cw90\""), "{text}");
         assert!(text.contains("mirror = true"), "{text}");
         assert!(
@@ -426,7 +430,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 10\n")
+                .starts_with("schema_version = 11\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -449,7 +453,7 @@ mod tests {
         assert!(
             fs::read_to_string(&path)
                 .unwrap()
-                .starts_with("schema_version = 10\n")
+                .starts_with("schema_version = 11\n")
         );
         fs::remove_dir_all(dir).unwrap();
     }
@@ -476,7 +480,7 @@ mod tests {
         assert_eq!(added[0].x, 0.4);
         save(&roll, &path).unwrap();
         let saved = fs::read_to_string(&path).unwrap();
-        assert!(saved.starts_with("schema_version = 10\n"), "{saved}");
+        assert!(saved.starts_with("schema_version = 11\n"), "{saved}");
         assert!(!saved.contains("old_roll_strength"), "{saved}");
         assert!(!saved.contains("old_frame_strength"), "{saved}");
         assert!(
@@ -609,6 +613,84 @@ mod tests {
     }
 
     #[test]
+    fn fringe_removal_survives_round_trip() {
+        let dir = test_dir("fringe-removal");
+        let path = dir.join(PROJECT_FILE_NAME);
+        let mut roll = Roll::new(FilmType::C41, FilmFormat::Mm35, vec![]);
+        roll.fringe_removal = Some(FringeRemoval {
+            enabled: false,
+            shift: ColorShift {
+                red: -0.00122,
+                blue: 0.00124,
+            },
+            shift_amount: 1.5,
+            fringe_amount: 0.25,
+        });
+
+        save(&roll, &path).unwrap();
+
+        assert_eq!(load(&path).unwrap(), roll);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Loads a project file with the given lines in `[fringe_removal]`.
+    fn load_fringe_removal(name: &str, lines: &str) -> FringeRemoval {
+        let dir = test_dir(name);
+        let path = dir.join(PROJECT_FILE_NAME);
+        let text = format!(
+            "schema_version = 11\nfilm = \"c41\"\nformat = \"35mm\"\n\
+             [fringe_removal]\nenabled = true\n{lines}"
+        );
+        fs::write(&path, text).unwrap();
+        let setting = load(&path).unwrap().fringe_removal.unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        setting
+    }
+
+    #[test]
+    fn load_limits_the_fringe_amounts_to_their_range() {
+        let high = load_fringe_removal(
+            "fringe-high",
+            "shift_amount = 5.0\nfringe_amount = 5.0\nshift = { red = 0.001, blue = 0.0 }\n",
+        );
+        assert_eq!((high.shift_amount, high.fringe_amount), (2.0, 1.0));
+
+        let low = load_fringe_removal(
+            "fringe-low",
+            "shift_amount = -1.0\nfringe_amount = -1.0\nshift = { red = 0.001, blue = 0.0 }\n",
+        );
+        assert_eq!((low.shift_amount, low.fringe_amount), (0.0, 0.0));
+    }
+
+    #[test]
+    fn load_replaces_fringe_values_that_are_not_finite() {
+        let setting = load_fringe_removal(
+            "fringe-not-finite",
+            "shift_amount = nan\nfringe_amount = inf\nshift = { red = nan, blue = 0.001 }\n",
+        );
+
+        let expected = FringeRemoval::new(ColorShift {
+            red: 0.0,
+            blue: 0.001,
+        });
+        assert_eq!(setting, expected);
+    }
+
+    #[test]
+    fn version_10_file_loads_without_fringe_removal() {
+        let dir = test_dir("version-10");
+        let path = dir.join(PROJECT_FILE_NAME);
+        fs::write(
+            &path,
+            "schema_version = 10\nfilm = \"c41\"\nformat = \"35mm\"\n",
+        )
+        .unwrap();
+
+        assert_eq!(load(&path).unwrap().fringe_removal, None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn roll_without_analysis_survives_round_trip() {
         let dir = test_dir("not-analyzed");
         let path = dir.join(PROJECT_FILE_NAME);
@@ -624,14 +706,14 @@ mod tests {
     fn load_refuses_a_newer_schema_version() {
         let dir = test_dir("future");
         let path = dir.join(PROJECT_FILE_NAME);
-        fs::write(&path, "schema_version = 11\nnew_field = true\n").unwrap();
+        fs::write(&path, "schema_version = 12\nnew_field = true\n").unwrap();
 
         let result = load(&path);
 
         assert!(
             matches!(
                 result,
-                Err(ProjectError::UnsupportedVersion { found: 11, .. })
+                Err(ProjectError::UnsupportedVersion { found: 12, .. })
             ),
             "{result:?}"
         );

@@ -7,8 +7,6 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-use inverso_core::{DefectSettings, FilmBase, FilmType, LinearImage};
-
 use super::background::FACTOR;
 use super::density::PerPolarity;
 use super::features::Features;
@@ -16,7 +14,7 @@ use super::noise::percentile_of;
 use super::output::to_byte;
 use super::params::DetectParams;
 use super::plane::Plane;
-use super::{DefectClass, DefectMap, Detection, FilmAxis, Input};
+use super::{DefectClass, DefectMap, DetectInput, Detection};
 use crate::components::{Component, Run};
 use crate::mask::{grow, merged};
 
@@ -45,25 +43,11 @@ const SCRATCH_COLOR: [f32; 3] = [1.0, 0.3, 0.9];
 /// - `regions.tsv`: the box, score and features of each scored region.
 ///
 /// Nothing is written if every class is off.
-pub fn write_debug_images(
-    image: &LinearImage,
-    film_base: &FilmBase,
-    film_type: FilmType,
-    film_axis: FilmAxis,
-    scan_size: (usize, usize),
-    settings: &DefectSettings,
-    folder: &Path,
-) -> io::Result<DefectMap> {
-    let input = Input {
-        film_type,
-        film_axis,
-        scan_size,
-        settings,
-    };
-    let Some(detection) = Detection::run(image, film_base, &input, &DetectParams::default()) else {
+pub fn write_debug_images(input: &DetectInput<'_>, folder: &Path) -> io::Result<DefectMap> {
+    let Some(detection) = Detection::run(input, &DetectParams::default()) else {
         return Ok(DefectMap::new(
-            image.width(),
-            image.height(),
+            input.image.width(),
+            input.image.height(),
             Vec::new(),
             Vec::new(),
         ));
@@ -128,13 +112,14 @@ pub fn write_debug_images(
         )?;
     }
 
-    let features: [(&str, FeatureValue); 10] = [
+    let features: [(&str, FeatureValue); 11] = [
         ("contrast", |f| f.contrast),
         ("neutrality", |f| f.neutrality.unwrap_or(0.0)),
         ("isolation", |f| f.isolation),
         ("sharpness", |f| f.sharpness),
         ("texture", |f| f.texture),
         ("context", |f| f.context),
+        ("pattern", |f| f.pattern),
         ("shape", |f| f.shape),
         ("axis", |f| f.axis),
         ("length", |f| f.length),
@@ -166,7 +151,7 @@ fn write_region_table(path: &Path, detection: &Detection) -> io::Result<()> {
     let mut file = BufWriter::new(File::create(path)?);
     writeln!(
         file,
-        "class\tpolarity\tleft\ttop\tright\tbottom\tlength\tscore\tcontrast\tneutrality\tisolation\tsharpness\ttexture\tcontext\tshape\taxis\tlength_f\tridge"
+        "class\tpolarity\tleft\ttop\tright\tbottom\tlength\tscore\tcontrast\tneutrality\tisolation\tsharpness\ttexture\tcontext\tpattern\tshape\taxis\tlength_f\tridge"
     )?;
     for scored in &detection.scored {
         let (region, f) = (&scored.region, &scored.features);
@@ -174,7 +159,7 @@ fn write_region_table(path: &Path, detection: &Detection) -> io::Result<()> {
         let score = scored.score.map_or(String::new(), |s| format!("{s:.3}"));
         writeln!(
             file,
-            "{:?}\t{:?}\t{}\t{}\t{}\t{}\t{:.0}\t{score}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}",
+            "{:?}\t{:?}\t{}\t{}\t{}\t{}\t{:.0}\t{score}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}",
             region.class,
             region.polarity,
             b.left,
@@ -188,6 +173,7 @@ fn write_region_table(path: &Path, detection: &Detection) -> io::Result<()> {
             f.sharpness,
             f.texture,
             f.context,
+            f.pattern,
             f.shape,
             f.axis,
             f.length,

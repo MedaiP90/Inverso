@@ -10,6 +10,7 @@ use inverso_core::{
 use inverso_detect::{DetectParams, FrameGeometry, RollMedians};
 use serde::{Deserialize, Serialize};
 
+use crate::fringe_removal::FringeRemoval;
 use crate::metadata::RollMetadata;
 
 /// Channels of the exported TIFF of a B&W roll.
@@ -279,6 +280,10 @@ pub struct Roll {
     /// Photo of the light source without film, for the flat-field correction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flat_field: Option<PathBuf>,
+    /// Removal of the color fringes of the scanning lens. `None` until the
+    /// user turns it on for the first time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fringe_removal: Option<FringeRemoval>,
     /// Manual crop of all frames, in normalized source coordinates. It
     /// replaces the detected crop of each frame. With `crop_offset`, it is
     /// used only for the frames without a detected crop.
@@ -337,6 +342,7 @@ impl Roll {
             bw_source: BwSource::default(),
             bw_output: BwOutput::default(),
             flat_field: None,
+            fringe_removal: None,
             crop: None,
             rotation: 0.0,
             crop_offset: None,

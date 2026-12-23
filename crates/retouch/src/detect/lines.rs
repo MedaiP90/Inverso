@@ -9,7 +9,7 @@ use super::FilmAxis;
 use super::density::{PerPolarity, Polarity};
 use super::noise::{NoiseModel, percentile_of, robust_sigma};
 use super::oriented::oriented_line_z_both;
-use super::params::DetectParams;
+use super::params::{DetectParams, scaled_length};
 use super::plane::Plane;
 use crate::components::{BoundingBox, Component, Run};
 
@@ -161,15 +161,15 @@ pub(crate) fn work_samples(
 pub(crate) fn work_scales(params: &DetectParams, scale: f32) -> Vec<f32> {
     let factor = line_factor(params) as f32;
     params
-        .line_scales_half_px
+        .scaled_line_scales(scale)
         .iter()
-        .map(|scale_half_px| scale_half_px * scale * 2.0 / factor)
+        .map(|scale_half_px| scale_half_px * 2.0 / factor)
         .collect()
 }
 
 /// Length of the oriented line segments, in pixels of the work resolution.
 pub(crate) fn oriented_length(params: &DetectParams, scale: f32) -> f32 {
-    params.oriented_length_px * scale / line_factor(params) as f32
+    scaled_length(params.oriented_length_px, scale) / line_factor(params) as f32
 }
 
 /// Scale-normalized Hessian eigenvalues of one scale.

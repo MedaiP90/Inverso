@@ -60,7 +60,7 @@ pub enum EngineError {
     #[error("the flat-field photo cannot be used")]
     FlatField(#[source] FlatFieldError),
 
-    #[error("all {} frames of the roll failed", .0.len())]
+    #[error("all {} frames failed", .0.len())]
     AllFramesFailed(Vec<FrameFailure>),
 
     #[error("cannot estimate the film base")]

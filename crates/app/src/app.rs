@@ -12,8 +12,9 @@ use iced::futures::channel::oneshot;
 use iced::keyboard::Key;
 use iced::widget::{button, column, container, image, row, stack, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
+use inverso_core::ColorShift;
 use inverso_engine::{Backend, Engine, ExportPresets, GpuMode, GpuNotice};
-use inverso_project::{FrameOverrides, Roll, RollMetadata};
+use inverso_project::{FrameOverrides, FringeRemoval, Roll, RollMetadata};
 
 use crate::edit::{Command, History, Turn};
 use crate::presets::Presets;
@@ -31,9 +32,9 @@ use crate::widgets::renderer_probe;
 enum Screen {
     Welcome(welcome::State),
     /// The new roll dialog over the welcome screen.
-    RollSettings(roll_settings::State, welcome::State),
+    RollSettings(Box<roll_settings::State>, welcome::State),
     Analysis(analysis::State),
-    RollGrid(roll_grid::State),
+    RollGrid(Box<roll_grid::State>),
     FrameView(Box<frame_view::State>),
 }
 
@@ -74,9 +75,9 @@ pub struct State {
     /// The open roll; `None` until the user makes or opens one.
     project: Option<Project>,
     /// The roll settings form of the running analysis, shown again on cancel.
-    before_analysis: Option<roll_settings::State>,
+    before_analysis: Option<Box<roll_settings::State>>,
     /// The roll grid while the frame view shows, so the selection stays.
-    before_frame_view: Option<roll_grid::State>,
+    before_frame_view: Option<Box<roll_grid::State>>,
     /// Thumbnails of the open roll, by frame index. A stale thumbnail stays
     /// until its new render is ready.
     thumbnails: HashMap<usize, image::Handle>,
@@ -88,6 +89,8 @@ pub struct State {
     edit_generation: u64,
     /// Stops the running thumbnail render when a newer one starts.
     rerender_cancel: Arc<AtomicBool>,
+    /// Stops the running measurement of the lens and drops its result.
+    lens_cancel: Arc<AtomicBool>,
     /// Undo and redo of the edits of the open roll.
     history: History,
     /// Overrides that "Copy settings" copied.
@@ -151,6 +154,8 @@ pub enum Message {
     /// The render delay after the edit with this generation ended.
     RenderStale(u64),
     ThumbnailRendered(analysis::Rerendered),
+    /// The measurement of the lens with this cancel flag ended.
+    LensMeasured(Arc<AtomicBool>, Result<ColorShift, String>),
     /// The backend selection for this GPU mode ended.
     GpuSelected(GpuMode, Backend, Option<GpuNotice>),
     /// The window renderer is known: `true` for `wgpu`, `false` for the
@@ -238,6 +243,7 @@ impl State {
             stale: HashMap::new(),
             edit_generation: 0,
             rerender_cancel: Arc::default(),
+            lens_cancel: Arc::default(),
             history: History::default(),
             clipboard: None,
             frame_errors: Vec::new(),
@@ -389,6 +395,9 @@ impl State {
             (_, Message::ThumbnailRendered(rendered)) => {
                 self.thumbnail_rendered(rendered);
                 Action::None
+            }
+            (_, Message::LensMeasured(cancel, result)) => {
+                return self.lens_measured(&cancel, result);
             }
             (_, Message::AutoSave(generation)) => {
                 if generation == self.save_generation {
@@ -569,6 +578,19 @@ impl State {
                 return self.edit(|history, roll| history.drag(roll, command));
             }
             Action::DragEnd => self.history.end_drag(),
+            Action::MeasureLens => return self.measure_lens(),
+            Action::SetFringeRemoval(value) => {
+                return self.edit(|history, roll| {
+                    let command = Command::set_fringe_removal(roll, value);
+                    history.apply(roll, command)
+                });
+            }
+            Action::DragFringeRemoval(value) => {
+                return self.edit(|history, roll| {
+                    let command = Command::set_fringe_removal(roll, value);
+                    history.drag(roll, command)
+                });
+            }
             Action::CopySettings(frame) => {
                 self.clipboard = self
                     .project
@@ -615,6 +637,7 @@ impl State {
     /// Keeps `project` and runs its analysis. The roll settings form is kept
     /// for a cancel.
     fn start_analysis(&mut self, project: Project) -> Task<Message> {
+        self.lens_cancel.store(true, Ordering::Relaxed);
         let (screen, task) = analysis::State::start(project.roll.clone(), self.engine());
         self.project = Some(project);
         self.history.clear();
@@ -664,6 +687,7 @@ impl State {
         if project.roll.negative.is_none() {
             return self.start_analysis(project);
         }
+        self.lens_cancel.store(true, Ordering::Relaxed);
         let (screen, task) = analysis::State::open(project.roll.clone(), self.engine());
         self.project = Some(project);
         self.history.clear();
@@ -676,7 +700,8 @@ impl State {
     /// Runs `change` on the history and the open roll. `change` gives the
     /// frames that it changed, or `None` if nothing changed. The frame view
     /// renders again at once; the thumbnails render after
-    /// [`RERENDER_DELAY`] without edits.
+    /// [`RERENDER_DELAY`] without edits. The thumbnails have no fringe
+    /// removal, so its change does not render them.
     fn edit(
         &mut self,
         change: impl FnOnce(&mut History, &mut Roll) -> Option<Vec<usize>>,
@@ -684,14 +709,14 @@ impl State {
         let Some(project) = &mut self.project else {
             return Task::none();
         };
+        let old_fringe_removal = project.roll.fringe_removal;
         let Some(affected) = change(&mut self.history, &mut project.roll) else {
             return Task::none();
         };
-        if let Screen::RollGrid(grid) = &mut self.screen {
+        let fringe_removal = project.roll.fringe_removal;
+        for grid in grids(&mut self.screen, &mut self.before_frame_view) {
             grid.set_metadata(&project.roll.metadata);
-        }
-        if let Some(grid) = &mut self.before_frame_view {
-            grid.set_metadata(&project.roll.metadata);
+            grid.set_fringe_removal(fringe_removal);
         }
         // A metadata change has no affected frames: save it, render nothing.
         if affected.is_empty() {
@@ -703,38 +728,92 @@ impl State {
             let Some(frame) = project.roll.frames.get(index) else {
                 continue;
             };
-            if let Screen::RollGrid(grid) = &mut self.screen {
-                grid.update_check(index, frame);
-            }
-            if let Some(grid) = &mut self.before_frame_view {
+            for grid in grids(&mut self.screen, &mut self.before_frame_view) {
                 grid.update_check(index, frame);
             }
         }
-        self.edit_generation += 1;
-        let generation = self.edit_generation;
-        self.stale
-            .extend(affected.iter().map(|&frame| (frame, generation)));
         let preview = match &mut self.screen {
             Screen::FrameView(view) => view
                 .set_roll(project.roll.clone(), &affected)
                 .map(Message::FrameView),
             _ => Task::none(),
         };
+        if fringe_removal != old_fringe_removal {
+            return Task::batch([preview, self.roll_changed()]);
+        }
+        self.edit_generation += 1;
+        let generation = self.edit_generation;
+        self.stale
+            .extend(affected.iter().map(|&frame| (frame, generation)));
         let rerender =
             Task::future(delay(RERENDER_DELAY)).map(move |()| Message::RenderStale(generation));
         Task::batch([preview, rerender, self.roll_changed()])
     }
 
+    /// Measures the color shift of the scanning lens on its own thread,
+    /// because it decodes several scans.
+    fn measure_lens(&mut self) -> Task<Message> {
+        let Some(project) = &self.project else {
+            return Task::none();
+        };
+        self.lens_cancel.store(true, Ordering::Relaxed);
+        self.lens_cancel = Arc::default();
+        let cancel = Arc::clone(&self.lens_cancel);
+        let (roll, engine) = (project.roll.clone(), self.engine());
+        let (sender, receiver) = oneshot::channel();
+        thread::spawn({
+            let cancel = Arc::clone(&cancel);
+            move || {
+                let result = engine.measure_color_shift(&roll, &cancel);
+                _ = sender.send(result.map_err(error_text));
+            }
+        });
+        Task::perform(receiver, move |result| {
+            let result = result.unwrap_or_else(|_| Err("the measurement stopped".to_owned()));
+            Message::LensMeasured(Arc::clone(&cancel), result)
+        })
+    }
+
+    /// Turns on the color fringe removal with the measured shift, or shows
+    /// the error. A result for a roll that is not open now is dropped: its
+    /// `cancel` flag is set.
+    fn lens_measured(
+        &mut self,
+        cancel: &AtomicBool,
+        result: Result<ColorShift, String>,
+    ) -> Task<Message> {
+        if cancel.load(Ordering::Relaxed) {
+            return Task::none();
+        }
+        for grid in grids(&mut self.screen, &mut self.before_frame_view) {
+            grid.end_lens_measurement();
+        }
+        match result {
+            Ok(shift) => self.edit(|history, roll| {
+                // A redo during the measurement can bring back an older setting.
+                if roll.fringe_removal.is_some() {
+                    return None;
+                }
+                let command = Command::set_fringe_removal(roll, FringeRemoval::new(shift));
+                history.apply(roll, command)
+            }),
+            Err(error) => {
+                let message = format!("cannot measure the lens: {error}");
+                tracing::error!("{message}");
+                self.error = Some(message);
+                Task::none()
+            }
+        }
+    }
+
     /// Turns the paste buttons of the screens on when settings were copied.
     fn sync_can_paste(&mut self) {
         let can_paste = self.clipboard.is_some();
-        match &mut self.screen {
-            Screen::RollGrid(grid) => grid.set_can_paste(can_paste),
-            Screen::FrameView(view) => view.set_can_paste(can_paste),
-            _ => {}
-        }
-        if let Some(grid) = &mut self.before_frame_view {
+        for grid in grids(&mut self.screen, &mut self.before_frame_view) {
             grid.set_can_paste(can_paste);
+        }
+        if let Screen::FrameView(view) = &mut self.screen {
+            view.set_can_paste(can_paste);
         }
     }
 
@@ -790,10 +869,7 @@ impl State {
 
     /// Shows `thumbnail` for the frame at `frame` on all screens.
     fn show_thumbnail(&mut self, frame: usize, thumbnail: image::Handle) {
-        if let Screen::RollGrid(grid) = &mut self.screen {
-            grid.set_thumbnail(frame, thumbnail.clone());
-        }
-        if let Some(grid) = &mut self.before_frame_view {
+        for grid in grids(&mut self.screen, &mut self.before_frame_view) {
             grid.set_thumbnail(frame, thumbnail.clone());
         }
         if let Screen::FrameView(view) = &mut self.screen {
@@ -906,7 +982,7 @@ impl State {
                         tracing::warn!("the roll grid opens only with an open roll");
                         return;
                     };
-                    Screen::RollGrid(grid)
+                    Screen::RollGrid(Box::new(grid))
                 }
             },
             Destination::FrameView => {
@@ -932,6 +1008,12 @@ impl State {
             }
         };
         self.screen = next;
+        // A slider that the keyboard moved sends no release.
+        self.history.end_drag();
+        if destination != Destination::RollGrid {
+            // The user left the roll.
+            self.lens_cancel.store(true, Ordering::Relaxed);
+        }
         self.apply_default_folder();
         self.apply_presets();
         if destination == Destination::Welcome {
@@ -1003,6 +1085,8 @@ impl State {
         if let Screen::RollGrid(grid) = &self.screen {
             screen.set_selection(grid.selection().iter().copied().collect());
         }
+        // A slider that the keyboard moved sends no release.
+        self.history.end_drag();
         if let Screen::RollGrid(grid) =
             std::mem::replace(&mut self.screen, Screen::FrameView(Box::new(screen)))
         {
@@ -1175,10 +1259,7 @@ impl State {
         self.settings = settings;
         self.apply_default_folder();
         let first = self.settings.frames_to_check_first;
-        if let Screen::RollGrid(grid) = &mut self.screen {
-            grid.set_check_first(first);
-        }
-        if let Some(grid) = &mut self.before_frame_view {
+        for grid in grids(&mut self.screen, &mut self.before_frame_view) {
             grid.set_check_first(first);
         }
         let Some(path) = &self.settings_path else {
@@ -1190,6 +1271,23 @@ impl State {
             self.error = Some(message);
         }
     }
+}
+
+/// The roll grid on `screen` and the one kept behind the frame view, so a
+/// change of the roll reaches both. It takes the two fields, not the state,
+/// so the caller can also borrow the open roll.
+fn grids<'a>(
+    screen: &'a mut Screen,
+    before_frame_view: &'a mut Option<Box<roll_grid::State>>,
+) -> impl Iterator<Item = &'a mut roll_grid::State> {
+    let on_screen = match screen {
+        Screen::RollGrid(grid) => Some(grid),
+        _ => None,
+    };
+    on_screen
+        .into_iter()
+        .chain(before_frame_view)
+        .map(Box::as_mut)
 }
 
 /// Window size of the first start, before the settings have one.

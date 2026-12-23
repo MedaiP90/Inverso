@@ -6,6 +6,8 @@
 //!   fails (exit code 1) if a target of the frame detection is missed.
 //! - `defects`: measures the defect detection on synthetic defects painted
 //!   on clean local tiles, and fails if a target is missed.
+//! - `patterns`: measures the rule for repeated spots on synthetic frames,
+//!   with and without the rule. It needs no scan.
 //!
 //! Run from the workspace root: `cargo run --release -p inverso-metrics -- detect`.
 
@@ -13,6 +15,7 @@ mod dataset;
 mod defects;
 mod detect;
 mod geometry;
+mod patterns;
 mod propose;
 mod synthetic;
 
@@ -60,10 +63,25 @@ enum Command {
         /// Sensitivity of all defect classes.
         #[arg(long, value_enum, default_value_t = SensitivityArg::Medium)]
         sensitivity: SensitivityArg,
+        /// Scales the frames down to this many pixels per mm on the film,
+        /// to measure a larger format. A 6x6 frame on a 24 MP scan has 71.4.
+        #[arg(long)]
+        px_per_mm: Option<f32>,
         /// Folder for the detector debug images of each tile, clean and
         /// with the first painted variant (about 15 MB per tile).
         #[arg(long)]
         debug: Option<PathBuf>,
+    },
+    /// Measures the rule for repeated spots on synthetic frames with dots, a
+    /// mesh or dense dust: the accepted pattern spots and the dust recall,
+    /// without and with the rule.
+    Patterns {
+        /// Random frames of each case.
+        #[arg(long, default_value_t = 8)]
+        seeds: u64,
+        /// Sensitivity of all defect classes.
+        #[arg(long, value_enum, default_value_t = SensitivityArg::Medium)]
+        sensitivity: SensitivityArg,
     },
 }
 
@@ -95,13 +113,19 @@ fn main() -> anyhow::Result<ExitCode> {
             tiles,
             seeds,
             sensitivity,
+            px_per_mm,
             debug,
         } => Ok(exit_code(defects::run(
             &tiles,
             seeds,
             sensitivity.into(),
+            px_per_mm,
             debug.as_deref(),
         )?)),
+        Command::Patterns { seeds, sensitivity } => {
+            patterns::run(seeds, sensitivity.into())?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
