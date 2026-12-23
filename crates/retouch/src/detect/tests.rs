@@ -357,17 +357,13 @@ fn the_spot_pattern_holds_the_dots_at_each_sensitivity() {
         };
         Detection::run(&input, &DetectParams::default()).unwrap()
     };
-    let (low, high) = (
-        detection_at(Sensitivity::Low),
-        detection_at(Sensitivity::High),
-    );
-    assert_eq!(low.spot_pattern, high.spot_pattern);
-    let members = high
-        .scored
-        .iter()
-        .filter(|scored| high.spot_pattern.contains(&scored.region))
-        .count();
-    assert_eq!(members, 36);
+    let members_at = |sensitivity| {
+        let detection = detection_at(sensitivity);
+        let scored = detection.scored.iter();
+        scored.filter(|s| s.features.pattern == 1.0).count()
+    };
+    assert_eq!(members_at(Sensitivity::Low), 36);
+    assert_eq!(members_at(Sensitivity::High), 36);
 }
 
 #[test]

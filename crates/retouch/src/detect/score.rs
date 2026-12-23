@@ -24,6 +24,12 @@ const BW_SOFT_DETAIL_SHARPNESS: f32 = 6.0;
 const BW_SHARP_EDGE: f32 = 0.5;
 /// Bias added to dust in a star field cell.
 const STAR_FIELD_BIAS: f32 = 1.5;
+/// Score loss of dust that is a pattern member.
+const PATTERN_WEIGHT: f32 = 3.0;
+/// Share of the pattern loss that a fully neutral spot does not get. Dust
+/// is neutral and colored fabric dots are not, but black-and-white dots are
+/// also almost neutral, so a part of the loss stays.
+const PATTERN_NEUTRAL_RELIEF: f32 = 0.5;
 
 /// Weights, bias and contrast gate of one class.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -40,6 +46,8 @@ struct Weights {
     texture: f32,
     /// Subtracted.
     context: f32,
+    /// Subtracted.
+    pattern: f32,
     /// Bias `b` at `Medium` sensitivity.
     bias: f32,
     /// Lowest contrast feature `f_z`.
@@ -65,6 +73,7 @@ const DUST: Weights = Weights {
     ridge: 0.0,
     texture: 2.0,
     context: 1.5,
+    pattern: PATTERN_WEIGHT,
     bias: 4.0,
     gate: 0.5,
 };
@@ -80,6 +89,7 @@ const HAIR: Weights = Weights {
     ridge: RIDGE,
     texture: 1.5,
     context: 1.0,
+    pattern: 0.0,
     bias: 4.2 + RIDGE_BIAS,
     gate: 0.4,
 };
@@ -99,6 +109,7 @@ const SCRATCH: Weights = Weights {
     ridge: RIDGE,
     texture: 1.0,
     context: 0.5,
+    pattern: 0.0,
     bias: 6.7 + RIDGE_BIAS,
     gate: 0.4,
 };
@@ -165,6 +176,7 @@ impl ScoreRule {
         if features.contrast < w.gate {
             return None;
         }
+        let pattern_relief = 1.0 - PATTERN_NEUTRAL_RELIEF * features.neutrality.unwrap_or(0.0);
         let sum = w.contrast * features.contrast
             + w.neutrality * features.neutrality.unwrap_or(0.0)
             + w.isolation * features.isolation
@@ -175,6 +187,7 @@ impl ScoreRule {
             + w.ridge * features.ridge
             - w.texture * texture
             - w.context * features.context
+            - w.pattern * features.pattern * pattern_relief
             - w.bias;
         Some(1.0 / (1.0 + (-sum).exp()))
     }
@@ -192,6 +205,7 @@ mod tests {
             sharpness: 0.7,
             texture,
             context: 0.0,
+            pattern: 0.0,
             shape: 0.8,
             axis: 0.0,
             length: 0.0,
@@ -244,6 +258,63 @@ mod tests {
             score(DefectClass::Hair, true),
             score(DefectClass::Hair, false)
         );
+    }
+
+    /// The weighted sum `s` of a region, from its score at `Medium`.
+    fn weighted_sum(class: DefectClass, film_type: FilmType, features: &Features) -> f32 {
+        let rule = ScoreRule::new(class, film_type, Sensitivity::Medium, false);
+        let score = rule.score(features).unwrap();
+        (score / (1.0 - score)).ln()
+    }
+
+    /// How much `s` falls when the region becomes a pattern member.
+    fn pattern_loss(class: DefectClass, film_type: FilmType, neutrality: Option<f32>) -> f32 {
+        let sum = |pattern| {
+            let region = Features {
+                neutrality,
+                pattern,
+                ..features(0.6, 0.0)
+            };
+            weighted_sum(class, film_type, &region)
+        };
+        sum(0.0) - sum(1.0)
+    }
+
+    #[track_caller]
+    fn assert_close(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1e-3, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn colored_pattern_member_gets_the_full_loss() {
+        let loss = pattern_loss(DefectClass::Dust, FilmType::C41, Some(0.0));
+        assert_close(loss, 3.0);
+    }
+
+    #[test]
+    fn neutral_pattern_member_gets_half_of_the_loss() {
+        let loss = pattern_loss(DefectClass::Dust, FilmType::C41, Some(1.0));
+        assert_close(loss, 1.5);
+    }
+
+    #[test]
+    fn bw_pattern_member_gets_the_full_loss() {
+        let loss = pattern_loss(DefectClass::Dust, FilmType::Bw, None);
+        assert_close(loss, 3.0);
+    }
+
+    #[test]
+    fn dust_outside_a_pattern_keeps_its_score() {
+        // The sum of the other terms and the bias, without a pattern term.
+        let sum = weighted_sum(DefectClass::Dust, FilmType::C41, &features(0.6, 0.0));
+        assert_close(sum, 3.0);
+    }
+
+    #[test]
+    fn pattern_does_not_change_lines() {
+        for class in [DefectClass::Hair, DefectClass::Scratch(ScratchKind::Base)] {
+            assert_eq!(pattern_loss(class, FilmType::C41, Some(0.0)), 0.0);
+        }
     }
 
     #[test]

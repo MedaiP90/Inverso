@@ -177,11 +177,6 @@ struct Scored {
 #[derive(Clone, Debug)]
 struct Detection {
     candidates: Candidates,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the score does not use the pattern yet")
-    )]
-    spot_pattern: SpotPattern,
     scored: Vec<Scored>,
     flags: Vec<DefectFlag>,
     accept_threshold: f32,
@@ -229,6 +224,7 @@ impl Detection {
 
         let meter = FeatureMeter {
             candidates: &candidates,
+            spot_pattern: &spot_pattern,
             film_type: input.film_type,
             film_axis: input.film_axis,
             params,
@@ -276,7 +272,6 @@ impl Detection {
         }
         Ok(Some(Self {
             candidates,
-            spot_pattern,
             scored,
             flags,
             accept_threshold: threshold,

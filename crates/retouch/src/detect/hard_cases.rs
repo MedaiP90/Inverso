@@ -172,10 +172,6 @@ impl SpotPattern {
     }
 
     /// Returns `true` if `region` is a spot of a pattern.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the score does not use the pattern yet")
-    )]
     pub(crate) fn contains(&self, region: &Region) -> bool {
         self.members.contains_key(&region.bounding_box)
     }

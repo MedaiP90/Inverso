@@ -7,6 +7,7 @@ use inverso_core::{CHANNELS, FilmType};
 use super::FilmAxis;
 use super::background::FACTOR;
 use super::candidates::Candidates;
+use super::hard_cases::SpotPattern;
 use super::lines::skeleton;
 use super::noise::{median_of, percentile_of};
 use super::output::DefectClass;
@@ -47,6 +48,8 @@ pub(crate) struct Features {
     pub texture: f32,
     /// `f_c`: strongest background gradient near the region.
     pub context: f32,
+    /// `f_p`: 1 for a member of a pattern of repeated spots, else 0.
+    pub pattern: f32,
     /// `f_shape`: roundness, length or straightness, for each class.
     pub shape: f32,
     /// `f_a`: alignment of a scratch with the film axis; 0 for the others.
@@ -63,6 +66,7 @@ pub(crate) struct Features {
 /// Measures the features of the regions of one frame.
 pub(crate) struct FeatureMeter<'a> {
     pub candidates: &'a Candidates,
+    pub spot_pattern: &'a SpotPattern,
     pub film_type: FilmType,
     pub film_axis: FilmAxis,
     pub params: &'a DetectParams,
@@ -144,6 +148,11 @@ impl FeatureMeter<'_> {
             .clamp(0.0, 1.0),
             texture: ((texture_ratio - 1.0) / FULL_TEXTURE_RATIO).clamp(0.0, 1.0),
             context: self.context(region, contrast),
+            pattern: if self.spot_pattern.contains(region) {
+                1.0
+            } else {
+                0.0
+            },
             shape: self.shape(region),
             axis: self.axis(region),
             length: region.length_px.map_or(0.0, |length| {
@@ -638,8 +647,10 @@ mod tests {
             .collect();
         assert_eq!(dust.len(), 1, "{regions:?}");
         assert_eq!(dust[0].polarity, Polarity::DensityUp);
+        let spots = candidates.spots.get(Polarity::DensityUp);
         let meter = FeatureMeter {
             candidates: &candidates,
+            spot_pattern: &SpotPattern::find(spots, &params, 1.0),
             film_type: FilmType::C41,
             film_axis: FilmAxis::Horizontal,
             params: &params,

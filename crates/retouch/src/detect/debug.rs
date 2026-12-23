@@ -112,13 +112,14 @@ pub fn write_debug_images(input: &DetectInput<'_>, folder: &Path) -> io::Result<
         )?;
     }
 
-    let features: [(&str, FeatureValue); 10] = [
+    let features: [(&str, FeatureValue); 11] = [
         ("contrast", |f| f.contrast),
         ("neutrality", |f| f.neutrality.unwrap_or(0.0)),
         ("isolation", |f| f.isolation),
         ("sharpness", |f| f.sharpness),
         ("texture", |f| f.texture),
         ("context", |f| f.context),
+        ("pattern", |f| f.pattern),
         ("shape", |f| f.shape),
         ("axis", |f| f.axis),
         ("length", |f| f.length),
@@ -150,7 +151,7 @@ fn write_region_table(path: &Path, detection: &Detection) -> io::Result<()> {
     let mut file = BufWriter::new(File::create(path)?);
     writeln!(
         file,
-        "class\tpolarity\tleft\ttop\tright\tbottom\tlength\tscore\tcontrast\tneutrality\tisolation\tsharpness\ttexture\tcontext\tshape\taxis\tlength_f\tridge"
+        "class\tpolarity\tleft\ttop\tright\tbottom\tlength\tscore\tcontrast\tneutrality\tisolation\tsharpness\ttexture\tcontext\tpattern\tshape\taxis\tlength_f\tridge"
     )?;
     for scored in &detection.scored {
         let (region, f) = (&scored.region, &scored.features);
@@ -158,7 +159,7 @@ fn write_region_table(path: &Path, detection: &Detection) -> io::Result<()> {
         let score = scored.score.map_or(String::new(), |s| format!("{s:.3}"));
         writeln!(
             file,
-            "{:?}\t{:?}\t{}\t{}\t{}\t{}\t{:.0}\t{score}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}",
+            "{:?}\t{:?}\t{}\t{}\t{}\t{}\t{:.0}\t{score}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}",
             region.class,
             region.polarity,
             b.left,
@@ -172,6 +173,7 @@ fn write_region_table(path: &Path, detection: &Detection) -> io::Result<()> {
             f.sharpness,
             f.texture,
             f.context,
+            f.pattern,
             f.shape,
             f.axis,
             f.length,
