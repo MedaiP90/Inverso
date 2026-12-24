@@ -17,12 +17,14 @@ pub use input::{auto_exposure, digital_matrix, input_matrix};
 pub use lut::{LutCache, LutSize, PreviewLut};
 pub use render::{Effects, PrintOutput, Printer, simulation_text};
 
+use std::error::Error;
+
 use inverso_core::image::ImageError;
 
 /// Name and version of the simulation engine.
 ///
 /// Files store it, because another version can give other colors.
-pub const ENGINE: &str = "spektrafilm-rs 0.1.2-inverso.1";
+pub const ENGINE: &str = "spektrafilm-rs 0.2.0-inverso.1";
 
 /// Error of the film simulation.
 #[derive(Debug, thiserror::Error)]
@@ -45,9 +47,9 @@ pub enum PrintError {
     #[error("film simulation returned an invalid image")]
     InvalidOutput(#[from] ImageError),
 
-    /// The engine gives its errors only as text.
-    #[error("film simulation failed: {0}")]
-    Engine(String),
+    /// The source has no fixed type, because no public item shows a type of the engine.
+    #[error("film simulation failed")]
+    Engine(#[source] Box<dyn Error + Send + Sync>),
 }
 
 #[cfg(test)]

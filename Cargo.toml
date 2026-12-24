@@ -56,9 +56,9 @@ bytemuck = { version = "1.25.2", features = ["derive"] }
 naga = { version = "=27.0.3", features = ["wgsl-in"] }
 # Film simulation engine, a fork. Used only in `inverso-print`. The three packages
 # need the same tag. After a change of the tag, change `ENGINE` in `inverso-print` too.
-spektrafilm-core = { git = "https://github.com/MedaiP90/spektrafilm-rs", tag = "v0.1.2-inverso.1", features = ["embedded-data"] }
-spektrafilm-gpu = { git = "https://github.com/MedaiP90/spektrafilm-rs", tag = "v0.1.2-inverso.1" }
-spektrafilm-math = { git = "https://github.com/MedaiP90/spektrafilm-rs", tag = "v0.1.2-inverso.1" }
+spektrafilm-core = { git = "https://github.com/MedaiP90/spektrafilm-rs", tag = "v0.2.0-inverso.1", features = ["embedded-data"] }
+spektrafilm-gpu = { git = "https://github.com/MedaiP90/spektrafilm-rs", tag = "v0.2.0-inverso.1" }
+spektrafilm-math = { git = "https://github.com/MedaiP90/spektrafilm-rs", tag = "v0.2.0-inverso.1" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

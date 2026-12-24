@@ -26,7 +26,7 @@ impl Simulation {
         let (film, print) = (load_profile(film.id())?, load_profile(print_id)?);
         Pipeline::new_with_source(film, print, params, &EmbeddedSource)
             .map(Self)
-            .map_err(PrintError::Engine)
+            .map_err(engine_error)
     }
 
     /// Exposes `image` and returns the finished picture in linear light.
@@ -36,7 +36,11 @@ impl Simulation {
 }
 
 fn load_profile(stock: &str) -> Result<Profile, PrintError> {
-    load_profile_from(&EmbeddedSource, stock).map_err(|error| PrintError::Engine(error.to_string()))
+    load_profile_from(&EmbeddedSource, stock).map_err(engine_error)
+}
+
+fn engine_error(error: spektrafilm_core::Error) -> PrintError {
+    PrintError::Engine(Box::new(error))
 }
 
 /// Runs `process` on `image` in the image type of the engine, and converts the

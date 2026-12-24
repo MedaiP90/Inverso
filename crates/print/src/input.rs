@@ -5,6 +5,7 @@ use inverso_core::{
     CHANNELS, CameraImage, Corrections, LinearImage, Matrix3, PrintSettings, downscale,
 };
 use rayon::prelude::*;
+use spektrafilm_core::params::AutoExposureMethod;
 use spektrafilm_core::stages::filming::{measure_autoexposure_ev, metering_matrix};
 use spektrafilm_math::colorspace::{ColorSpace, chromatic_adaptation_matrix_cat16_f64};
 
@@ -14,7 +15,6 @@ use crate::{PreviewLut, PrintError};
 /// Long side of the copy that the light meter reads. The meter skips pixels
 /// of a larger image, and a mean of all pixels is more stable.
 const METER_LONG_SIDE: usize = 256;
-const METER_PATTERN: &str = "center_weighted";
 
 /// The matrix from the camera RGB of a photo to the light on the film, in
 /// linear ProPhoto RGB: white balance, exposure, and color space in one step.
@@ -71,7 +71,7 @@ pub fn auto_exposure(photo: &CameraImage) -> Result<f32, PrintError> {
     Ok(measure_autoexposure_ev(
         &engine_image(light)?,
         &metering_matrix(ColorSpace::ProPhotoRgb),
-        METER_PATTERN,
+        AutoExposureMethod::CenterWeighted,
     ))
 }
 

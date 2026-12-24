@@ -1,7 +1,7 @@
 # Reference renders of the film simulation
 
 These files come from `tests/reference/` of the
-[spektrafilm-rs fork](https://github.com/MedaiP90/spektrafilm-rs), tag `v0.1.2-inverso.1`.
+[spektrafilm-rs fork](https://github.com/MedaiP90/spektrafilm-rs), tag `v0.2.0-inverso.1`.
 The Python project [spektrafilm](https://github.com/andreavolpato/spektrafilm) by Andrea Volpato
 made them, commit `3bb2c2d2801ff68b92019cf1dbcbb133d60832bc`. Never make them with the engine of Inverso.
 

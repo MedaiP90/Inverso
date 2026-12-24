@@ -9786,10 +9786,10 @@ express Statement of Purpose.
 GNU General Public License v3.0 only
 
 Used by:
-  spektrafilm-core 0.1.2-inverso.1
-  spektrafilm-gpu 0.1.2-inverso.1
-  spektrafilm-math 0.1.2-inverso.1
-  spektrafilm-model 0.1.2-inverso.1
+  spektrafilm-core 0.2.0-inverso.1
+  spektrafilm-gpu 0.2.0-inverso.1
+  spektrafilm-math 0.2.0-inverso.1
+  spektrafilm-model 0.2.0-inverso.1
 
 GNU GENERAL PUBLIC LICENSE
 Version 3, 29 June 2007
