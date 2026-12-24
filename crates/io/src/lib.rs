@@ -6,6 +6,7 @@ mod export;
 mod icc;
 mod metadata;
 mod orientation;
+mod photo_info;
 mod raster;
 mod raw;
 mod xmp;
@@ -20,6 +21,7 @@ pub use export::{
 };
 pub use metadata::{MetadataBlock, MetadataTemplate};
 pub use orientation::ExifOrientation;
+pub use photo_info::{PhotoInfo, read_photo_info};
 
 use std::error::Error as StdError;
 use std::path::{Path, PathBuf};

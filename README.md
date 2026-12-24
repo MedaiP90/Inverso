@@ -186,7 +186,9 @@ inverso-cli print ./photos --film kodak_ektar_100 --color-space display-p3 --out
 
 The export options of `convert` work here too, for example `--preset`, `--file-format`, and `--resize`. ProPhoto RGB is not available, so the preset "Archive TIFF" needs `--color-space` with another space.
 
-The command prints one photo at a time. A photo of 26 megapixels needs about 3.4 GB of memory.
+The exported file keeps the camera, lens, date, exposure, author, copyright, and description of the photo. The description also names the simulated film and paper. The GPS position is left out, so that a published photo does not show a private place.
+
+The command prints one photo at a time. A photo of 26 megapixels needs about 3.4 GB of memory. The largest print has 100 megapixels, which need about 14 GB.
 
 ### Stop and exit codes
 

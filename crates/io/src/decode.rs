@@ -159,7 +159,7 @@ pub fn decode_photo(path: &Path, white_balance: WhiteBalance) -> Result<DecodedF
     decode_bytes(path, &bytes, detect_kind(path, &bytes), white_balance)
 }
 
-fn read_file(path: &Path) -> Result<Vec<u8>, DecodeError> {
+pub(crate) fn read_file(path: &Path) -> Result<Vec<u8>, DecodeError> {
     fs::read(path).map_err(|source| DecodeError::Io {
         path: path.to_owned(),
         source,
@@ -262,7 +262,7 @@ fn scan_kind(path: &Path, bytes: &[u8]) -> Result<SourceKind, DecodeError> {
     }
 }
 
-fn detect_kind(path: &Path, bytes: &[u8]) -> SourceKind {
+pub(crate) fn detect_kind(path: &Path, bytes: &[u8]) -> SourceKind {
     const TIFF_MAGIC: [&[u8]; 4] = [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"];
 
     if bytes.starts_with(&[0xff, 0xd8, 0xff]) {

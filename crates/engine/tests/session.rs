@@ -809,3 +809,54 @@ fn time_of_a_part_with_effects() {
         println!("full photo, {long_side} pixels: {:.2?}", start.elapsed());
     }
 }
+
+#[test]
+fn the_print_size_is_known_after_a_decode_and_follows_the_crop() {
+    let dir = test_dir("print-pixels");
+    let path = dir.join("a.tif");
+    // The stored pixels are turned, so the upright photo is 40 × 60.
+    write_photo(&path, (60, 40), 6, |_, _| [118; 3]);
+    let mut session = slide_session([path]);
+    let engine = SessionEngine::default();
+    assert_eq!(engine.print_pixels(&session.photos[0]), None);
+
+    engine
+        .view(&session, 0, RenderSize::Full, LutSize::Draft)
+        .unwrap();
+
+    assert_eq!(engine.print_pixels(&session.photos[0]), Some(40 * 60));
+    session.photos[0].geometry.crop = Some(NormRect {
+        x: 0.0,
+        y: 0.25,
+        width: 0.5,
+        height: 0.5,
+    });
+    assert_eq!(engine.print_pixels(&session.photos[0]), Some(20 * 30));
+}
+
+#[test]
+fn a_turned_photo_exports_upright_with_the_simulation_in_its_metadata() {
+    let dir = test_dir("metadata");
+    let path = dir.join("a.tif");
+    write_photo(&path, (24, 16), 6, |_, _| [118; 3]);
+    let mut session = slide_session([path]);
+
+    let slide = export(&session, &job(dir.join("slide")));
+    session.settings.print.film = "kodak_portra_400".into();
+    let print = export(&session, &job(dir.join("print")));
+
+    let frame = inverso_io::decode(&print.written[0]).unwrap();
+    let image = &frame.camera_image.image;
+    assert_eq!((image.width(), image.height()), (16, 24));
+    assert_eq!(frame.orientation, inverso_io::ExifOrientation::default());
+    let has_text = |report: &ExportReport, text: &str| {
+        let bytes = fs::read(&report.written[0]).unwrap();
+        String::from_utf8_lossy(&bytes).contains(text)
+    };
+    let on_paper =
+        "Film simulation: Kodak Portra 400 on Kodak Professional Portra Endura (spektrafilm)";
+    assert!(has_text(&print, on_paper));
+    let scan = "Film simulation: Fujifilm Velvia 100 (spektrafilm)";
+    assert!(has_text(&slide, scan));
+    assert!(!has_text(&print, "<AnalogExif:"));
+}

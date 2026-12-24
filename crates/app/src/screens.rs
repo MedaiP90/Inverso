@@ -138,7 +138,7 @@ pub enum Destination {
     Presets,
     /// The "About Inverso" dialog, in place of the app settings dialog.
     About,
-    /// The export dialog over the roll grid.
+    /// The export dialog over the grid of the roll or the session.
     Export,
 }
 
@@ -171,7 +171,7 @@ pub enum Action<M> {
     ForgetRecentProject(PathBuf),
     /// Save the open roll or session now.
     SaveProject,
-    /// Keep this table as the last export of the open roll and run the
+    /// Keep this table as the last export of the open document and run the
     /// export task. Its messages go back to the dialog.
     StartExport(toml::Table, Task<M>),
     /// Keep and save the changed export presets.

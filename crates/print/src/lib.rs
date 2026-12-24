@@ -15,7 +15,7 @@ pub use catalog::{
 };
 pub use input::{auto_exposure, digital_matrix, input_matrix};
 pub use lut::{LutCache, LutSize, PreviewLut};
-pub use render::{Effects, PrintOutput, Printer};
+pub use render::{Effects, PrintOutput, Printer, simulation_text};
 
 use inverso_core::image::ImageError;
 

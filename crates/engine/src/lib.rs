@@ -49,7 +49,7 @@ pub use inverso_retouch::{DefectClass, DefectFlag, DefectMap, Disc, FilmAxis, Sc
 pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_end_points};
 pub use pipeline::{DefectScan, RenderSize, Rendered, exposure_gain, reference_exposure};
 pub use print_part::{EffectsView, PrintPart};
-pub use session::SessionEngine;
+pub use session::{LARGE_PRINT_PIXELS, MAX_PRINT_PIXELS, SessionEngine, print_name_values};
 pub use view::{FrameView, PrintView, ViewInput};
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.

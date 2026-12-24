@@ -8,7 +8,7 @@ use little_exif::metadata::Metadata;
 use crate::xmp::XmpProperties;
 
 /// Text of the EXIF `Software` tag.
-const SOFTWARE: &str = concat!("Inverso ", env!("CARGO_PKG_VERSION"));
+pub(crate) const SOFTWARE: &str = concat!("Inverso ", env!("CARGO_PKG_VERSION"));
 
 /// Metadata of one exported frame, ready to embed in a TIFF, JPEG, or PNG
 /// file.

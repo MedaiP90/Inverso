@@ -9,12 +9,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use inverso_core::{
-    CameraImage, LinearImage, NormRect, PrintSettings, crop_rotate, downscale, orient,
+    CameraImage, CropGeometry, LinearImage, NormRect, PrintSettings, crop_rotate, downscale, orient,
 };
 use inverso_io::{ExportOptions, WhiteBalance};
 use inverso_print::{
-    Film, LutCache, LutSize, PreviewLut, PrintOutput, Printer, auto_exposure, digital_matrix,
-    input_matrix,
+    Film, LutCache, LutSize, PreviewLut, PrintError, PrintOutput, Printer, auto_exposure,
+    digital_matrix, input_matrix, simulation_text,
 };
 use inverso_project::{PhotoGeometry, PrintSession, SessionPhoto, SessionSettings};
 
@@ -29,12 +29,22 @@ use crate::pipeline::{RenderSize, Rendered};
 use crate::print_part::{EffectsView, PrintPart};
 use crate::view::PrintView;
 
+/// Largest print that the export makes, in pixels after the crop. A print needs
+/// about 140 bytes for each pixel, so this one needs about 14 GB.
+///
+/// shortcut: a fixed limit does not know the memory of the computer; compare with
+/// the free memory if exports fail on small computers.
+pub const MAX_PRINT_PIXELS: usize = 100_000_000;
+/// A print with more pixels than this one needs more than 7 GB of memory. The app
+/// shows a warning.
+pub const LARGE_PRINT_PIXELS: usize = 50_000_000;
+
 /// Runs the operations on a session. It keeps the decoded photo on screen, the
 /// last LUTs, and the exposure of each photo, so a new setting needs no new
 /// decode. Clones share them.
 #[derive(Clone, Debug, Default)]
 pub struct SessionEngine {
-    exposures: AutoExposures,
+    measurements: PhotoMeasurements,
     luts: Arc<Mutex<LutCache>>,
     on_screen: Arc<Mutex<Option<PhotoOnScreen>>>,
     /// Held during a render with all effects. All screens share it, so the
@@ -206,7 +216,7 @@ impl SessionEngine {
             other => {
                 // Free the old photo before the new one takes memory.
                 drop(other);
-                PhotoOnScreen::load(path, &self.exposures)?
+                PhotoOnScreen::load(path, &self.measurements)?
             }
         };
         Ok(work(on_screen.insert(current)))
@@ -254,7 +264,7 @@ impl SessionEngine {
             cancel,
             |index| {
                 let (photo, settings, lut) = &prints[&index];
-                let thumbnail = Photo::load(&photo.path, &self.exposures).map(|loaded| {
+                let thumbnail = Photo::load(&photo.path, &self.measurements).map(|loaded| {
                     let geometry = &photo.geometry;
                     let input =
                         Arc::new(loaded.view_input(geometry, RenderSize::LongSide(long_side)));
@@ -270,13 +280,26 @@ impl SessionEngine {
         Ok(())
     }
 
+    /// The number of pixels that an export of `photo` prints, after its crop.
+    /// `None` if no operation of this engine decoded the photo before.
+    pub fn print_pixels(&self, photo: &SessionPhoto) -> Option<usize> {
+        let (width, height) = self.measurements.size(&photo.path)?;
+        let rect = photo.geometry.crop.unwrap_or(FULL_SCAN);
+        let print = CropGeometry::new(width, height, rect, photo.geometry.rotation);
+        Some(print.width * print.height)
+    }
+
     /// Prints the photos at `photos` (indices in the session) with all effects and
     /// writes the files.
     ///
     /// One photo is in work at a time, because a photo of 24 megapixels needs
     /// about 3 GB of memory. A photo that fails does not stop the others. The
     /// function checks `cancel` before each photo and between its steps; a photo
-    /// that is not complete then gives no file.
+    /// that is not complete then gives no file. A photo with more than
+    /// [`MAX_PRINT_PIXELS`] after its crop fails before its print.
+    ///
+    /// The files keep the camera, exposure, date, and author of the photo, and
+    /// their description names the simulated film and paper.
     ///
     /// In the file names, `{film}` is the simulated film of the photo and
     /// `{number}` is the position in the session, from 1. A session is not a roll,
@@ -299,7 +322,7 @@ impl SessionEngine {
             options: job.settings.options(false),
             long_side: job.settings.long_side.map(|side| side.get() as usize),
             sources: session.photos.iter().map(|p| p.path.as_path()).collect(),
-            exposures: &self.exposures,
+            measurements: &self.measurements,
             cancel,
         };
         let mut prints = Vec::with_capacity(photos.len());
@@ -349,27 +372,51 @@ impl SessionEngine {
 /// program replaced is measured again.
 type FileVersion = (PathBuf, Option<SystemTime>);
 
-/// The automatic exposure of each photo in stops, measured one time for each
-/// file and then used for the preview, the thumbnails, and the export.
-#[derive(Clone, Debug, Default)]
-struct AutoExposures(Arc<Mutex<HashMap<FileVersion, f32>>>);
+fn file_version(path: &Path) -> FileVersion {
+    let modified = fs::metadata(path).and_then(|data| data.modified()).ok();
+    (path.to_owned(), modified)
+}
 
-impl AutoExposures {
+/// What the first decode of a photo tells about it.
+#[derive(Clone, Copy, Debug)]
+struct Measurement {
+    /// Automatic exposure in stops.
+    auto_exposure: f32,
+    /// Width and height of the upright photo in pixels.
+    size: (usize, usize),
+}
+
+/// The measurement of each photo, made one time for each file and then used for
+/// the preview, the thumbnails, and the export.
+#[derive(Clone, Debug, Default)]
+struct PhotoMeasurements(Arc<Mutex<HashMap<FileVersion, Measurement>>>);
+
+impl PhotoMeasurements {
     /// The exposure of `photo`, the full photo of the file at `path`.
     fn of(&self, path: &Path, photo: &CameraImage) -> Result<f32, FrameError> {
-        let modified = fs::metadata(path).and_then(|data| data.modified()).ok();
-        let file = (path.to_owned(), modified);
-        if let Some(stops) = self.lock().get(&file) {
-            return Ok(*stops);
+        let file = file_version(path);
+        if let Some(measured) = self.lock().get(&file) {
+            return Ok(measured.auto_exposure);
         }
         // Measured without the lock, because the thumbnails call this from
         // rayon tasks and the measurement uses rayon too.
-        let stops = auto_exposure(photo)?;
-        self.lock().insert(file, stops);
-        Ok(stops)
+        let auto_exposure = auto_exposure(photo)?;
+        let size = (photo.image.width(), photo.image.height());
+        let measured = Measurement {
+            auto_exposure,
+            size,
+        };
+        self.lock().insert(file, measured);
+        Ok(auto_exposure)
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<FileVersion, f32>> {
+    /// The size of the photo in the file at `path`, if it was decoded before.
+    fn size(&self, path: &Path) -> Option<(usize, usize)> {
+        let measured = self.lock().get(&file_version(path)).copied()?;
+        Some(measured.size)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<FileVersion, Measurement>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -386,10 +433,10 @@ struct PhotoOnScreen {
 type InputKey = (Option<NormRect>, f32, RenderSize);
 
 impl PhotoOnScreen {
-    fn load(path: &Path, exposures: &AutoExposures) -> Result<Self, FrameError> {
+    fn load(path: &Path, measurements: &PhotoMeasurements) -> Result<Self, FrameError> {
         Ok(Self {
             path: path.to_owned(),
-            photo: Photo::load(path, exposures)?,
+            photo: Photo::load(path, measurements)?,
             input: None,
         })
     }
@@ -416,7 +463,7 @@ struct Photo {
 }
 
 impl Photo {
-    fn load(path: &Path, exposures: &AutoExposures) -> Result<Self, FrameError> {
+    fn load(path: &Path, measurements: &PhotoMeasurements) -> Result<Self, FrameError> {
         let frame = inverso_io::decode_photo(path, WhiteBalance::AsShot)?;
         let orientation = frame.orientation;
         let image = CameraImage {
@@ -427,7 +474,7 @@ impl Photo {
             ),
             camera_to_xyz: frame.camera_image.camera_to_xyz,
         };
-        let auto_exposure = exposures.of(path, &image)?;
+        let auto_exposure = measurements.of(path, &image)?;
         Ok(Self {
             image,
             auto_exposure,
@@ -507,7 +554,7 @@ struct PhotoExport<'a> {
     /// All photos of the session: the print of one can have the name of
     /// another.
     sources: Vec<&'a Path>,
-    exposures: &'a AutoExposures,
+    measurements: &'a PhotoMeasurements,
     cancel: &'a AtomicBool,
 }
 
@@ -527,9 +574,10 @@ impl PhotoExport<'_> {
                 camera_to_xyz,
             },
             auto_exposure,
-        } = Photo::load(&photo.path, self.exposures)?;
+        } = Photo::load(&photo.path, self.measurements)?;
         let full_long_side = long_side(&image);
         let image = crop(&image, &photo.geometry).unwrap_or(image);
+        check_print_pixels(image.width() * image.height())?;
         let film_part = long_side(&image) as f32 / full_long_side as f32;
         if self.is_cancelled() {
             return Ok(Outcome::Cancelled);
@@ -549,7 +597,11 @@ impl PhotoExport<'_> {
             ..
         } = photo.geometry;
         let print = orient(print, mirror, orientation.quarter_turns());
-        inverso_io::export(&print, &self.options, None, path, &self.sources)?;
+        // The file was read for the render just now, so this read is fast.
+        let metadata = inverso_io::read_photo_info(&photo.path)?
+            .print_metadata(&simulation_text(&settings.print)?)
+            .map_err(FrameError::Metadata)?;
+        inverso_io::export(&print, &self.options, Some(&metadata), path, &self.sources)?;
         tracing::info!(
             photo = %photo.path.display(),
             auto_exposure = %format_args!("{auto_exposure:+.2} stops"),
@@ -582,8 +634,37 @@ fn film_long_side_mm(settings: &SessionSettings) -> f32 {
     long_side
 }
 
+/// Refuses a print that needs too much memory.
+fn check_print_pixels(pixels: usize) -> Result<(), FrameError> {
+    if pixels > MAX_PRINT_PIXELS {
+        return Err(FrameError::PrintTooLarge { pixels });
+    }
+    Ok(())
+}
+
 fn long_side(image: &LinearImage) -> usize {
     image.width().max(image.height())
+}
+
+/// The values of the file name template for `photo`, at `index` in its session,
+/// with its effective `settings`. A session has no roll, ISO, camera, and date,
+/// so these are empty.
+///
+/// # Errors
+///
+/// Returns an error if the film is unknown.
+pub fn print_name_values(
+    index: usize,
+    photo: &SessionPhoto,
+    settings: &SessionSettings,
+) -> Result<FileNameValues, PrintError> {
+    let original = photo.path.file_stem().unwrap_or_default();
+    Ok(FileNameValues {
+        number: index as u32 + 1,
+        film: Film::by_id(&settings.print.film)?.name().to_owned(),
+        original: original.to_string_lossy().into_owned(),
+        ..FileNameValues::default()
+    })
 }
 
 /// The output file of each print, unique in the export.
@@ -594,13 +675,8 @@ fn output_paths(
 ) -> Result<Vec<PathBuf>, EngineError> {
     let mut names = Vec::with_capacity(prints.len());
     for (index, photo, settings) in prints {
-        let original = photo.path.file_stem().unwrap_or_default();
-        names.push(job.settings.template.render(&FileNameValues {
-            number: *index as u32 + 1,
-            film: Film::by_id(&settings.print.film)?.name().to_owned(),
-            original: original.to_string_lossy().into_owned(),
-            ..FileNameValues::default()
-        }));
+        let values = print_name_values(*index, photo, settings)?;
+        names.push(job.settings.template.render(&values));
     }
     Ok(unique_names(names)
         .into_iter()
@@ -615,6 +691,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_print_over_the_limit_is_refused() {
+        assert!(check_print_pixels(MAX_PRINT_PIXELS).is_ok());
+        let error = check_print_pixels(MAX_PRINT_PIXELS + 1_800_000).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the photo is too large to print: 101.8 megapixels, the limit is 100"
+        );
+    }
+
+    #[test]
     fn cancel_after_the_decode_writes_no_file() {
         let dir = std::env::temp_dir().join("inverso-engine-session-cancel-step");
         let _ = fs::remove_dir_all(&dir);
@@ -626,7 +712,7 @@ mod tests {
             options,
             long_side: None,
             sources: Vec::new(),
-            exposures: &AutoExposures::default(),
+            measurements: &PhotoMeasurements::default(),
             cancel: &AtomicBool::new(true),
         };
         let print = dir.join("print.tif");
@@ -656,9 +742,9 @@ mod tests {
         };
         let brightness = |image: &LinearImage| image.data().iter().sum::<f32>();
         // Each operation runs with an empty photo cache, so it loads the file.
-        let run_all = |exposures: &AutoExposures| {
+        let run_all = |measurements: &PhotoMeasurements| {
             let engine = SessionEngine {
-                exposures: exposures.clone(),
+                measurements: measurements.clone(),
                 ..SessionEngine::default()
             };
             let cancel = AtomicBool::new(false);
@@ -688,16 +774,16 @@ mod tests {
                 brightness(&file.camera_image.image),
             ]
         };
-        let exposures = AutoExposures::default();
-        let measured = run_all(&exposures);
-        assert_eq!(exposures.lock().len(), 1);
+        let measurements = PhotoMeasurements::default();
+        let measured = run_all(&measurements);
+        assert_eq!(measurements.lock().len(), 1);
 
         // A new measurement would not have this change.
-        for stops in exposures.lock().values_mut() {
-            *stops += 1.0;
+        for measured in measurements.lock().values_mut() {
+            measured.auto_exposure += 1.0;
         }
 
-        for (before, after) in measured.into_iter().zip(run_all(&exposures)) {
+        for (before, after) in measured.into_iter().zip(run_all(&measurements)) {
             assert!(after > before * 1.05, "{before} {after}");
         }
     }

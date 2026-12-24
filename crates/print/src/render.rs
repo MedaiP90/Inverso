@@ -138,6 +138,22 @@ pub(crate) fn film_and_paper(
     Ok((film, paper))
 }
 
+/// The text that tells which film and paper a print simulates, for example
+/// "Film simulation: Kodak Portra 400 on Kodak Professional Portra Endura (spektrafilm)". A
+/// film that is already a positive has no paper.
+///
+/// # Errors
+///
+/// Returns an error if the film or the paper is unknown.
+pub fn simulation_text(settings: &PrintSettings) -> Result<String, PrintError> {
+    let (film, paper) = film_and_paper(settings)?;
+    let paper = paper.map_or_else(String::new, |paper| format!(" on {}", paper.name()));
+    Ok(format!(
+        "Film simulation: {}{paper} (spektrafilm)",
+        film.name()
+    ))
+}
+
 /// Downscales the linear `picture` if it is larger than `long_side`. Encoded
 /// values would make fine bright details too dark.
 fn limit_size(picture: LinearImage, long_side: Option<usize>) -> LinearImage {
@@ -522,6 +538,23 @@ pub(crate) mod tests {
         let error = Printer::new(&PrintSettings::default(), &output).err();
 
         assert!(matches!(error, Some(PrintError::UnsupportedColorSpace)));
+    }
+
+    #[test]
+    fn the_simulation_text_names_a_paper_only_for_a_print() {
+        let text = |film| simulation_text(&on_film(film)).unwrap();
+        assert_eq!(
+            text(NEGATIVE),
+            "Film simulation: Kodak Portra 400 on Kodak Professional Portra Endura (spektrafilm)"
+        );
+        let slide = PrintSettings {
+            paper: Some("kodak_portra_endura".into()),
+            ..on_film(SLIDE)
+        };
+        assert_eq!(
+            simulation_text(&slide).unwrap(),
+            "Film simulation: Fujifilm Velvia 100 (spektrafilm)"
+        );
     }
 
     #[test]

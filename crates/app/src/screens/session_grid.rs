@@ -2,6 +2,8 @@
 //! selects photos to copy, paste, reset, and turn them. The side panel holds
 //! the settings of the session.
 
+use std::collections::BTreeSet;
+
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{column, container, image, mouse_area, row, space, text};
 use iced::{Center, Element, Fill, Point, Size};
@@ -15,7 +17,7 @@ use super::print_controls::{self, Change, Values};
 use super::print_note;
 use super::print_table::{self, PRINTS_PER_ROW};
 use super::selection::{Selection, arrow_step};
-use super::{Action, SessionProject};
+use super::{Action, Destination, SessionProject};
 use crate::edit::Turn;
 use crate::theme::{
     self, Icon, MUTED, SANS_SEMIBOLD, icon, icon_button, icon_only_button, readout,
@@ -52,6 +54,7 @@ pub struct State {
 pub enum Message {
     Back,
     Save,
+    Export,
     /// Click on the photo at this index.
     Clicked(usize),
     /// Double click on the photo at this index.
@@ -137,10 +140,16 @@ impl State {
         })
     }
 
+    /// Indices of the selected photos.
+    pub fn selection(&self) -> &BTreeSet<usize> {
+        self.selection.images()
+    }
+
     pub fn update(&mut self, message: Message) -> Action<Message> {
         match message {
             Message::Back => Action::CloseDocument,
             Message::Save => Action::SaveProject,
+            Message::Export => Action::Navigate(Destination::Export),
             Message::Clicked(photo) => {
                 self.selection.click(&self.order(), photo);
                 self.scroll_to_focus()
@@ -287,6 +296,7 @@ impl State {
             space().width(Fill),
             actions,
             icon_button(Icon::Save, "Save", Some(Message::Save)),
+            icon_button(Icon::Download, "Export", Some(Message::Export)),
         ]
         .spacing(10)
         .align_y(Center);

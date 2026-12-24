@@ -1024,6 +1024,23 @@ fn state_with_session(project: &SessionProject) -> State {
     state
 }
 
+#[test]
+fn the_export_of_a_session_keeps_its_settings_in_the_session() {
+    let project = session_project("export");
+    let mut state = state_with_session(&project);
+    session_grid_update(&mut state, session_grid::Message::Clicked(1));
+    session_grid_update(&mut state, session_grid::Message::Export);
+    let dialog = state.export.as_mut().expect("the export dialog is open");
+    assert_eq!(dialog.example_name().unwrap(), "b.tif");
+
+    let _ = state.update(Message::Export(export::Message::Export));
+
+    let session = &state.session().unwrap().session;
+    assert!(session.last_export.is_some());
+    assert!(state.unsaved);
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
 fn exposure(value: f32) -> PrintOverrides {
     PrintOverrides {
         exposure: Some(value),

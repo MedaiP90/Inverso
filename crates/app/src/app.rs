@@ -76,7 +76,7 @@ pub struct State {
     presets_path: Option<PathBuf>,
     /// The page of the settings dialog while it is open.
     settings_page: SettingsPage,
-    /// The export dialog over the roll grid; `None` while it is closed.
+    /// The export dialog over the grid; `None` while it is closed.
     export: Option<export::State>,
     /// The export presets of the user.
     export_presets: ExportPresets,
@@ -1565,35 +1565,45 @@ impl State {
         }
     }
 
-    /// Opens the export dialog for the open roll and the frames selected in
-    /// the roll grid.
+    /// Opens the export dialog for the open document and the images selected
+    /// in its grid.
     fn open_export(&mut self) {
-        let Some(Document::Roll(project)) = &self.document else {
-            tracing::warn!("the export opens only with an open roll");
+        let Some(document) = &self.document else {
+            tracing::warn!("the export opens only with an open document");
             return;
+        };
+        let source = match document {
+            Document::Roll(project) => export::Source::roll(project, self.engine()),
+            Document::Session(project) => {
+                export::Source::session(project, self.session_engine.clone())
+            }
         };
         let selection = match &self.screen {
             Screen::RollGrid(grid) => grid.selection().iter().copied().collect(),
+            Screen::SessionGrid(grid) => grid.selection().iter().copied().collect(),
             _ => Vec::new(),
         };
+        let presets = self.export_presets.clone();
         self.export = Some(export::State::new(
-            project,
+            source,
+            document.file(),
             selection,
-            self.export_presets.clone(),
-            self.engine(),
+            presets,
         ));
     }
 
-    /// Keeps `last` as the last export of the open roll. It is not an undo
+    /// Keeps `last` as the last export of the open document. It is not an undo
     /// step. Returns the auto-save task if it changed.
     fn remember_export(&mut self, last: toml::Table) -> Task<Message> {
-        let Some(Document::Roll(project)) = &mut self.document else {
-            return Task::none();
+        let known = match &mut self.document {
+            Some(Document::Roll(project)) => &mut project.roll.last_export,
+            Some(Document::Session(project)) => &mut project.session.last_export,
+            None => return Task::none(),
         };
-        if project.roll.last_export.as_ref() == Some(&last) {
+        if known.as_ref() == Some(&last) {
             return Task::none();
         }
-        project.roll.last_export = Some(last);
+        *known = Some(last);
         self.document_changed()
     }
 

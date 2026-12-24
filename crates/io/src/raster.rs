@@ -171,11 +171,14 @@ fn png_exif(reader: &mut png::Reader<Cursor<&[u8]>>) -> Option<Vec<u8>> {
 /// Reads the metadata of a PNG file without its pixels. Missing or broken
 /// metadata gives empty fields.
 pub(crate) fn png_source_info(bytes: &[u8]) -> SourceInfo {
-    png_reader(bytes)
-        .ok()
-        .and_then(|mut reader| png_exif(&mut reader))
+    png_exif_block(bytes)
         .map(|exif| exif_source_info(&exif))
         .unwrap_or_default()
+}
+
+/// The EXIF block of a PNG file, read without its pixels.
+pub(crate) fn png_exif_block(bytes: &[u8]) -> Option<Vec<u8>> {
+    png_exif(&mut png_reader(bytes).ok()?)
 }
 
 /// Decodes a JPEG file. The ICC profile gives the curves and the matrix;
@@ -214,11 +217,15 @@ pub(crate) fn decode_jpeg(path: &Path, bytes: &[u8]) -> Result<DecodedFrame, Dec
 /// Reads the metadata of a JPEG file without a decode of its pixels.
 /// Missing or broken metadata gives empty fields.
 pub(crate) fn jpeg_source_info(bytes: &[u8]) -> SourceInfo {
-    JpegDecoder::new(Cursor::new(bytes))
-        .ok()
-        .and_then(|mut decoder| decoder.exif_metadata().ok().flatten())
+    jpeg_exif_block(bytes)
         .map(|exif| exif_source_info(&exif))
         .unwrap_or_default()
+}
+
+/// The EXIF block of a JPEG file, read without its pixels.
+pub(crate) fn jpeg_exif_block(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut decoder = JpegDecoder::new(Cursor::new(bytes)).ok()?;
+    decoder.exif_metadata().ok().flatten()
 }
 
 /// Reads the metadata of the EXIF block of a JPEG or PNG file.
@@ -233,7 +240,7 @@ fn exif_orientation(exif: Option<&[u8]>) -> ExifOrientation {
 }
 
 /// The TIFF data of an EXIF block, without the JPEG prefix.
-fn tiff_part(exif: &[u8]) -> &[u8] {
+pub(crate) fn tiff_part(exif: &[u8]) -> &[u8] {
     exif.strip_prefix(b"Exif\0\0").unwrap_or(exif)
 }
 

@@ -1,25 +1,33 @@
-//! Export dialog over the roll grid: a preset, the file settings, the file
-//! names, the size, the output folder, and the frames. The export runs in
-//! the same dialog with progress and cancel, and ends with a summary.
+//! Export dialog over the grid of a roll or a session: a preset, the file
+//! settings, the file names, the size, the output folder, and the images. The
+//! export runs in the same dialog with progress and cancel, and ends with a
+//! summary.
+
+mod source;
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use iced::futures::Stream;
 use iced::futures::channel::mpsc;
-use iced::widget::{Row, button, column, pick_list, row, scrollable, slider, text, text_input};
+use iced::widget::{
+    Row, button, column, container, pick_list, row, scrollable, slider, text, text_input,
+};
 use iced::{Center, Element, Fill, Task};
 use inverso_engine::{
-    BitDepth, Engine, EngineError, ExportJob, ExportPreset, ExportPresets, ExportReport,
-    ExportSettings, FileFormat, OutputColorSpace, Progress, TiffCompression, file_name_values,
+    BitDepth, EngineError, ExportJob, ExportPreset, ExportPresets, ExportReport, ExportSettings,
+    FileFormat, MAX_PRINT_PIXELS, OutputColorSpace, Progress, TiffCompression,
 };
-use inverso_project::Roll;
 use serde::{Deserialize, Serialize};
 
-use super::{Action, Project, error_text, file_dialog, open_directory};
+use source::LargeImage;
+pub use source::Source;
+
+use super::{Action, error_text, file_dialog, open_directory};
 use crate::theme::{
     self, AMBER, Icon, MONO, MUTED, icon, icon_button, icon_only_button, readout, section_label,
 };
@@ -29,19 +37,28 @@ use crate::widgets::film_progress;
 const WIDTH: f32 = 640.0;
 /// Width of the labels in front of the settings.
 const LABEL_WIDTH: f32 = 130.0;
-/// Height of the list of failed frames in the summary.
+/// Height of the list of failed images in the summary.
 const FAILURES_HEIGHT: f32 = 160.0;
+/// Largest height of the list of large photos: the settings above it need the
+/// space.
+const LARGE_IMAGES_HEIGHT: f32 = 66.0;
+/// Width of the image names in these lists.
+const NAME_WIDTH: f32 = 180.0;
+/// Measured memory of the print of one pixel.
+const PRINT_BYTES_PER_PIXEL: f64 = 140.0;
+/// Time between two updates of the elapsed time.
+const TICK: Duration = Duration::from_secs(1);
 /// Name of the default output folder, next to the project file.
 const DEFAULT_FOLDER_NAME: &str = "export";
 
-/// The frames to export.
+/// The images to export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     All,
     Selected,
 }
 
-/// The last export of a roll, as the project file keeps it.
+/// The last export of a roll or a session, as the project file keeps it.
 #[derive(Debug, Serialize, Deserialize)]
 struct LastExport {
     #[serde(flatten)]
@@ -59,11 +76,10 @@ pub(super) fn last_color_space(table: &toml::Table) -> Option<OutputColorSpace> 
 /// State of the export dialog.
 #[derive(Debug)]
 pub struct State {
-    /// Copy of the open roll. The dialog blocks the edits while it is open.
-    roll: Roll,
-    roll_name: String,
-    engine: Engine,
-    /// Indices of the frames selected in the roll grid, in roll order.
+    source: Source,
+    /// Images that need much memory, by index.
+    large: Vec<(usize, LargeImage)>,
+    /// Indices of the images selected in the grid, in document order.
     selection: Vec<usize>,
     scope: Scope,
     settings: ExportSettings,
@@ -89,6 +105,8 @@ enum Run {
     Idle,
     Running {
         progress: Option<Progress>,
+        /// When the last image ended, or the start of the export.
+        last_step: Instant,
         cancel: Arc<AtomicBool>,
     },
     Done(Summary),
@@ -98,10 +116,10 @@ enum Run {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Summary {
     written: usize,
-    /// Frame number and error text of each failed frame.
-    failures: Vec<(u32, String)>,
+    /// Name and error text of each failed image.
+    failures: Vec<(String, String)>,
     cancelled: bool,
-    /// The error that stopped the export before any frame.
+    /// The error that stopped the export before any image.
     error: Option<String>,
 }
 
@@ -133,20 +151,18 @@ pub enum Message {
 #[derive(Debug, Clone)]
 pub enum Event {
     Progress(Progress),
+    /// Some time went by, so the elapsed time is old.
+    Tick,
     Done(Summary),
 }
 
 impl State {
-    /// Makes the dialog for `project` with the frames at `selection`
-    /// selected. It starts with the last export of the roll, or with the
-    /// default settings and the folder `export` next to the project file.
-    pub fn new(
-        project: &Project,
-        selection: Vec<usize>,
-        presets: ExportPresets,
-        engine: Engine,
-    ) -> Self {
-        let last = project.roll.last_export.clone().and_then(|table| {
+    /// Makes the dialog for `source`, saved in the project file `file`, with the
+    /// images at `selection` selected. It starts with the last export of the
+    /// document, or with the default settings and the folder `export` next to
+    /// the project file.
+    pub fn new(source: Source, file: &Path, selection: Vec<usize>, presets: ExportPresets) -> Self {
+        let last = source.last_export().cloned().and_then(|table| {
             table
                 .try_into::<LastExport>()
                 .inspect_err(|error| {
@@ -159,9 +175,7 @@ impl State {
             |last| (last.settings, last.folder),
         );
         let folder = folder.unwrap_or_else(|| {
-            project
-                .file
-                .parent()
+            file.parent()
                 .unwrap_or(Path::new("."))
                 .join(DEFAULT_FOLDER_NAME)
         });
@@ -171,9 +185,8 @@ impl State {
             Scope::Selected
         };
         let mut state = Self {
-            roll: project.roll.clone(),
-            roll_name: project.name(),
-            engine,
+            large: source.large_images(),
+            source,
             selection,
             scope,
             settings: ExportSettings::default(),
@@ -206,7 +219,11 @@ impl State {
             }
             Message::FormatPicked(format) => self.change(|s| s.format = format),
             Message::BitsPicked(bits) => self.change(|s| s.bits = bits),
-            Message::ColorSpacePicked(space) => self.change(|s| s.color_space = space),
+            Message::ColorSpacePicked(space) => {
+                if self.source.offers(space) {
+                    self.change(|s| s.color_space = space);
+                }
+            }
             Message::QualityChanged(quality) => self.change(|s| s.quality = quality),
             Message::CompressionPicked(compression) => {
                 self.change(|s| s.compression = compression);
@@ -275,8 +292,14 @@ impl State {
                 }
             }
             Message::Event(Event::Progress(new)) => {
-                if let Run::Running { progress, .. } = &mut self.run {
+                if let Run::Running {
+                    progress,
+                    last_step,
+                    ..
+                } = &mut self.run
+                {
                     *progress = Some(new);
+                    *last_step = Instant::now();
                 }
             }
             Message::Event(Event::Done(summary)) => self.run = Run::Done(summary),
@@ -302,7 +325,7 @@ impl State {
     fn change(&mut self, change: impl FnOnce(&mut ExportSettings)) {
         let mut settings = self.settings.clone();
         change(&mut settings);
-        if is_valid(&settings) {
+        if self.is_valid(&settings) {
             self.settings = settings;
         }
     }
@@ -311,28 +334,52 @@ impl State {
     fn allows(&self, change: impl FnOnce(&mut ExportSettings)) -> bool {
         let mut settings = self.settings.clone();
         change(&mut settings);
-        is_valid(&settings)
+        self.is_valid(&settings)
     }
 
-    /// The typed template and size are valid.
+    /// The format can hold the color space. A color space that the source does
+    /// not offer counts as not selected yet, so it limits no format.
+    fn is_valid(&self, settings: &ExportSettings) -> bool {
+        !self.source.offers(settings.color_space)
+            || settings.export_format().supports(settings.color_space)
+    }
+
+    /// A color space is selected. A preset or the last export can have one that
+    /// the source does not offer; the user then selects another one.
+    fn has_color_space(&self) -> bool {
+        self.source.offers(self.settings.color_space)
+    }
+
+    /// The typed template and size are valid, and a color space is selected.
     fn fields_valid(&self) -> bool {
-        self.template_error.is_none() && self.long_side_valid
+        self.template_error.is_none() && self.long_side_valid && self.has_color_space()
     }
 
-    /// Indices of the frames to export, in roll order.
-    fn frames(&self) -> Vec<usize> {
+    /// Indices of the images in the scope, in document order.
+    fn in_scope(&self) -> Vec<usize> {
         match self.scope {
-            Scope::All => (0..self.roll.frames.len()).collect(),
+            Scope::All => (0..self.source.count()).collect(),
             Scope::Selected => self.selection.clone(),
         }
     }
 
-    /// The file name of the first frame to export, with its extension.
-    /// `None` if there is no frame.
+    /// Indices of the images to export: the scope without the images that are
+    /// too large.
+    fn images(&self) -> Vec<usize> {
+        let mut images = self.in_scope();
+        images.retain(|index| {
+            !self
+                .large
+                .iter()
+                .any(|(large, size)| large == index && matches!(size, LargeImage::TooLarge { .. }))
+        });
+        images
+    }
+
+    /// The file name of the first image to export, with its extension.
+    /// `None` if there is no image.
     pub fn example_name(&self) -> Option<String> {
-        let index = *self.frames().first()?;
-        let frame = self.roll.frames.get(index)?;
-        let values = file_name_values(&self.roll, frame, &self.roll_name);
+        let values = self.source.name_values(*self.images().first()?)?;
         let extension = self.settings.export_format().extension();
         Some(format!(
             "{}.{extension}",
@@ -383,10 +430,10 @@ impl State {
     }
 
     /// Starts the export in the background and asks the app to keep the
-    /// settings as the last export of the roll.
+    /// settings as the last export of the document.
     fn start(&mut self) -> Action<Message> {
-        let frames = self.frames();
-        if frames.is_empty() || !self.fields_valid() || !is_valid(&self.settings) {
+        let images = self.images();
+        if images.is_empty() || !self.fields_valid() || !self.is_valid(&self.settings) {
             return Action::None;
         }
         let last = LastExport {
@@ -400,18 +447,13 @@ impl State {
         let job = ExportJob {
             settings: self.settings.clone(),
             folder: self.folder.clone(),
-            roll_name: self.roll_name.clone(),
+            roll_name: self.source.roll_name(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let stream = export(
-            self.roll.clone(),
-            frames,
-            job,
-            self.engine.clone(),
-            Arc::clone(&cancel),
-        );
+        let stream = export(self.source.clone(), images, job, Arc::clone(&cancel));
         self.run = Run::Running {
             progress: None,
+            last_step: Instant::now(),
             cancel,
         };
         Action::StartExport(last, Task::run(stream, Message::Event))
@@ -420,8 +462,13 @@ impl State {
     pub fn view(&self) -> Element<'_, Message> {
         match &self.run {
             Run::Idle => self.settings_view(),
-            Run::Running { progress, cancel } => {
-                self.progress_view(*progress, cancel.load(Ordering::Relaxed))
+            Run::Running {
+                progress,
+                last_step,
+                cancel,
+            } => {
+                let done = progress.map_or(0, |progress| progress.done);
+                self.progress_view(done, last_step.elapsed(), cancel.load(Ordering::Relaxed))
             }
             Run::Done(summary) => self.summary_view(summary),
         }
@@ -453,7 +500,7 @@ impl State {
             FileFormat::Png => body,
         };
         let body = body
-            .push(field("Color space", self.color_space_choices()))
+            .push(field("Color space", self.color_space_field()))
             .push(section_label("Names and size"))
             .push(field("File name", self.template_field()))
             .push(field(
@@ -465,10 +512,11 @@ impl State {
             .push(self.long_side_hint())
             .push(section_label("Output"))
             .push(field("Folder", self.folder_field()))
-            .push(field("Frames", self.scope_choices()))
+            .push(field(self.source.noun().title, self.scope_choices()))
+            .push(self.large_images_list())
             .push(section_label("Save as preset"))
             .push(self.save_preset_row());
-        let export = (!self.frames().is_empty() && self.fields_valid()).then_some(Message::Export);
+        let export = (!self.images().is_empty() && self.fields_valid()).then_some(Message::Export);
         let footer = row![
             text("").width(Fill),
             button("Cancel")
@@ -553,20 +601,29 @@ impl State {
         Row::with_children(choices).spacing(4).into()
     }
 
-    fn color_space_choices(&self) -> Element<'_, Message> {
+    /// The color spaces, with a message while none is selected.
+    fn color_space_field(&self) -> Element<'_, Message> {
         let choices = OutputColorSpace::ALL.map(|space| {
-            let allowed = self.allows(|s| s.color_space = space);
+            let offered = self.source.offers(space);
+            let allowed = offered && self.allows(|s| s.color_space = space);
             let message = allowed.then_some(Message::ColorSpacePicked(space));
-            theme::segment(
-                color_space_label(space),
-                self.settings.color_space == space,
-                message,
-            )
+            let selected = offered && self.settings.color_space == space;
+            theme::segment(color_space_label(space), selected, message)
         });
-        Row::with_children(choices).spacing(4).into()
+        let missing = (!self.has_color_space()).then(|| {
+            let space = color_space_label(self.settings.color_space);
+            text(format!(
+                "Select a color space: {space} is not available for digital prints"
+            ))
+            .size(12)
+            .color(AMBER)
+        });
+        column![Row::with_children(choices).spacing(4), missing]
+            .spacing(4)
+            .into()
     }
 
-    /// The template, with the name of the first frame or the template error.
+    /// The template, with the name of the first image or the template error.
     fn template_field(&self) -> Element<'_, Message> {
         let hint = match (&self.template_error, self.example_name()) {
             (Some(error), _) => text(error.clone()).size(12).color(AMBER),
@@ -574,14 +631,16 @@ impl State {
                 .font(MONO)
                 .size(12)
                 .color(MUTED),
-            (None, None) => text("No frames to export").size(12).color(MUTED),
+            (None, None) => text(format!("No {} to export", self.source.noun().plural))
+                .size(12)
+                .color(MUTED),
         };
         column![
             text_input("{original}", &self.template_text)
                 .on_input(Message::TemplateTyped)
                 .font(MONO),
             hint,
-            text("{roll} {number} {number:03} {film} {iso} {camera} {date} {original}")
+            text(self.source.placeholders())
                 .font(MONO)
                 .size(11)
                 .color(MUTED),
@@ -592,7 +651,8 @@ impl State {
 
     fn long_side_hint(&self) -> Element<'_, Message> {
         let hint = if self.long_side_valid {
-            text("Smaller frames are not enlarged.").color(MUTED)
+            let images = self.source.noun().plural;
+            text(format!("Smaller {images} are not enlarged.")).color(MUTED)
         } else {
             text("Type a whole number of pixels, or nothing for the full size.").color(AMBER)
         };
@@ -616,21 +676,41 @@ impl State {
 
     fn scope_choices(&self) -> Element<'_, Message> {
         let selected = self.selection.len();
+        let images = self.source.noun().plural;
         let selected_message = (selected > 0).then_some(Message::ScopePicked(Scope::Selected));
         row![
             theme::segment(
-                format!("All frames ({})", self.roll.frames.len()),
+                format!("All {images} ({})", self.source.count()),
                 self.scope == Scope::All,
                 Message::ScopePicked(Scope::All),
             ),
             theme::segment(
-                format!("Selected frames ({selected})"),
+                format!("Selected {images} ({selected})"),
                 self.scope == Scope::Selected,
                 selected_message,
             ),
         ]
         .spacing(4)
         .into()
+    }
+
+    /// The images in the scope that need much memory, or `None` if there are none.
+    fn large_images_list(&self) -> Option<Element<'_, Message>> {
+        let scope = self.in_scope();
+        let lines: Vec<_> = self
+            .large
+            .iter()
+            .filter(|(index, _)| scope.contains(index))
+            .map(|(index, size)| image_line(self.source.label(*index), large_image_text(*size)))
+            .collect();
+        (!lines.is_empty()).then(|| {
+            column![
+                section_label("Large photos"),
+                container(scrollable(column(lines).spacing(6))).max_height(LARGE_IMAGES_HEIGHT),
+            ]
+            .spacing(6)
+            .into()
+        })
     }
 
     fn save_preset_row(&self) -> Element<'_, Message> {
@@ -647,18 +727,29 @@ impl State {
         .into()
     }
 
-    fn progress_view(&self, progress: Option<Progress>, cancelling: bool) -> Element<'_, Message> {
-        let total = self.frames().len();
-        let done = progress.map_or(0, |progress| progress.done);
-        let status = if cancelling {
-            "Cancelling: the frames that started are completed…".to_owned()
-        } else {
-            format!("Frame {} of {total}", (done + 1).min(total))
-        };
+    /// The progress after `done` images. `step_time` is the time since the last
+    /// image ended.
+    fn progress_view(
+        &self,
+        done: usize,
+        step_time: Duration,
+        cancelling: bool,
+    ) -> Element<'_, Message> {
+        let images = self.images();
+        let total = images.len();
+        let status = self.status(&images, done, cancelling);
+        // One photo can take many seconds: the time shows that the app works.
+        let elapsed = self.source.is_sequential().then(|| {
+            text(format!("{} s", step_time.as_secs()))
+                .font(MONO)
+                .size(12)
+                .color(MUTED)
+        });
         let body = column![
             readout(format!("{done:02} / {total:02}"), 44.0),
             film_progress(done as f32 / total.max(1) as f32, AMBER),
             text(status),
+            elapsed,
         ]
         .spacing(12)
         .align_x(Center);
@@ -676,12 +767,34 @@ impl State {
         theme::dialog(Icon::Download, "Exporting", WIDTH, body, footer)
     }
 
+    /// The status line of the running export of `images`.
+    fn status(&self, images: &[usize], done: usize, cancelling: bool) -> String {
+        let sequential = self.source.is_sequential();
+        if cancelling && sequential {
+            return "Cancelling… The print of the current photo must end first.".to_owned();
+        }
+        if cancelling {
+            return "Cancelling: the frames that started are completed…".to_owned();
+        }
+        let total = images.len();
+        let position = (done + 1).min(total);
+        let status = format!("{} {position} of {total}", self.source.noun().singular);
+        match images.get(done) {
+            Some(&index) if sequential => format!("{status}: {}", self.source.label(index)),
+            _ => status,
+        }
+    }
+
     fn summary_view<'a>(&'a self, summary: &'a Summary) -> Element<'a, Message> {
-        let total = self.frames().len();
+        let total = self.images().len();
+        let images = self.source.noun().plural;
         let headline = match (&summary.error, summary.cancelled) {
             (Some(_), _) => "The export did not start.".to_owned(),
-            (None, true) => format!("Cancelled: {} of {total} frames exported.", summary.written),
-            (None, false) => format!("{} of {total} frames exported.", summary.written),
+            (None, true) => format!(
+                "Cancelled: {} of {total} {images} exported.",
+                summary.written
+            ),
+            (None, false) => format!("{} of {total} {images} exported.", summary.written),
         };
         let mut body = column![
             readout(format!("{:02} / {total:02}", summary.written), 44.0),
@@ -692,16 +805,10 @@ impl State {
             body = body.push(text(error).color(AMBER));
         }
         if !summary.failures.is_empty() {
-            let failures = summary.failures.iter().map(|(number, error)| {
-                row![
-                    text(format!("Frame {number}")).font(MONO).width(90),
-                    text(error).size(12).width(Fill),
-                ]
-                .spacing(8)
-                .into()
-            });
+            let failures = summary.failures.iter();
+            let failures = failures.map(|(name, error)| image_line(name.clone(), error.clone()));
             body = body
-                .push(section_label("Errors per frame"))
+                .push(section_label(self.source.noun().errors_title))
                 .push(scrollable(column(failures).spacing(6)).height(FAILURES_HEIGHT));
         }
         let footer = row![
@@ -721,9 +828,30 @@ impl State {
     }
 }
 
-/// The settings can make a file: the format can hold the color space.
-fn is_valid(settings: &ExportSettings) -> bool {
-    settings.export_format().supports(settings.color_space)
+/// One line of a list of images: the name and a message.
+fn image_line<'a>(name: String, message: String) -> Element<'a, Message> {
+    row![
+        text(name).font(MONO).size(12).width(NAME_WIDTH),
+        text(message).size(12).width(Fill),
+    ]
+    .spacing(8)
+    .into()
+}
+
+fn large_image_text(image: LargeImage) -> String {
+    let megapixels = |pixels: usize| pixels as f64 / 1e6;
+    match image {
+        LargeImage::Risky { pixels } => format!(
+            "{:.1} megapixels: the print needs about {:.0} GB of memory",
+            megapixels(pixels),
+            pixels as f64 * PRINT_BYTES_PER_PIXEL / 1e9,
+        ),
+        LargeImage::TooLarge { pixels } => format!(
+            "{:.1} megapixels: too large, not exported (the limit is {:.0})",
+            megapixels(pixels),
+            megapixels(MAX_PRINT_PIXELS),
+        ),
+    }
 }
 
 /// The long side of a typed text: `Some(None)` for an empty text (full
@@ -754,43 +882,45 @@ fn field<'a>(label: &'a str, control: impl Into<Element<'a, Message>>) -> Elemen
 }
 
 /// Runs the export on its own thread, because the CPU work must not block
-/// the async executor of the window. The stream gives the progress and ends
-/// with [`Event::Done`].
+/// the async executor of the window. The stream gives the progress, a tick
+/// each second, and [`Event::Done`] at the end.
 fn export(
-    roll: Roll,
-    frames: Vec<usize>,
+    source: Source,
+    images: Vec<usize>,
     job: ExportJob,
-    engine: Engine,
     cancel: Arc<AtomicBool>,
 ) -> impl Stream<Item = Event> {
     let (sender, receiver) = mpsc::unbounded();
-    thread::spawn(move || {
-        let result = engine.export(
-            &roll,
-            &frames,
+    let ticks = sender.clone();
+    let worker = thread::spawn(move || {
+        let result = source.export(
+            &images,
             &job,
             // The send fails only when the dialog is closed: then nobody
             // needs the event.
             |progress| _ = sender.unbounded_send(Event::Progress(progress)),
             &cancel,
         );
-        _ = sender.unbounded_send(Event::Done(Summary::new(&roll, result)));
+        _ = sender.unbounded_send(Event::Done(Summary::new(&source, result)));
+    });
+    thread::spawn(move || {
+        while !worker.is_finished() {
+            thread::sleep(TICK);
+            _ = ticks.unbounded_send(Event::Tick);
+        }
     });
     receiver
 }
 
 impl Summary {
-    fn new(roll: &Roll, result: Result<ExportReport, EngineError>) -> Self {
+    fn new(source: &Source, result: Result<ExportReport, EngineError>) -> Self {
         match result {
             Ok(report) => Self {
                 written: report.written.len(),
                 failures: report
                     .failures
                     .into_iter()
-                    .map(|failure| {
-                        let number = roll.frames.get(failure.index).map_or(0, |f| f.number);
-                        (number, error_text(failure.error))
-                    })
+                    .map(|failure| (source.label(failure.index), error_text(failure.error)))
                     .collect(),
                 cancelled: report.cancelled,
                 error: None,
@@ -807,9 +937,13 @@ impl Summary {
 
 #[cfg(test)]
 mod tests {
-    use inverso_project::{FilmFormat, FilmType, Frame};
+    use inverso_engine::{Engine, SessionEngine};
+    use inverso_project::{
+        FilmFormat, FilmType, Frame, PrintSession, Roll, SessionPhoto, save_session,
+    };
 
     use super::*;
+    use crate::screens::{Project, SessionProject};
 
     fn project() -> Project {
         let frames = (1..=3)
@@ -821,13 +955,39 @@ mod tests {
         }
     }
 
+    fn roll_dialog(project: &Project, selection: Vec<usize>) -> State {
+        let source = Source::roll(project, Engine::default());
+        State::new(source, &project.file, selection, ExportPresets::default())
+    }
+
     fn dialog(selection: Vec<usize>) -> State {
-        State::new(
-            &project(),
-            selection,
-            ExportPresets::default(),
-            Engine::default(),
-        )
+        roll_dialog(&project(), selection)
+    }
+
+    /// A session of three photos in `dir`.
+    fn session_project(dir: &Path) -> SessionProject {
+        let photos = ["a.tif", "b.tif", "c.tif"].map(|name| SessionPhoto::new(dir.join(name)));
+        SessionProject {
+            session: PrintSession::new("engine", photos.to_vec()),
+            file: dir.join("prints.inverso.toml"),
+        }
+    }
+
+    fn session_dialog(project: &SessionProject, selection: Vec<usize>) -> State {
+        let source = Source::session(project, SessionEngine::default());
+        State::new(source, &project.file, selection, ExportPresets::default())
+    }
+
+    fn photos_dialog(selection: Vec<usize>) -> State {
+        session_dialog(&session_project(Path::new("/photos")), selection)
+    }
+
+    /// The running export starts and gives its last export table.
+    fn start(state: &mut State) -> toml::Table {
+        match state.update(Message::Export) {
+            Action::StartExport(last, _) => last,
+            _ => panic!("the export must start"),
+        }
     }
 
     #[test]
@@ -863,11 +1023,11 @@ mod tests {
         let mut state = dialog(vec![]);
         let _ = state.update(Message::ScopePicked(Scope::Selected));
         assert_eq!(state.scope, Scope::All);
-        assert_eq!(state.frames(), [0, 1, 2]);
+        assert_eq!(state.images(), [0, 1, 2]);
         let mut state = dialog(vec![2]);
-        assert_eq!(state.frames(), [2]);
+        assert_eq!(state.images(), [2]);
         let _ = state.update(Message::ScopePicked(Scope::All));
-        assert_eq!(state.frames(), [0, 1, 2]);
+        assert_eq!(state.images(), [0, 1, 2]);
     }
 
     #[test]
@@ -943,12 +1103,7 @@ mod tests {
             folder: Some(PathBuf::from("/out")),
         };
         project.roll.last_export = Some(toml::Table::try_from(last).unwrap());
-        let state = State::new(
-            &project,
-            vec![],
-            ExportPresets::default(),
-            Engine::default(),
-        );
+        let state = roll_dialog(&project, vec![]);
         assert_eq!(state.settings.format, FileFormat::Jpeg);
         assert_eq!(state.folder, PathBuf::from("/out"));
         assert_eq!(state.long_side_text, "2048");
@@ -958,12 +1113,7 @@ mod tests {
     fn a_bad_last_export_gives_the_defaults() {
         let mut project = project();
         project.roll.last_export = Some(toml::from_str("bits = 12\n").unwrap());
-        let state = State::new(
-            &project,
-            vec![],
-            ExportPresets::default(),
-            Engine::default(),
-        );
+        let state = roll_dialog(&project, vec![]);
         assert_eq!(state.settings, ExportSettings::default());
     }
 
@@ -973,6 +1123,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         state.run = Run::Running {
             progress: None,
+            last_step: Instant::now(),
             cancel: Arc::clone(&cancel),
         };
         assert!(matches!(state.update(Message::Close), Action::None));
@@ -980,12 +1131,146 @@ mod tests {
         assert!(cancel.load(Ordering::Relaxed));
         let summary = Summary {
             written: 1,
-            failures: vec![(2, "bad".into())],
+            failures: vec![("Frame 2".into(), "bad".into())],
             cancelled: true,
             error: None,
         };
         let _ = state.update(Message::Event(Event::Done(summary.clone())));
         assert!(matches!(&state.run, Run::Done(done) if *done == summary));
         assert!(matches!(state.update(Message::Close), Action::Back));
+    }
+
+    #[test]
+    fn a_session_starts_with_its_own_folder_names_and_scope() {
+        let mut state = photos_dialog(vec![1]);
+        assert_eq!(state.folder, PathBuf::from("/photos/export"));
+        assert_eq!(state.images(), [1]);
+        assert_eq!(state.example_name().unwrap(), "b.tif");
+        let _ = state.update(Message::TemplateTyped("{roll}{number:02} {film}".into()));
+        assert_eq!(state.example_name().unwrap(), "02 Kodak Portra 400.tif");
+        let _ = state.update(Message::ScopePicked(Scope::All));
+        assert_eq!(state.images(), [0, 1, 2]);
+        assert_eq!(photos_dialog(vec![]).scope, Scope::All);
+    }
+
+    #[test]
+    fn a_session_with_a_prophoto_preset_waits_for_a_color_space() {
+        let mut state = photos_dialog(vec![]);
+        let _ = state.update(Message::ColorSpacePicked(OutputColorSpace::ProPhoto));
+        assert_eq!(state.settings.color_space, OutputColorSpace::Srgb);
+
+        let _ = state.update(Message::PresetPicked("Archive TIFF".into()));
+        let archive = ExportPresets::default().find("Archive TIFF").unwrap();
+        assert_eq!(state.settings, archive, "the other values stay");
+        assert!(!state.has_color_space());
+        assert!(matches!(state.update(Message::Export), Action::None));
+        assert!(matches!(state.update(Message::SavePreset), Action::None));
+
+        // No color space is selected, so each format is possible.
+        let _ = state.update(Message::FormatPicked(FileFormat::Jpeg));
+        assert_eq!(state.settings.format, FileFormat::Jpeg);
+        assert!(!state.has_color_space());
+
+        let _ = state.update(Message::ColorSpacePicked(OutputColorSpace::AdobeRgb));
+        assert_eq!(state.settings.color_space, OutputColorSpace::AdobeRgb);
+        assert_eq!(state.presets, ExportPresets::default());
+        start(&mut state);
+    }
+
+    #[test]
+    fn a_photo_that_is_too_large_is_not_exported() {
+        let mut state = photos_dialog(vec![]);
+        state.large = vec![
+            (
+                0,
+                LargeImage::TooLarge {
+                    pixels: 151_000_000,
+                },
+            ),
+            (1, LargeImage::Risky { pixels: 61_000_000 }),
+        ];
+        assert_eq!(state.images(), [1, 2]);
+        assert!(state.large_images_list().is_some());
+        state.selection = vec![2];
+        state.scope = Scope::Selected;
+        assert!(state.large_images_list().is_none());
+        state.selection = vec![0];
+        assert!(matches!(state.update(Message::Export), Action::None));
+
+        assert_eq!(
+            large_image_text(LargeImage::TooLarge {
+                pixels: 151_000_000
+            }),
+            "151.0 megapixels: too large, not exported (the limit is 100)"
+        );
+        assert_eq!(
+            large_image_text(LargeImage::Risky { pixels: 61_000_000 }),
+            "61.0 megapixels: the print needs about 9 GB of memory"
+        );
+    }
+
+    #[test]
+    fn the_status_names_the_photo_and_shows_a_cancel_at_once() {
+        let mut state = photos_dialog(vec![0, 2]);
+        assert_eq!(state.status(&[0, 2], 1, false), "Photo 2 of 2: c.tif");
+        assert_eq!(dialog(vec![]).status(&[0, 1, 2], 1, false), "Frame 2 of 3");
+
+        start(&mut state);
+        let _ = state.update(Message::Cancel);
+        let Run::Running { cancel, .. } = &state.run else {
+            panic!("the dialog waits for the end of the export");
+        };
+        let cancelling = cancel.load(Ordering::Relaxed);
+        assert!(
+            state
+                .status(&[0, 2], 1, cancelling)
+                .starts_with("Cancelling…")
+        );
+    }
+
+    #[test]
+    fn a_failed_photo_is_in_the_summary_by_name() {
+        let dir = std::env::temp_dir().join("inverso-app-export-failure");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The photos do not exist.
+        let project = session_project(&dir);
+        let job = ExportJob {
+            folder: dir.join("export"),
+            ..ExportJob::default()
+        };
+        let source = Source::session(&project, SessionEngine::default());
+        let events = export(source, vec![1], job, Arc::default());
+        let events: Vec<Event> = iced::futures::executor::block_on_stream(events).collect();
+
+        let summary = events.iter().find_map(|event| match event {
+            Event::Done(summary) => Some(summary),
+            Event::Progress(_) | Event::Tick => None,
+        });
+        let summary = summary.expect("the export ends with a summary");
+        assert_eq!((summary.written, summary.failures.len()), (0, 1));
+        assert_eq!(summary.failures[0].0, "b.tif");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_session_reopens_with_its_last_export() {
+        let dir = std::env::temp_dir().join("inverso-app-export-last");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = session_project(&dir);
+        let mut state = session_dialog(&project, vec![]);
+        let _ = state.update(Message::PresetPicked("Web JPEG".into()));
+        let _ = state.update(Message::ColorSpacePicked(OutputColorSpace::DisplayP3));
+        let _ = state.update(Message::FolderChosen(Some(PathBuf::from("/out"))));
+        project.session.last_export = Some(start(&mut state));
+        save_session(&project.session, &project.file).unwrap();
+
+        project.session = crate::screens::load_session(&project.file).unwrap().session;
+        let reopened = session_dialog(&project, vec![]);
+
+        assert_eq!(reopened.settings, state.settings);
+        assert_eq!(reopened.folder, PathBuf::from("/out"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

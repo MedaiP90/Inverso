@@ -6,6 +6,8 @@ use inverso_core::{DensityError, FilmBaseError, FlatFieldError};
 use inverso_io::{DecodeError, ExportError};
 use inverso_print::PrintError;
 
+use crate::session::MAX_PRINT_PIXELS;
+
 /// Error of one frame. It stops only that frame, not the roll operation.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -21,6 +23,13 @@ pub enum FrameError {
 
     #[error(transparent)]
     Export(#[from] ExportError),
+
+    #[error(
+        "the photo is too large to print: {:.1} megapixels, the limit is {}",
+        *pixels as f64 / 1e6,
+        MAX_PRINT_PIXELS / 1_000_000
+    )]
+    PrintTooLarge { pixels: usize },
 
     #[error("cannot encode the metadata")]
     Metadata(#[source] std::io::Error),
