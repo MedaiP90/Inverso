@@ -1,29 +1,30 @@
 //! Print view: one photo of a session, large, with zoom and pan. The side panel
 //! holds the film and print controls of this photo. The image shows only the
-//! colors of the print: it has no grain and no halation. "Photo" shows the
-//! digital photo in its place, to compare the two. "Crop" shows the full print,
-//! upright as the camera wrote it, with the crop overlay.
+//! colors of the print: it has no grain and no halation. "Preview effects" adds
+//! them to the visible area. "Photo" shows the digital photo in its
+//! place, to compare the two. "Crop" shows the full print, upright as the camera
+//! wrote it, with the crop overlay.
 
-use std::fmt;
+mod crop;
+mod effects;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    button, center, column, container, image, pick_list, row, scrollable, space, stack, text,
-    toggler,
+    button, center, column, container, image, row, scrollable, sensor, space, stack, text,
 };
-use iced::{Center, Element, Fill, Point, Rectangle, Size, Task};
-use inverso_engine::{
-    LutSize, OutputColorSpace, PrintSettings, RenderSize, SessionEngine, format_aspect_ratio,
-};
-use inverso_project::{FilmFormat, PhotoGeometry, PrintSession, SessionPhoto};
+use iced::{Center, Element, Fill, Size, Task};
+use inverso_core::LinearImage;
+use inverso_engine::{LutSize, OutputColorSpace, PrintSettings, RenderSize, SessionEngine};
+use inverso_project::{PhotoGeometry, PrintSession, SessionPhoto, SessionSettings};
 
+use self::crop::Aspect;
+use self::effects::{EffectsPreview, visible_part};
 use super::print_controls::{self, Change, Values};
-use super::viewer::{
-    self, PANEL_WIDTH, PREVIEW_LONG_SIDE, Picture, ROTATION_STEP, number_field, turned_size,
-};
+use super::viewer::{self, PANEL_WIDTH, PREVIEW_LONG_SIDE, Picture, turned_size};
 use super::{Action, Destination, error_text, export};
 use crate::edit::Turn;
 use crate::preview::encoded_to_rgba;
@@ -32,9 +33,7 @@ use crate::theme::{
     self, Icon, MUTED, icon, icon_button, icon_only_button, readout, section_label,
     wide_icon_button,
 };
-use crate::widgets::{
-    Crop, CropEvent, CropOverlay, Failure, GpuPicture, GpuViewEvent, Viewport, rotate_inside,
-};
+use crate::widgets::{CropEvent, CropOverlay, Failure, GpuPicture, GpuViewEvent, Viewport};
 
 /// The key that changes between the digital photo and the print.
 const COMPARE_KEY: &str = "b";
@@ -57,49 +56,6 @@ pub enum Stage {
     /// The digital photo without the film and the paper.
     Photo,
     Print,
-}
-
-/// The shape that a crop keeps.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Aspect {
-    /// The shape of the full photo.
-    #[default]
-    Original,
-    /// Any shape.
-    Free,
-    Format(FilmFormat),
-}
-
-impl Aspect {
-    const ALL: [Self; 7] = [
-        Self::Original,
-        Self::Free,
-        Self::Format(FilmFormat::Mm35),
-        Self::Format(FilmFormat::Mm645),
-        Self::Format(FilmFormat::Mm66),
-        Self::Format(FilmFormat::Mm67),
-        Self::Format(FilmFormat::Mm69),
-    ];
-
-    /// The long side divided by the short side, for a photo of `size`.
-    fn ratio(self, size: Size) -> f32 {
-        match self {
-            Self::Original | Self::Free => {
-                size.width.max(size.height) / size.width.min(size.height)
-            }
-            Self::Format(format) => format_aspect_ratio(format),
-        }
-    }
-}
-
-impl fmt::Display for Aspect {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Original => f.write_str("Original"),
-            Self::Free => f.write_str("Free"),
-            Self::Format(format) => format.fmt(f),
-        }
-    }
 }
 
 /// An image that the view asks the engine for.
@@ -140,6 +96,10 @@ pub struct State {
     dragging: bool,
     /// The image on screen. It stays until the next one is ready.
     shown: Option<Shown>,
+    /// The visible area with all effects, over the image on screen.
+    effects: EffectsPreview,
+    /// Size of the area that shows the image.
+    image_area: Size,
     viewport: Viewport,
     overlay: CropOverlay,
     aspect: Aspect,
@@ -167,6 +127,11 @@ pub enum Message {
     Fit,
     ActualPixels,
     ViewportChanged(Viewport),
+    /// The area that shows the image has this size now.
+    ImageAreaResized(Size),
+    /// Shows the visible area with all effects.
+    PreviewEffects,
+    EffectsRendered(effects::Request, Result<effects::Rendered, String>),
     Rendered(Request, Result<Shown, String>),
     /// The window GPU cannot draw the print: the reason.
     GpuViewFailed(String),
@@ -219,6 +184,8 @@ impl State {
             oldest_usable: revision,
             dragging: false,
             shown: None,
+            effects: EffectsPreview::default(),
+            image_area: Size::ZERO,
             viewport: Viewport::fit(),
             overlay: CropOverlay::default(),
             aspect: Aspect::default(),
@@ -260,8 +227,14 @@ impl State {
         dragging: bool,
     ) -> Task<Message> {
         let old = self.settings();
+        let old_geometry = self.photo().map(|photo| photo.geometry);
         self.session.clone_from(session);
         self.exports_other_colors = exports_other_colors(session);
+        // `affected` does not have a photo whose effects alone changed.
+        let new_geometry = self.photo().map(|photo| photo.geometry);
+        if (&old, old_geometry) != (&self.settings(), new_geometry) {
+            self.effects.drop_all();
+        }
         if !affected.contains(&self.wanted.photo) {
             // An edit of other photos can end a drag of this photo.
             return if dragging {
@@ -282,7 +255,9 @@ impl State {
             self.oldest_usable = revision;
         }
         let lut_size = match (old, self.settings()) {
-            (Some(old), Some(new)) if dragging && needs_new_lut(&old, &new) => LutSize::Live,
+            (Some(old), Some(new)) if dragging && needs_new_lut(&old.print, &new.print) => {
+                LutSize::Live
+            }
             _ if dragging => self.wanted.lut_size,
             _ => LutSize::Fine,
         };
@@ -328,6 +303,20 @@ impl State {
             Message::Fit => Action::Run(self.set_viewport(Viewport::fit())),
             Message::ActualPixels => Action::Run(self.set_viewport(self.viewport.actual_pixels())),
             Message::ViewportChanged(viewport) => Action::Run(self.set_viewport(viewport)),
+            Message::ImageAreaResized(size) => {
+                self.image_area = size;
+                self.effects.drop_all();
+                Action::None
+            }
+            Message::PreviewEffects => Action::Run(self.preview_effects()),
+            Message::EffectsRendered(request, result) => {
+                let error = self.effects.finish(request, result);
+                let task = self.start_effects();
+                match error {
+                    Some(error) => run_with_error(task, error),
+                    None => Action::Run(task),
+                }
+            }
             Message::Rendered(request, result) => self.finish(request, result),
             Message::GpuViewFailed(text) => {
                 // The print renders again, on the `image` path.
@@ -429,9 +418,9 @@ impl State {
     }
 
     /// The settings that print the photo on screen.
-    fn settings(&self) -> Option<PrintSettings> {
+    fn settings(&self) -> Option<SessionSettings> {
         let photo = self.photo()?;
-        Some(self.session.effective_settings(photo).print)
+        Some(self.session.effective_settings(photo))
     }
 
     /// The window GPU converts and draws the print. Else the engine converts it
@@ -452,6 +441,7 @@ impl State {
     /// Asks for `stage` of `photo`. The new revision drops a running render of
     /// the same image, because edits since its start asked for no render.
     fn change_image(&mut self, photo: usize, stage: Stage) -> Task<Message> {
+        self.effects.drop_all();
         let revision = next_revision();
         self.oldest_usable = revision;
         self.ask(Request {
@@ -463,77 +453,12 @@ impl State {
         })
     }
 
-    /// The crop of the photo on screen. A photo without a crop shows the full
-    /// photo as its crop.
-    fn crop(&self) -> Option<Crop> {
-        let geometry = self.photo()?.geometry;
-        Some(viewer::crop_of(geometry.crop, geometry.rotation))
-    }
-
-    /// Size of the full photo, in pixels; `None` if the image is not the crop
-    /// stage of this photo. The crop edits need it.
-    fn full_size(&self) -> Option<Size> {
-        let shown = self.shown.as_ref()?;
-        let is_crop =
-            shown.request.stage == Stage::Crop && shown.request.photo == self.wanted.photo;
-        is_crop.then_some(shown.size)
-    }
-
-    /// The edit that sets the crop and the rotation of the photo on screen. The
-    /// full photo is stored as no crop.
-    fn crop_command(&self, crop: Crop) -> SessionCommand {
-        let geometry = self.photo().map(|photo| photo.geometry);
-        let is_full = crop == viewer::crop_of(None, 0.0);
-        let geometry = PhotoGeometry {
-            crop: (!is_full).then(|| viewer::norm_rect(crop.rect)),
-            rotation: crop.angle_degrees,
-            ..geometry.unwrap_or_default()
-        };
-        SessionCommand::set_geometry(&self.session, self.wanted.photo, geometry)
-    }
-
-    /// Turns the crop to `degrees`. Without a value, the field shows the current
-    /// rotation again.
-    fn set_rotation(&mut self, degrees: Option<f32>) -> Action<Message> {
-        let degrees = degrees.filter(|degrees| degrees.is_finite());
-        let (Some(degrees), Some(crop), Some(size)) = (degrees, self.crop(), self.full_size())
-        else {
-            self.sync_crop();
-            return Action::None;
-        };
-        Action::EditSession(self.crop_command(rotate_inside(crop, degrees, size)))
-    }
-
-    /// Keeps the shape for the next resizes, and gives it to the crop at once.
-    fn set_aspect(&mut self, aspect: Aspect) -> Action<Message> {
-        self.aspect = aspect;
-        self.sync_crop();
-        let (Some(crop), Some(size)) = (self.crop(), self.full_size()) else {
-            return Action::None;
-        };
-        if aspect == Aspect::Free {
-            return Action::None;
-        }
-        Action::EditSession(self.crop_command(with_ratio(crop, aspect.ratio(size), size)))
-    }
-
-    /// Shows the crop of the photo on screen in the overlay and in the field.
-    fn sync_crop(&mut self) {
-        let Some(crop) = self.crop() else {
-            return;
-        };
-        self.rotation = format!("{:.2}", crop.angle_degrees);
-        self.overlay.set_crop(crop);
-        if let Some(size) = self.full_size() {
-            self.overlay.set_viewport(self.viewport, size);
-            self.overlay
-                .set_aspect(self.aspect.ratio(size), self.aspect != Aspect::Free);
-        }
-    }
-
     /// Keeps the new zoom and pan. From 100% the view asks for the full
     /// resolution, because the preview has fewer pixels than the screen.
     fn set_viewport(&mut self, viewport: Viewport) -> Task<Message> {
+        if viewport != self.viewport {
+            self.effects.drop_all();
+        }
         self.viewport = viewport;
         if let Some(size) = self.full_size() {
             self.overlay.set_viewport(viewport, size);
@@ -546,6 +471,58 @@ impl State {
             });
         }
         Task::none()
+    }
+
+    /// Size of the print on screen, in pixels; `None` if the image is not the
+    /// print of this photo with its last geometry.
+    fn print_size(&self) -> Option<Size> {
+        let shown = self.shown.as_ref()?;
+        let is_print = self.wanted.stage == Stage::Print
+            && shown.request.stage == Stage::Print
+            && shown.request.photo == self.wanted.photo
+            && shown.request.revision == self.wanted.revision;
+        is_print.then_some(shown.size)
+    }
+
+    /// Asks for the visible area with all effects, at the zoom on screen.
+    fn preview_effects(&mut self) -> Task<Message> {
+        let Some(size) = self.print_size() else {
+            return Task::none();
+        };
+        let Some(part) = visible_part(self.viewport, self.image_area, size) else {
+            return Task::none();
+        };
+        self.effects.ask(effects::Request {
+            photo: self.wanted.photo,
+            part,
+            scale: self.viewport.scale(self.image_area, size),
+            revision: next_revision(),
+        });
+        self.start_effects()
+    }
+
+    /// Starts the render of the visible area with all effects, if the user waits
+    /// for one and no other one runs.
+    fn start_effects(&mut self) -> Task<Message> {
+        let Some(request) = self.effects.start() else {
+            return Task::none();
+        };
+        let (engine, session) = (self.engine.clone(), self.session.clone());
+        in_background(
+            move || {
+                let effects::Request {
+                    photo, part, scale, ..
+                } = request;
+                let view = engine
+                    .effects_view(&session, photo, part, scale)
+                    .map_err(error_text)?;
+                Ok(effects::Rendered {
+                    part: view.part,
+                    picture: image_handle(&view.picture),
+                })
+            },
+            move |result| Message::EffectsRendered(request, result),
+        )
     }
 
     /// Asks for an image. It starts now if no render runs, else after the
@@ -566,9 +543,9 @@ impl State {
         self.running = Some(request);
         let (engine, session) = (self.engine.clone(), self.session.clone());
         let gpu_view = self.uses_gpu_view();
-        render(
+        in_background(
             move || render_image(&engine, &session, request, gpu_view),
-            request,
+            move |result| Message::Rendered(request, result),
         )
     }
 
@@ -641,19 +618,30 @@ impl State {
                     .map(|_| self.overlay.view().map(Message::Crop));
                 stack![
                     image,
+                    self.effects.view(shown.size, self.viewport),
                     overlay,
                     viewer::zoom_badge(self.viewport),
-                    labels(shown.request.stage, self.exports_other_colors)
+                    labels(
+                        shown.request.stage,
+                        self.effects.is_shown(),
+                        self.exports_other_colors
+                    )
                 ]
                 .into()
             }
         };
-        viewer::image_surround(content, self.loading_text())
+        sensor(viewer::image_surround(content, self.loading_text()))
+            .on_show(Message::ImageAreaResized)
+            .on_resize(Message::ImageAreaResized)
+            .into()
     }
 
-    /// What the running render loads; `None` for a render after an edit, so the
+    /// What the user waits for; `None` for a render after an edit, so the
     /// image stays clear while a control moves.
     fn loading_text(&self) -> Option<String> {
+        if self.effects.is_pending() {
+            return Some("Rendering effects…".to_owned());
+        }
         self.running?;
         let shown = self.shown.as_ref().map(|shown| shown.request);
         if shown.is_none_or(|shown| shown.photo != self.wanted.photo) {
@@ -738,6 +726,8 @@ impl State {
                 .height(Fill)
                 .into();
         }
+        let can_preview_effects =
+            self.print_size().is_some() && !self.effects.is_pending() && !self.effects.is_shown();
         let zoom = row![
             wide_icon_button(Icon::Scan, "Fit", Some(Message::Fit)),
             wide_icon_button(Icon::ZoomIn, "100%", Some(Message::ActualPixels)),
@@ -752,6 +742,11 @@ impl State {
             self.orientation_controls(),
             theme::rule(),
             print_controls::sections(values).map(Message::Controls),
+            wide_icon_button(
+                Icon::Sparkles,
+                "Preview effects",
+                can_preview_effects.then_some(Message::PreviewEffects),
+            ),
             theme::rule(),
             section_label("Crop"),
             self.crop_controls(),
@@ -760,48 +755,6 @@ impl State {
         .padding(20)
         .width(PANEL_WIDTH);
         scrollable(content).into()
-    }
-
-    /// The crop controls work on the full photo, where the crop shows.
-    fn crop_controls(&self) -> Element<'_, Message> {
-        let editable = self.full_size().is_some();
-        let has_crop = self
-            .photo()
-            .is_some_and(|photo| photo.geometry.crop.is_some() || photo.geometry.rotation != 0.0);
-        let controls = column![
-            row![
-                text("Aspect ratio").size(13).width(Fill),
-                pick_list(Aspect::ALL, Some(self.aspect), Message::AspectSelected),
-            ]
-            .align_y(Center),
-            toggler(self.grid)
-                .label("Show grid")
-                .on_toggle(Message::GridToggled),
-            number_field(
-                "Rotation (°)",
-                &self.rotation,
-                editable.then_some(Message::RotationInput),
-                Message::RotationSubmitted,
-                Message::RotationStep(-ROTATION_STEP),
-                Message::RotationStep(ROTATION_STEP),
-            ),
-            wide_icon_button(
-                Icon::RotateCcw,
-                "Full photo",
-                has_crop.then_some(Message::ResetCrop),
-            ),
-            text("Drag the crop. Shift: change the aspect lock. Alt: from the center.").size(12),
-        ]
-        .spacing(8);
-        if self.wanted.stage == Stage::Crop {
-            return controls.into();
-        }
-        theme::locked(
-            controls,
-            "The crop shows on the full photo.",
-            "Switch to Crop",
-            Message::StageSelected(Stage::Crop),
-        )
     }
 
     /// The crop stage shows the photo without its turn, so there these buttons
@@ -821,44 +774,24 @@ impl State {
 }
 
 /// What the image is, and how it is different from an export, at its top left.
-fn labels<'a>(stage: Stage, exports_other_colors: bool) -> Element<'a, Message> {
+fn labels<'a>(
+    stage: Stage,
+    with_effects: bool,
+    exports_other_colors: bool,
+) -> Element<'a, Message> {
+    let content = if with_effects {
+        "With effects"
+    } else {
+        "Colors only"
+    };
     let labels = match stage {
         Stage::Photo => row![viewer::badge(text("Digital photo"))],
         Stage::Crop | Stage::Print => row![
-            viewer::badge(text("Colors only")),
+            viewer::badge(text(content)),
             exports_other_colors.then(|| viewer::badge(text("Preview in sRGB"))),
         ],
     };
     container(labels.spacing(6)).padding(8).into()
-}
-
-/// `crop` with the aspect ratio `ratio` (long side / short side) and the same
-/// center: the smallest one that contains `crop`, or a smaller one if that does
-/// not fit in the image of `size`.
-fn with_ratio(crop: Crop, ratio: f32, size: Size) -> Crop {
-    let width = crop.rect.width * size.width;
-    let height = crop.rect.height * size.height;
-    // A square crop has no direction, so the photo gives it.
-    let is_square = (width - height).abs() < 1.0;
-    let is_wide = if is_square {
-        size.width >= size.height
-    } else {
-        width >= height
-    };
-    let ratio = if is_wide { ratio } else { 1.0 / ratio };
-    let new_width = width.max(height * ratio);
-    // Rounding must not make a new crop from one that has the ratio.
-    if new_width - width < 1.0 && new_width / ratio - height < 1.0 {
-        return crop;
-    }
-    let extent = Size::new(new_width / size.width, new_width / ratio / size.height);
-    let center = crop.rect.center();
-    let corner = Point::new(
-        center.x - extent.width / 2.0,
-        center.y - extent.height / 2.0,
-    );
-    let rect = Rectangle::new(corner, extent);
-    rotate_inside(Crop { rect, ..crop }, crop.angle_degrees, size)
 }
 
 /// Runs `task` and shows `error` in the banner.
@@ -886,17 +819,17 @@ fn needs_new_lut(old: &PrintSettings, new: &PrintSettings) -> bool {
     with_same_light != *old
 }
 
-/// Runs `work` for `request` on its own thread, because the CPU work must not
-/// block the async executor of the window.
-fn render(
-    work: impl FnOnce() -> Result<Shown, String> + Send + 'static,
-    request: Request,
+/// Runs `work` on its own thread, because the CPU work must not block the async
+/// executor of the window. `to_message` gets the result.
+fn in_background<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+    to_message: impl Fn(Result<T, String>) -> Message + Send + 'static,
 ) -> Task<Message> {
     let (sender, receiver) = oneshot::channel();
     thread::spawn(move || _ = sender.send(work()));
     Task::perform(receiver, move |result| {
         let result = result.unwrap_or_else(|_| Err("the render stopped unexpectedly".to_owned()));
-        Message::Rendered(request, result)
+        to_message(result)
     })
 }
 
@@ -928,18 +861,19 @@ fn render_image(
     let picture = if gpu_view {
         Picture::Gpu(GpuPicture::of_print(&view))
     } else {
-        let rgba = encoded_to_rgba(&view.render());
-        Picture::Image(image::Handle::from_rgba(
-            rgba.width,
-            rgba.height,
-            rgba.pixels,
-        ))
+        Picture::Image(image_handle(&view.render()))
     };
     Ok(Shown {
         request,
         picture,
         size: Size::new(view.full_width as f32, view.full_height as f32),
     })
+}
+
+/// The image of encoded values for the window.
+fn image_handle(encoded: &LinearImage) -> image::Handle {
+    let rgba = encoded_to_rgba(encoded);
+    image::Handle::from_rgba(rgba.width, rgba.height, rgba.pixels)
 }
 
 #[cfg(test)]

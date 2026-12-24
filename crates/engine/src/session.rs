@@ -26,6 +26,7 @@ use crate::file_name::{FileNameValues, unique_names};
 use crate::frame_cache::ConversionInput;
 use crate::params::FULL_SCAN;
 use crate::pipeline::{RenderSize, Rendered};
+use crate::print_part::{EffectsView, PrintPart};
 use crate::view::PrintView;
 
 /// Runs the operations on a session. It keeps the decoded photo on screen, the
@@ -36,6 +37,9 @@ pub struct SessionEngine {
     exposures: AutoExposures,
     luts: Arc<Mutex<LutCache>>,
     on_screen: Arc<Mutex<Option<PhotoOnScreen>>>,
+    /// Held during a render with all effects. All screens share it, so the
+    /// memory of only one such render is in use.
+    effects: Arc<Mutex<()>>,
 }
 
 impl SessionEngine {
@@ -109,6 +113,80 @@ impl SessionEngine {
             let matrix = digital_matrix(input.camera_to_xyz, &settings, exposure);
             let orientation = orientation(&photo.geometry);
             PrintView::new(input, PreviewLut::digital(), matrix, orientation)
+        })
+    }
+
+    /// Prints `part` of the photo at `index` in sRGB with all effects, mirrored
+    /// and turned. The random pattern of the grain and the glare is different
+    /// from the export.
+    ///
+    /// `scale` is the number of screen pixels for each pixel of the photo. Below
+    /// 1.0, the photo is made smaller before the print, which needs much less
+    /// time. The effects keep their size on the film. A scale above 1.0 gives the
+    /// full resolution.
+    ///
+    /// The render cannot stop. A second call waits for the end of the first one.
+    /// Thus do not call this from a rayon task.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index is out of range, if `part` is empty or not
+    /// inside the print, if the film or the paper is unknown, or if the photo
+    /// cannot be decoded.
+    pub fn effects_view(
+        &self,
+        session: &PrintSession,
+        index: usize,
+        part: PrintPart,
+        scale: f32,
+    ) -> Result<EffectsView, EngineError> {
+        let photo = photo_at(session, index)?;
+        let settings = session.effective_settings(photo);
+        // The lock guards no data, so a poisoned lock is safe to use.
+        let _one_render = self.effects.lock().unwrap_or_else(PoisonError::into_inner);
+        let (input, auto_exposure, photo_long_side) = self.with_photo(&photo.path, |current| {
+            (
+                current.input(&photo.geometry, RenderSize::Full),
+                current.photo.auto_exposure,
+                long_side(&current.photo.image.image),
+            )
+        })?;
+        let image = &input.frame.image;
+        let size = (image.width(), image.height());
+        let (mirror, quarter_turns) = orientation(&photo.geometry);
+        let print_size = if quarter_turns % 2 == 1 {
+            (size.1, size.0)
+        } else {
+            size
+        };
+        if !part.is_inside(print_size) {
+            return Err(EngineError::PrintPart);
+        }
+
+        let photo_mm = film_long_side_mm(&settings);
+        let part = part.with_border(print_size, photo_long_side as f32 / photo_mm);
+        let source = part
+            .before_orientation(size, (mirror, quarter_turns))
+            .cut(image);
+        let pixels = (part.long_side() as f32 * scale).round().max(1.0) as usize;
+        let source = if pixels < part.long_side() {
+            downscale(&source, pixels)
+        } else {
+            source
+        };
+        let output = PrintOutput {
+            film_long_side_mm: photo_mm * part.long_side() as f32 / photo_long_side as f32,
+            photo_scale: long_side(&source) as f32 / part.long_side() as f32,
+            ..PrintOutput::default()
+        };
+        let source = CameraImage {
+            image: source,
+            camera_to_xyz: input.camera_to_xyz,
+        };
+        let print = Printer::new(&settings.print, &output)?.print(source, auto_exposure)?;
+        Ok(EffectsView {
+            part,
+            picture: orient(print, mirror, quarter_turns),
         })
     }
 
@@ -485,10 +563,9 @@ impl PhotoExport<'_> {
     /// long side of the photo: a crop is a smaller piece of the film, so its
     /// grain is larger.
     fn output(&self, settings: &SessionSettings, film_part: f32) -> PrintOutput {
-        let (film_long_side_mm, _) = frame_format(settings.film_format).size_mm();
         PrintOutput {
             color_space: self.options.color_space,
-            film_long_side_mm: film_long_side_mm * film_part,
+            film_long_side_mm: film_long_side_mm(settings) * film_part,
             long_side: self.long_side,
             ..PrintOutput::default()
         }
@@ -497,6 +574,12 @@ impl PhotoExport<'_> {
     fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
+}
+
+/// Long side of a full photo on the simulated film in mm.
+fn film_long_side_mm(settings: &SessionSettings) -> f32 {
+    let (long_side, _) = frame_format(settings.film_format).size_mm();
+    long_side
 }
 
 fn long_side(image: &LinearImage) -> usize {

@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - "Print digital photos…" on the start screen: import digital photos and see
   their prints on the light table. The app saves the session as
   `prints.inverso.toml` and opens it again like a roll.
+- Film format, grain, and halation of a digital print. "Preview effects" shows
+  in the visible part of the photo, at each zoom level.
 
 ### Removed
 

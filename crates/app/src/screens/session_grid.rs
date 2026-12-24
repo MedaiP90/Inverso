@@ -232,9 +232,7 @@ impl State {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let controls = self
-            .controls
-            .view(Values::Session(&self.session.settings.print));
+        let controls = self.controls.view(Values::Session(&self.session.settings));
         let panel = container(controls.map(Message::Controls))
             .width(PANEL_WIDTH)
             .height(Fill);

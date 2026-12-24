@@ -34,7 +34,7 @@ pub(super) fn view<'a, M: Clone + 'a>(
     ]
     .align_y(Center);
 
-    let settings = session.effective_settings(photo).print;
+    let settings = session.effective_settings(photo);
     let values = Values::Photo {
         settings: &settings,
         own: &photo.overrides,

@@ -26,7 +26,7 @@ pub use dust_overlay::{AreaOutline, DiscTool, DustEvent, DustOverlay, Mark, Mark
 pub use film::{album, canister, film_progress, sd_card, sprocket_band};
 pub use gpu_view::{Failure, GpuPicture, GpuView, GpuViewEvent};
 pub use histogram::Histogram;
-pub use image_view::{ImageView, Viewport};
+pub use image_view::{ImageView, PartView, Viewport};
 pub use renderer_probe::renderer_probe;
 pub use sample_overlay::SampleOverlay;
 pub use xy_pad::{XyPad, XyPadEvent};

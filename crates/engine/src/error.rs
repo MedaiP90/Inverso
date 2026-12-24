@@ -77,6 +77,9 @@ pub enum EngineError {
     #[error(transparent)]
     Print(#[from] PrintError),
 
+    #[error("the part is empty or not inside the print")]
+    PrintPart,
+
     #[error("invalid export settings")]
     ExportSettings(#[source] ExportError),
 

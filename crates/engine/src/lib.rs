@@ -12,6 +12,7 @@ mod file_name;
 mod frame_cache;
 mod params;
 mod pipeline;
+mod print_part;
 mod session;
 mod view;
 
@@ -47,6 +48,7 @@ pub use inverso_print::{
 pub use inverso_retouch::{DefectClass, DefectFlag, DefectMap, Disc, FilmAxis, ScratchKind};
 pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_end_points};
 pub use pipeline::{DefectScan, RenderSize, Rendered, exposure_gain, reference_exposure};
+pub use print_part::{EffectsView, PrintPart};
 pub use session::SessionEngine;
 pub use view::{FrameView, PrintView, ViewInput};
 

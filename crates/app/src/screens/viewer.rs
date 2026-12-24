@@ -68,11 +68,9 @@ pub(super) fn image_surround<'a, M: 'a>(
     content: Element<'a, M>,
     loading: Option<String>,
 ) -> Element<'a, M> {
-    let content = match loading {
-        Some(loading) => stack![content, loading_badge(loading)].into(),
-        None => content,
-    };
-    container(content)
+    // Always a stack: another widget tree would end a pan of the user when the
+    // badge comes or goes.
+    container(stack![content, loading.map(loading_badge)])
         .width(Length::Fill)
         .height(Length::Fill)
         .clip(true)

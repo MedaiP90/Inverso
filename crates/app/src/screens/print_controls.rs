@@ -2,13 +2,13 @@
 //! The controls show the values of a session or of one photo and give changes.
 //! The screen applies them.
 
-use iced::widget::{button, column, container, row, scrollable, slider, space, text};
+use iced::widget::{button, column, container, pick_list, row, scrollable, slider, space, text};
 use iced::{Center, Element, Fill};
 use inverso_engine::{
     Film, FilmGroup, OutputPath, Paper, PaperLabel, PrintSettings, SuggestedSet,
     WHITE_BALANCE_RANGE, films, papers, suggested_sets,
 };
-use inverso_project::PrintOverrides;
+use inverso_project::{FilmFormat, PrintOverrides, SessionSettings};
 
 use crate::session_edit::PrintValue;
 use crate::theme::{
@@ -19,6 +19,8 @@ use crate::theme::{
 /// Step of the two exposure sliders in stops, as in the frame view.
 const EXPOSURE_STEP: f32 = 0.05;
 const WHITE_BALANCE_STEP: f32 = 0.01;
+/// Step of the grain and the halation: 5%.
+const EFFECT_STEP: f32 = 0.05;
 /// Space between the content and the edge of the panel.
 const PANEL_PADDING: f32 = 20.0;
 /// Width of the check mark column of a list.
@@ -35,17 +37,25 @@ const FILM_GROUPS: [(FilmGroup, &str); 4] = [
 /// The values that the controls show.
 #[derive(Clone, Copy, Debug)]
 pub enum Values<'a> {
-    Session(&'a PrintSettings),
+    Session(&'a SessionSettings),
     /// The settings that print a photo, and the values that the photo itself
     /// has. All other values come from the session.
     Photo {
-        settings: &'a PrintSettings,
+        settings: &'a SessionSettings,
         own: &'a PrintOverrides,
     },
 }
 
 impl<'a> Values<'a> {
     fn settings(self) -> &'a PrintSettings {
+        &self.session_settings().print
+    }
+
+    fn film_format(self) -> FilmFormat {
+        self.session_settings().film_format
+    }
+
+    fn session_settings(self) -> &'a SessionSettings {
         match self {
             Self::Session(settings) | Self::Photo { settings, .. } => settings,
         }
@@ -89,14 +99,23 @@ impl<'a> Values<'a> {
     }
 }
 
-/// A slider for one number of the print settings. The default is zero.
+/// How a number shows on screen.
+#[derive(Clone, Copy, Debug)]
+enum Unit {
+    /// A change up or down, with this number of digits after the decimal point.
+    Signed { decimals: usize },
+    /// A part of a normal amount.
+    Percent,
+}
+
+/// A slider for one number of the print settings.
 struct Control {
     kind: PrintValue,
     label: &'static str,
     range: (f32, f32),
     step: f32,
-    /// Digits after the decimal point of the value on screen.
-    decimals: usize,
+    default: f32,
+    unit: Unit,
     value: fn(&PrintSettings) -> f32,
     change: fn(f32) -> PrintOverrides,
 }
@@ -107,7 +126,8 @@ const FILM_CONTROLS: [Control; 3] = [
         label: "Exposure (EV)",
         range: PrintSettings::EXPOSURE_RANGE,
         step: EXPOSURE_STEP,
-        decimals: 2,
+        default: 0.0,
+        unit: Unit::Signed { decimals: 2 },
         value: |settings| settings.exposure,
         change: |value| PrintOverrides {
             exposure: Some(value),
@@ -119,7 +139,8 @@ const FILM_CONTROLS: [Control; 3] = [
         label: "Temperature",
         range: WHITE_BALANCE_RANGE,
         step: WHITE_BALANCE_STEP,
-        decimals: 2,
+        default: 0.0,
+        unit: Unit::Signed { decimals: 2 },
         value: |settings| settings.temperature,
         change: |value| PrintOverrides {
             temperature: Some(value),
@@ -131,7 +152,8 @@ const FILM_CONTROLS: [Control; 3] = [
         label: "Tint",
         range: WHITE_BALANCE_RANGE,
         step: WHITE_BALANCE_STEP,
-        decimals: 2,
+        default: 0.0,
+        unit: Unit::Signed { decimals: 2 },
         value: |settings| settings.tint,
         change: |value| PrintOverrides {
             tint: Some(value),
@@ -146,7 +168,8 @@ const PRINT_CONTROLS: [Control; 3] = [
         label: "Print exposure (EV)",
         range: PrintSettings::PRINT_EXPOSURE_RANGE,
         step: EXPOSURE_STEP,
-        decimals: 2,
+        default: 0.0,
+        unit: Unit::Signed { decimals: 2 },
         value: |settings| settings.print_exposure,
         change: |value| PrintOverrides {
             print_exposure: Some(value),
@@ -158,7 +181,8 @@ const PRINT_CONTROLS: [Control; 3] = [
         label: "Magenta filter (CC)",
         range: PrintSettings::FILTER_RANGE,
         step: PrintSettings::FILTER_STEP,
-        decimals: 0,
+        default: 0.0,
+        unit: Unit::Signed { decimals: 0 },
         value: |settings| settings.filter_magenta,
         change: |value| PrintOverrides {
             filter_magenta: Some(value),
@@ -170,10 +194,41 @@ const PRINT_CONTROLS: [Control; 3] = [
         label: "Yellow filter (CC)",
         range: PrintSettings::FILTER_RANGE,
         step: PrintSettings::FILTER_STEP,
-        decimals: 0,
+        default: 0.0,
+        unit: Unit::Signed { decimals: 0 },
         value: |settings| settings.filter_yellow,
         change: |value| PrintOverrides {
             filter_yellow: Some(value),
+            ..PrintOverrides::default()
+        },
+    },
+];
+
+/// The amounts of the effects of the film. The preview does not show them.
+const EFFECT_CONTROLS: [Control; 2] = [
+    Control {
+        kind: PrintValue::Grain,
+        label: "Grain",
+        range: PrintSettings::EFFECT_RANGE,
+        step: EFFECT_STEP,
+        default: 1.0,
+        unit: Unit::Percent,
+        value: |settings| settings.grain,
+        change: |value| PrintOverrides {
+            grain: Some(value),
+            ..PrintOverrides::default()
+        },
+    },
+    Control {
+        kind: PrintValue::Halation,
+        label: "Halation",
+        range: PrintSettings::EFFECT_RANGE,
+        step: EFFECT_STEP,
+        default: 1.0,
+        unit: Unit::Percent,
+        value: |settings| settings.halation,
+        change: |value| PrintOverrides {
+            halation: Some(value),
             ..PrintOverrides::default()
         },
     },
@@ -184,15 +239,14 @@ impl Control {
         let value = (self.value)(values.settings());
         let (min, max) = self.range;
         let tools = values.own_value_tools(self.kind).unwrap_or_else(|| {
-            let reset = (value != 0.0).then(|| Message::Selected((self.change)(0.0)));
+            let reset =
+                (value != self.default).then(|| Message::Selected((self.change)(self.default)));
             small_icon_button(Icon::RotateCcw, "Reset", reset)
         });
         let header = row![
             text(self.label).size(12),
             space().width(Fill),
-            text(format!("{value:+.0$}", self.decimals))
-                .font(MONO)
-                .size(12),
+            text(self.value_text(value)).font(MONO).size(12),
             tools,
         ]
         .spacing(6)
@@ -207,6 +261,22 @@ impl Control {
         ]
         .spacing(2)
         .into()
+    }
+
+    fn value_text(&self, value: f32) -> String {
+        match self.unit {
+            Unit::Signed { decimals } => format!("{value:+.decimals$}"),
+            Unit::Percent => format!("{:.0}%", value * 100.0),
+        }
+    }
+
+    /// The value of this control in `values`, as text with its label.
+    fn applied(&self, values: Values<'_>) -> Applied {
+        let value = (self.value)(values.settings());
+        Applied {
+            text: format!("{} {}", self.label, self.value_text(value)),
+            is_own: values.is_own(self.kind),
+        }
     }
 
     /// `value` on a full step. The slider counts from its minimum, so a rounding
@@ -336,8 +406,8 @@ pub fn profiles(values: Values<'_>) -> Vec<(&'static str, Applied)> {
 }
 
 /// The adjustments that change the print of `values`, in the order of the
-/// controls, and the effects of the film. A zero shows only if the photo has it
-/// in place of the session value.
+/// controls. A default value shows only if the photo has it in place of the
+/// session value. The film format and the effects always show.
 pub fn adjustments(values: Values<'_>) -> Vec<Applied> {
     let settings = values.settings();
     let film = Film::by_id(&settings.film);
@@ -345,32 +415,25 @@ pub fn adjustments(values: Values<'_>) -> Vec<Applied> {
     let print_controls: &[Control] = if is_printed { &PRINT_CONTROLS } else { &[] };
     let controls = FILM_CONTROLS.iter().chain(print_controls);
     let mut adjustments: Vec<Applied> = controls
-        .map(|control| {
-            (
-                control,
-                (control.value)(settings),
-                values.is_own(control.kind),
-            )
+        .filter(|control| {
+            (control.value)(settings) != control.default || values.is_own(control.kind)
         })
-        .filter(|(_, value, is_own)| *value != 0.0 || *is_own)
-        .map(|(control, value, is_own)| Applied {
-            text: format!("{} {value:+.1$}", control.label, control.decimals),
-            is_own,
-        })
+        .map(|control| control.applied(values))
         .collect();
-    for (label, amount, value) in [
-        ("Grain", settings.grain, PrintValue::Grain),
-        ("Halation", settings.halation, PrintValue::Halation),
-    ] {
-        adjustments.push(Applied {
-            text: format!("{label} {:.0}%", amount * 100.0),
-            is_own: values.is_own(value),
-        });
-    }
+    adjustments.push(Applied {
+        text: format!("Format {}", values.film_format()),
+        is_own: values.is_own(PrintValue::FilmFormat),
+    });
+    adjustments.extend(
+        EFFECT_CONTROLS
+            .iter()
+            .map(|control| control.applied(values)),
+    );
     adjustments
 }
 
-/// The film section, and the print section for a negative film.
+/// The film section, the print section for a negative film, and the effects.
+/// The effects are last, so the print view can put its button under them.
 pub fn sections(values: Values<'_>) -> Element<'static, Message> {
     // The project file is checked on load, so the film is known.
     let Ok(film) = Film::by_id(&values.settings().film) else {
@@ -378,7 +441,9 @@ pub fn sections(values: Values<'_>) -> Element<'static, Message> {
     };
     column![
         film_section(film, values),
-        print_section(film, values).map(|print| column![theme::rule(), print].spacing(16))
+        print_section(film, values).map(|print| column![theme::rule(), print].spacing(16)),
+        theme::rule(),
+        effects_section(values),
     ]
     .spacing(16)
     .into()
@@ -409,6 +474,32 @@ fn print_section(film: &'static Film, values: Values<'_>) -> Option<Element<'sta
     ]
     .spacing(12);
     Some(section.into())
+}
+
+/// The size of the film and the amounts of its effects.
+fn effects_section(values: Values<'_>) -> Element<'static, Message> {
+    let format = pick_list(FilmFormat::ALL, Some(values.film_format()), |format| {
+        Message::Selected(PrintOverrides {
+            film_format: Some(format),
+            ..PrintOverrides::default()
+        })
+    });
+    column![
+        section_label("Effects"),
+        text("Visible in \"Preview effects\" and in the export")
+            .size(11)
+            .color(MUTED),
+        row![
+            text("Film format").size(12).width(Fill),
+            format.text_size(13),
+            values.own_value_tools(PrintValue::FilmFormat),
+        ]
+        .spacing(6)
+        .align_y(Center),
+        controls(&EFFECT_CONTROLS, values),
+    ]
+    .spacing(12)
+    .into()
 }
 
 fn controls(controls: &'static [Control], values: Values<'_>) -> Element<'static, Message> {
@@ -563,9 +654,22 @@ mod tests {
         Film::by_id(id).unwrap()
     }
 
+    fn all_controls() -> impl Iterator<Item = &'static Control> {
+        let print = FILM_CONTROLS.iter().chain(&PRINT_CONTROLS);
+        print.chain(&EFFECT_CONTROLS)
+    }
+
+    #[test]
+    fn the_defaults_of_the_controls_are_those_of_the_settings() {
+        for control in all_controls() {
+            let value = (control.value)(&PrintSettings::default());
+            assert_eq!(control.default, value, "{}", control.label);
+        }
+    }
+
     #[test]
     fn only_a_negative_film_has_the_print_section() {
-        let settings = PrintSettings::default();
+        let settings = SessionSettings::default();
         for (id, expected) in [
             ("kodak_portra_400", true),
             ("kodak_doublex", true),
@@ -637,17 +741,17 @@ mod tests {
         let [exposure, ..] = &FILM_CONTROLS;
         assert!(exposure.snapped(-1e-7).is_sign_positive());
         assert!((exposure.snapped(0.349) - 0.35).abs() < 1e-6);
-        for control in FILM_CONTROLS.iter().chain(&PRINT_CONTROLS) {
+        for control in all_controls() {
             let (min, max) = control.range;
             assert_eq!((control.snapped(min), control.snapped(max)), (min, max));
+            assert_eq!(control.snapped(control.default), control.default);
         }
     }
 
     #[test]
     fn each_control_reads_the_value_that_it_changes() {
-        for control in FILM_CONTROLS.iter().chain(&PRINT_CONTROLS) {
-            let mut session = inverso_project::SessionSettings::default();
-            session = (control.change)(0.5).applied_to(&session);
+        for control in all_controls() {
+            let session = (control.change)(0.5).applied_to(&SessionSettings::default());
             assert_eq!((control.value)(&session.print), 0.5, "{}", control.label);
             assert!(
                 control.kind.is_in(&(control.change)(0.5)),
@@ -666,10 +770,12 @@ mod tests {
             film: Some("kodak_gold_200".to_owned()),
             tint: Some(0.0),
             filter_yellow: Some(-5.0),
+            film_format: Some(FilmFormat::Mm66),
+            halation: Some(1.5),
             ..PrintOverrides::default()
         };
         let photo = &session.photos[0];
-        let settings = session.effective_settings(photo).print;
+        let settings = session.effective_settings(photo);
         let values = Values::Photo {
             settings: &settings,
             own: &photo.overrides,
@@ -686,8 +792,9 @@ mod tests {
             ("Exposure (EV) +0.50", false),
             ("Tint +0.00", true),
             ("Yellow filter (CC) -5", true),
+            ("Format 6x6", true),
             ("Grain 100%", false),
-            ("Halation 100%", false),
+            ("Halation 150%", true),
         ];
         assert_eq!(applied, expected.map(|(text, own)| (text.to_owned(), own)));
     }
@@ -697,13 +804,20 @@ mod tests {
         let slide = films()
             .iter()
             .find(|film| film.output_path() == OutputPath::DirectScan);
-        let settings = PrintSettings {
-            film: slide.unwrap().id().to_owned(),
-            print_exposure: 1.0,
-            ..PrintSettings::default()
+        let settings = SessionSettings {
+            print: PrintSettings {
+                film: slide.unwrap().id().to_owned(),
+                print_exposure: 1.0,
+                ..PrintSettings::default()
+            },
+            ..SessionSettings::default()
         };
         let values = Values::Session(&settings);
         assert_eq!(profiles(values).len(), 1);
-        assert_eq!(adjustments(values).len(), 2, "only grain and halation");
+        assert_eq!(
+            adjustments(values).len(),
+            3,
+            "only the format and the effects"
+        );
     }
 }

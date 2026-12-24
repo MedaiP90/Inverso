@@ -28,6 +28,10 @@ pub struct PrintOutput {
     /// grain and the halation. A part of a photo has a part of this length.
     pub film_long_side_mm: f32,
     pub effects: Effects,
+    /// Size of the photo that the printer gets, as a part of its size at full
+    /// resolution. The engine measures some effects in pixels, and this makes
+    /// them as wide as on the print at full resolution.
+    pub photo_scale: f32,
     /// Largest long side of the picture in pixels, or `None` for the size of
     /// the photo. The effects do not depend on it.
     pub long_side: Option<usize>,
@@ -40,6 +44,7 @@ impl Default for PrintOutput {
             color_space: OutputColorSpace::Srgb,
             film_long_side_mm: 36.0,
             effects: Effects::All,
+            photo_scale: 1.0,
             long_side: None,
         }
     }
@@ -187,6 +192,7 @@ pub(crate) mod tests {
         color_space: OutputColorSpace::Srgb,
         film_long_side_mm: 36.0,
         effects: Effects::ColorsOnly,
+        photo_scale: 1.0,
         long_side: None,
     };
 

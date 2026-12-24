@@ -5,16 +5,17 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use inverso_core::test_utils::uniform_source;
 use inverso_core::{LinearImage, NormRect, OutputColorSpace, downscale};
 use inverso_engine::{
-    EngineError, ExportJob, ExportReport, ExportSettings, LutSize, PRINT_ENGINE, PrintView,
-    Progress, RenderSize, SessionEngine,
+    EngineError, ExportJob, ExportReport, ExportSettings, LutSize, PRINT_ENGINE, PrintPart,
+    PrintView, Progress, RenderSize, SessionEngine,
 };
 use inverso_io::WhiteBalance;
 use inverso_print::{Effects, PrintOutput, Printer, auto_exposure};
-use inverso_project::{Orientation, PrintSession, SessionPhoto};
+use inverso_project::{FilmFormat, Orientation, PrintSession, SessionPhoto};
 use tiff::encoder::{TiffEncoder, colortype};
 use tiff::tags::Tag;
 
@@ -553,4 +554,258 @@ fn settings_that_cannot_be_used_stop_the_export_before_the_first_photo() {
         Err(EngineError::FrameIndex { index: 1, count: 1 })
     ));
     assert!(!dir.join("out").exists());
+}
+
+/// The same part of a picture of the full print.
+fn cut(image: &LinearImage, part: PrintPart) -> LinearImage {
+    let pixels = (part.y..part.y + part.height)
+        .flat_map(|y| (part.x..part.x + part.width).map(move |x| (x, y)));
+    let data = pixels.flat_map(|(x, y)| image.pixel(x, y).unwrap());
+    LinearImage::try_new(part.width, part.height, data.collect()).unwrap()
+}
+
+/// Renders `part` at full resolution with all effects and without its border.
+fn part_with_effects(
+    engine: &SessionEngine,
+    session: &PrintSession,
+    part: PrintPart,
+) -> LinearImage {
+    let view = engine.effects_view(session, 0, part, 1.0).unwrap();
+    let inner = PrintPart {
+        x: part.x - view.part.x,
+        y: part.y - view.part.y,
+        ..part
+    };
+    cut(&view.picture, inner)
+}
+
+/// Bright squares on a dark photo of 720 pixels, so 1 mm of 35mm film has 20
+/// pixels, and each part of the photo has halation.
+fn write_bright_squares(path: &Path) {
+    write_photo(path, (720, 480), UPRIGHT, |x, y| {
+        let is_bright = x % 90 < 24 && y % 90 < 24;
+        if is_bright { [255; 3] } else { [20, 30, 40] }
+    });
+}
+
+#[test]
+fn a_part_with_effects_is_the_same_part_of_the_full_print() {
+    let dir = test_dir("effects-part");
+    let path = dir.join("photo.tif");
+    write_bright_squares(&path);
+    let mut session = slide_session([path]);
+    session.settings.print.halation = 2.0;
+    session.photos[0].geometry.orientation = Orientation::Cw90;
+    let engine = SessionEngine::default();
+    let whole = PrintPart {
+        x: 0,
+        y: 0,
+        width: 480,
+        height: 720,
+    };
+    let full = part_with_effects(&engine, &session, whole);
+
+    let center = PrintPart {
+        x: 190,
+        y: 290,
+        width: 100,
+        height: 140,
+    };
+    let edge = PrintPart {
+        x: 380,
+        y: 0,
+        ..center
+    };
+    for part in [center, edge] {
+        let actual = part_with_effects(&engine, &session, part);
+
+        let max = *differences(&actual, &cut(&full, part)).last().unwrap();
+        println!("{part:?}: {max}");
+        assert!(max <= 0.1, "{part:?}: {max}");
+    }
+
+    // The full print is the exported print, and the halation is not zero.
+    let exported = exported(&session, dir.join("out"));
+    assert!(*differences(&full, &exported).last().unwrap() < 0.1);
+    let colors = view(&engine, &session).render();
+    assert!(*differences(&full, &colors).last().unwrap() > 5.0);
+}
+
+#[test]
+fn a_part_of_a_crop_has_the_colors_and_the_grain_of_the_export() {
+    let dir = test_dir("effects-grain");
+    let path = dir.join("photo.tif");
+    write_gray(&path, (640, 640));
+    // A color negative has the glare of the paper too.
+    let mut session = PrintSession::new(PRINT_ENGINE, vec![SessionPhoto::new(path)]);
+    session.settings.film_format = FilmFormat::Mm66;
+    session.photos[0].geometry.crop = Some(NormRect {
+        x: 0.25,
+        y: 0.25,
+        width: 0.5,
+        height: 0.5,
+    });
+    let part = PrintPart {
+        x: 30,
+        y: 60,
+        width: 200,
+        height: 160,
+    };
+
+    let actual = part_with_effects(&SessionEngine::default(), &session, part);
+    let export = exported(&session, dir.join("out"));
+
+    let means = |image: &LinearImage| {
+        let count = (image.width() * image.height()) as f32;
+        [0, 1, 2].map(|channel| {
+            let values = image.data().iter().skip(channel).step_by(3);
+            values.sum::<f32>() / count * 255.0
+        })
+    };
+    for (actual, expected) in means(&actual).into_iter().zip(means(&export)) {
+        assert!((actual - expected).abs() < 1.0, "{actual} {expected}");
+    }
+    // Another film size would change the noise of a pixel.
+    let ((_, actual), (_, expected)) = (mean_and_noise(&actual), mean_and_noise(&export));
+    assert!(expected * 255.0 > 0.5, "the export has no grain");
+    let ratio = actual / expected;
+    assert!((0.95..1.05).contains(&ratio), "{actual} / {expected}");
+}
+
+#[test]
+fn a_part_outside_the_crop_is_an_error() {
+    let dir = test_dir("effects-outside");
+    let path = dir.join("photo.tif");
+    write_gray(&path, (32, 16));
+    let mut session = slide_session([path]);
+    session.photos[0].geometry.orientation = Orientation::Cw90;
+    let part = PrintPart {
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 16,
+    };
+
+    let result = SessionEngine::default().effects_view(&session, 0, part, 1.0);
+
+    assert!(matches!(result, Err(EngineError::PrintPart)));
+}
+
+/// The full print of the first photo at `scale`, and the export with the same
+/// size.
+fn small_print_and_export(
+    session: &PrintSession,
+    (width, height): (usize, usize),
+    scale: f32,
+    folder: PathBuf,
+) -> (LinearImage, LinearImage) {
+    let whole = PrintPart {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    };
+    let view = SessionEngine::default()
+        .effects_view(session, 0, whole, scale)
+        .unwrap();
+    assert_eq!(view.part, whole, "the full print has no border");
+    let mut job = job(folder);
+    job.settings.long_side = NonZeroU32::new((width.max(height) as f32 * scale) as u32);
+    let export = read_encoded(&export(session, &job).written[0]);
+    (view.picture, export)
+}
+
+#[test]
+fn a_small_print_has_the_grain_of_an_export_of_that_size() {
+    let dir = test_dir("effects-small-grain");
+    let path = dir.join("photo.tif");
+    let size = (1200, 800);
+    write_gray(&path, size);
+    let session = PrintSession::new(PRINT_ENGINE, vec![SessionPhoto::new(path)]);
+    for scale in [0.5, 0.25] {
+        let folder = dir.join(scale.to_string());
+
+        let (small, export) = small_print_and_export(&session, size, scale, folder);
+
+        let ((mean, noise), (expected_mean, expected_noise)) =
+            (mean_and_noise(&small), mean_and_noise(&export));
+        let difference = (mean - expected_mean).abs() * 255.0;
+        assert!(difference < 1.0, "scale {scale}: {difference}");
+        let ratio = noise / expected_noise;
+        println!("scale {scale}: noise ratio {ratio}");
+        assert!((0.85..1.2).contains(&ratio), "scale {scale}: {ratio}");
+    }
+}
+
+#[test]
+fn a_small_print_has_the_halation_of_an_export_of_that_size() {
+    const SCALE: f32 = 0.5;
+    let dir = test_dir("effects-small-halation");
+    let path = dir.join("photo.tif");
+    let size = (3200, 800);
+    let square = (1000..1400, 200..600);
+    write_photo(&path, size, UPRIGHT, |x, y| {
+        let is_bright = square.0.contains(&x) && square.1.contains(&y);
+        if is_bright { [255; 3] } else { [8; 3] }
+    });
+    let mut session = slide_session([path]);
+    let (without, _) = small_print_and_export(&session, size, SCALE, dir.join("without"));
+    session.settings.print.halation = 2.0;
+
+    let (small, export) = small_print_and_export(&session, size, SCALE, dir.join("with"));
+
+    // The ring around the square, without the two pixels next to its edge: there
+    // the order of the downscale and the print changes the colors.
+    let ring = PrintPart {
+        x: 702,
+        y: 100,
+        width: 8,
+        height: 200,
+    };
+    let [without, small, export] = [without, small, export].map(|image| cut(&image, ring));
+    let max = |a, b| *differences(a, b).last().unwrap();
+    let (error, halation) = (max(&small, &export), max(&small, &without));
+    println!("error {error}, halation {halation}");
+    assert!(halation > 20.0, "the scene shows no halation: {halation}");
+    assert!(error < halation * 0.2, "{error}, halation {halation}");
+}
+
+/// Prints the times of a part of a 24 megapixel photo with all effects.
+#[test]
+#[ignore = "a measurement; run it with --release --ignored --nocapture"]
+fn time_of_a_part_with_effects() {
+    let dir = test_dir("effects-time");
+    let path = dir.join("photo.tif");
+    write_photo(&path, (6000, 4000), UPRIGHT, |x, y| {
+        [(x / 24) as u8, (y / 16) as u8, ((x + y) % 251) as u8]
+    });
+    let session = PrintSession::new(PRINT_ENGINE, vec![SessionPhoto::new(path)]);
+    let engine = SessionEngine::default();
+    // The photo is decoded before the first measurement.
+    view(&engine, &session);
+    for (width, height) in [(1600, 1000), (2220, 1380), (3500, 2060)] {
+        let part = PrintPart {
+            x: 1000,
+            y: 1000,
+            width,
+            height,
+        };
+        for _ in 0..3 {
+            let start = Instant::now();
+            engine.effects_view(&session, 0, part, 1.0).unwrap();
+            println!("{width} × {height}: {:.2?}", start.elapsed());
+        }
+    }
+    let whole = PrintPart {
+        x: 0,
+        y: 0,
+        width: 6000,
+        height: 4000,
+    };
+    for long_side in [1600.0, 2220.0] {
+        let start = Instant::now();
+        let scale = long_side / 6000.0;
+        engine.effects_view(&session, 0, whole, scale).unwrap();
+        println!("full photo, {long_side} pixels: {:.2?}", start.elapsed());
+    }
 }

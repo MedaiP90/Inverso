@@ -12,6 +12,12 @@ const TABLE_POINTS: u32 = 33;
 /// largest error is 1.8 of 255, and the tables need much less time.
 const LIVE_TABLE_POINTS: u32 = 9;
 
+/// How the blurs that the engine measures in pixels follow the size of the
+/// photo. With 1.0, a blur much narrower than a pixel would do nothing, but a
+/// full print that is made smaller keeps a part of it. This value gives the
+/// noise of such a print.
+const PIXEL_BLUR_EXPONENT: f32 = 0.35;
+
 /// Makes the engine parameters for a film with the output path `path`.
 ///
 /// The exposure and the white balance of `settings` are not here: they change
@@ -38,7 +44,10 @@ pub(crate) fn runtime_params(
     params.settings.use_scanner_lut = true;
     params.settings.lut_resolution = TABLE_POINTS;
     match output.effects {
-        Effects::All => set_effect_amounts(&mut params, settings),
+        Effects::All => {
+            set_effect_amounts(&mut params, settings);
+            scale_pixel_effects(&mut params, output.photo_scale);
+        }
         Effects::ColorsOnly => remove_effects(&mut params),
     }
     Ok(params)
@@ -72,6 +81,16 @@ fn set_effect_amounts(params: &mut RuntimeParams, settings: &PrintSettings) {
     halation.halation_amount = halation_amount;
     // The scatter is a mix: more than 1 sharpens the image.
     halation.scatter_amount = halation_amount.min(1.0);
+}
+
+/// Changes the effects that the engine measures in pixels for a photo that was
+/// made smaller by `scale`. All other effects have a size on the film.
+fn scale_pixel_effects(params: &mut RuntimeParams, scale: f32) {
+    let factor = scale.powf(PIXEL_BLUR_EXPONENT);
+    params.film_render.grain.blur *= factor;
+    params.print_render.glare.blur *= factor;
+    let [sharpening_sigma, _] = &mut params.scanner.unsharp_mask;
+    *sharpening_sigma *= factor;
 }
 
 /// Turns off each effect that makes a pixel depend on its neighbors or on noise.

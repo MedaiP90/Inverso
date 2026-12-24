@@ -1,6 +1,9 @@
-use inverso_project::PrintOverrides;
+use iced::{Point, Rectangle};
+use inverso_project::{FilmFormat, PrintOverrides};
 
+use super::crop::with_ratio;
 use super::*;
+use crate::widgets::Crop;
 
 fn session(photos: usize) -> PrintSession {
     let photos = (1..=photos).map(|n| SessionPhoto::new(format!("/photos/{n}.raf")));
@@ -416,4 +419,174 @@ fn the_photo_has_the_size_of_the_print_and_the_crop_shows_the_full_photo() {
         assert_eq!(size(Stage::Crop, gpu_view), Size::new(64.0, 32.0));
     }
     std::fs::remove_dir_all(directory).unwrap();
+}
+
+const IMAGE_AREA: Size = Size::new(800.0, 600.0);
+
+/// The view with a print on screen, and the render of its effects.
+fn open_with_effects() -> (State, effects::Request) {
+    let mut state = open(0);
+    // The GPU view needs no second image at 100%.
+    state.set_gpu(true);
+    state.set_wgpu_renderer(true);
+    let _ = state.update(Message::ImageAreaResized(IMAGE_AREA));
+    finish_render(&mut state);
+    let _ = state.update(Message::ActualPixels);
+    let request = preview_effects(&mut state);
+    (state, request)
+}
+
+/// Asks for the effects and gives the request that the user waits for.
+fn preview_effects(state: &mut State) -> effects::Request {
+    let _ = state.update(Message::PreviewEffects);
+    state.effects.wanted().expect("the user waits for a render")
+}
+
+fn effects_rendered(state: &mut State, request: effects::Request) {
+    let rendered = effects::Rendered {
+        part: request.part,
+        picture: image::Handle::from_rgba(1, 1, vec![0; 4]),
+    };
+    let _ = state.update(Message::EffectsRendered(request, Ok(rendered)));
+}
+
+fn grain(value: f32) -> PrintOverrides {
+    PrintOverrides {
+        grain: Some(value),
+        ..PrintOverrides::default()
+    }
+}
+
+/// Gives the photo on screen values that change only its effects.
+fn edit_effects(state: &mut State, values: PrintOverrides, dragging: bool) {
+    let mut session = state.session.clone();
+    session.photos[state.wanted.photo].overrides = values;
+    let _ = state.set_session(&session, &[], dragging);
+}
+
+#[test]
+fn the_effects_keep_the_zoom_on_screen() {
+    let (mut state, _) = open_with_effects();
+    for (viewport, scale) in [
+        (Viewport::fit(), 800.0 / 3000.0),
+        (
+            Viewport::fit().zoomed(7.5, Point::new(400.0, 300.0), IMAGE_AREA, FULL_SIZE),
+            2.0,
+        ),
+    ] {
+        let _ = state.update(Message::ViewportChanged(viewport));
+
+        let request = preview_effects(&mut state);
+
+        assert_eq!(state.viewport, viewport);
+        assert!((request.scale - scale).abs() < 1e-4, "{}", request.scale);
+    }
+}
+
+#[test]
+fn the_effects_show_on_the_visible_area() {
+    let (mut state, request) = open_with_effects();
+    assert_eq!(request.scale, 1.0);
+    let part = request.part;
+    assert_eq!((part.x, part.y), (1100, 700));
+    assert_eq!((part.width, part.height), (800, 600));
+    assert_eq!(state.loading_text().as_deref(), Some("Rendering effects…"));
+
+    effects_rendered(&mut state, request);
+
+    assert!(state.effects.is_shown());
+    assert_eq!(state.loading_text(), None);
+}
+
+#[test]
+fn each_change_goes_back_to_the_colors_and_drops_the_render() {
+    type Change = fn(&mut State);
+    let changes: [(&str, Change); 7] = [
+        ("print drag", |state| {
+            edit(state, print_exposure(0.1), true);
+        }),
+        ("grain drag", |state| edit_effects(state, grain(0.5), true)),
+        ("pan", |state| {
+            let viewport = state.viewport;
+            let panned = viewport.panned(iced::Vector::new(9.0, 0.0), IMAGE_AREA, FULL_SIZE);
+            let _ = state.update(Message::ViewportChanged(panned));
+        }),
+        ("zoom", |state| _ = state.update(Message::Fit)),
+        ("photo", |state| _ = state.update(Message::Next)),
+        ("stage", |state| {
+            _ = state.update(Message::StageSelected(Stage::Photo));
+        }),
+        ("window", |state| {
+            _ = state.update(Message::ImageAreaResized(Size::new(900.0, 600.0)));
+        }),
+    ];
+    for (name, change) in changes {
+        let (mut state, request) = open_with_effects();
+        change(&mut state);
+        assert!(!state.effects.is_pending(), "{name}");
+        effects_rendered(&mut state, request);
+        assert!(!state.effects.is_shown(), "{name}: a late result");
+
+        let (mut state, request) = open_with_effects();
+        effects_rendered(&mut state, request);
+        change(&mut state);
+        assert!(!state.effects.is_shown(), "{name}");
+    }
+}
+
+#[test]
+fn an_edit_of_another_photo_keeps_the_effects() {
+    let (mut state, request) = open_with_effects();
+    effects_rendered(&mut state, request);
+    let mut session = state.session.clone();
+    session.photos[1].overrides = grain(0.5);
+
+    let _ = state.set_session(&session, &[1], false);
+
+    assert!(state.effects.is_shown());
+}
+
+#[test]
+fn a_second_render_with_effects_waits_for_the_end_of_the_first_one() {
+    let (mut state, first) = open_with_effects();
+    edit_effects(&mut state, grain(0.5), false);
+
+    let second = preview_effects(&mut state);
+    assert_eq!(state.effects.running(), Some(first));
+
+    effects_rendered(&mut state, first);
+    assert!(!state.effects.is_shown(), "the old grain does not show");
+    assert_eq!(state.effects.running(), Some(second));
+
+    effects_rendered(&mut state, second);
+    assert!(state.effects.is_shown());
+    assert_eq!(state.effects.running(), None);
+}
+
+#[test]
+fn a_failed_render_with_effects_shows_the_colors() {
+    let (mut state, request) = open_with_effects();
+
+    let _ = state.update(Message::EffectsRendered(request, Err("failed".into())));
+
+    assert!(!state.effects.is_pending() && !state.effects.is_shown());
+    assert!(state.shown.is_some());
+}
+
+#[test]
+fn only_a_current_print_can_show_the_effects() {
+    let mut state = open_crop();
+    let _ = state.update(Message::ImageAreaResized(IMAGE_AREA));
+    let _ = state.update(Message::PreviewEffects);
+    assert!(!state.effects.is_pending(), "the crop stage");
+
+    let _ = state.update(Message::StageSelected(Stage::Print));
+    finish_render(&mut state);
+    edit(&mut state, print_exposure(0.5), false);
+    let _ = state.update(Message::PreviewEffects);
+    assert!(!state.effects.is_pending(), "an old print is on screen");
+
+    finish_render(&mut state);
+    let _ = state.update(Message::PreviewEffects);
+    assert!(state.effects.is_pending());
 }
