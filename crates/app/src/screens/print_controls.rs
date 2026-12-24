@@ -1,6 +1,6 @@
 //! The film, the paper, and the sliders of a digital print, for a side panel.
-//! The controls show values and give changes. They do not know if the values
-//! belong to a session or to a photo.
+//! The controls show the values of a session or of one photo and give changes.
+//! The screen applies them.
 
 use iced::widget::{button, column, container, row, scrollable, slider, space, text};
 use iced::{Center, Element, Fill};
@@ -10,7 +10,11 @@ use inverso_engine::{
 };
 use inverso_project::PrintOverrides;
 
-use crate::theme::{self, Icon, MONO, MUTED, icon, section_label};
+use crate::session_edit::PrintValue;
+use crate::theme::{
+    self, AMBER, Icon, MONO, MUTED, icon, section_header, section_label, small_icon_button,
+    with_tip,
+};
 
 /// Step of the two exposure sliders in stops, as in the frame view.
 const EXPOSURE_STEP: f32 = 0.05;
@@ -28,8 +32,66 @@ const FILM_GROUPS: [(FilmGroup, &str); 4] = [
     (FilmGroup::Cinema, "Cinema"),
 ];
 
+/// The values that the controls show.
+#[derive(Clone, Copy, Debug)]
+pub enum Values<'a> {
+    Session(&'a PrintSettings),
+    /// The settings that print a photo, and the values that the photo itself
+    /// has. All other values come from the session.
+    Photo {
+        settings: &'a PrintSettings,
+        own: &'a PrintOverrides,
+    },
+}
+
+impl<'a> Values<'a> {
+    fn settings(self) -> &'a PrintSettings {
+        match self {
+            Self::Session(settings) | Self::Photo { settings, .. } => settings,
+        }
+    }
+
+    /// The photo has its own `value`. A session has none.
+    fn is_own(self, value: PrintValue) -> bool {
+        match self {
+            Self::Session(_) => false,
+            Self::Photo { own, .. } => value.is_in(own),
+        }
+    }
+
+    /// The mark, "Apply to session", and the reset for `value` of a photo.
+    /// `None` for a session.
+    fn own_value_tools(self, value: PrintValue) -> Option<Element<'static, Message>> {
+        if matches!(self, Self::Session(_)) {
+            return None;
+        }
+        let is_own = self.is_own(value);
+        let mark = is_own.then(|| {
+            let mark = icon(Icon::SlidersHorizontal).size(12).color(AMBER);
+            with_tip(mark, "This photo has its own value")
+        });
+        let tools = row![
+            mark,
+            small_icon_button(
+                Icon::Layers,
+                "Apply to session",
+                is_own.then_some(Message::AppliedToSession(value)),
+            ),
+            small_icon_button(
+                Icon::RotateCcw,
+                "Use the session value",
+                is_own.then_some(Message::Cleared(value)),
+            ),
+        ]
+        .spacing(4)
+        .align_y(Center);
+        Some(tools.into())
+    }
+}
+
 /// A slider for one number of the print settings. The default is zero.
 struct Control {
+    kind: PrintValue,
     label: &'static str,
     range: (f32, f32),
     step: f32,
@@ -41,6 +103,7 @@ struct Control {
 
 const FILM_CONTROLS: [Control; 3] = [
     Control {
+        kind: PrintValue::Exposure,
         label: "Exposure (EV)",
         range: PrintSettings::EXPOSURE_RANGE,
         step: EXPOSURE_STEP,
@@ -52,6 +115,7 @@ const FILM_CONTROLS: [Control; 3] = [
         },
     },
     Control {
+        kind: PrintValue::Temperature,
         label: "Temperature",
         range: WHITE_BALANCE_RANGE,
         step: WHITE_BALANCE_STEP,
@@ -63,6 +127,7 @@ const FILM_CONTROLS: [Control; 3] = [
         },
     },
     Control {
+        kind: PrintValue::Tint,
         label: "Tint",
         range: WHITE_BALANCE_RANGE,
         step: WHITE_BALANCE_STEP,
@@ -77,6 +142,7 @@ const FILM_CONTROLS: [Control; 3] = [
 
 const PRINT_CONTROLS: [Control; 3] = [
     Control {
+        kind: PrintValue::PrintExposure,
         label: "Print exposure (EV)",
         range: PrintSettings::PRINT_EXPOSURE_RANGE,
         step: EXPOSURE_STEP,
@@ -88,6 +154,7 @@ const PRINT_CONTROLS: [Control; 3] = [
         },
     },
     Control {
+        kind: PrintValue::FilterMagenta,
         label: "Magenta filter (CC)",
         range: PrintSettings::FILTER_RANGE,
         step: PrintSettings::FILTER_STEP,
@@ -99,6 +166,7 @@ const PRINT_CONTROLS: [Control; 3] = [
         },
     },
     Control {
+        kind: PrintValue::FilterYellow,
         label: "Yellow filter (CC)",
         range: PrintSettings::FILTER_RANGE,
         step: PrintSettings::FILTER_STEP,
@@ -112,20 +180,20 @@ const PRINT_CONTROLS: [Control; 3] = [
 ];
 
 impl Control {
-    fn view(&'static self, settings: &PrintSettings) -> Element<'static, Message> {
-        let value = (self.value)(settings);
+    fn view(&'static self, values: Values<'_>) -> Element<'static, Message> {
+        let value = (self.value)(values.settings());
         let (min, max) = self.range;
-        let reset = (value != 0.0).then(|| Message::Selected((self.change)(0.0)));
+        let tools = values.own_value_tools(self.kind).unwrap_or_else(|| {
+            let reset = (value != 0.0).then(|| Message::Selected((self.change)(0.0)));
+            small_icon_button(Icon::RotateCcw, "Reset", reset)
+        });
         let header = row![
             text(self.label).size(12),
             space().width(Fill),
             text(format!("{value:+.0$}", self.decimals))
                 .font(MONO)
                 .size(12),
-            button(icon(Icon::RotateCcw).size(12))
-                .padding([2, 4])
-                .style(button::text)
-                .on_press_maybe(reset),
+            tools,
         ]
         .spacing(6)
         .align_y(Center);
@@ -173,6 +241,10 @@ pub enum Message {
     Moved(PrintOverrides),
     /// The user released a slider.
     Released,
+    /// The photo must use the session value again.
+    Cleared(PrintValue),
+    /// The session must get this value of the photo.
+    AppliedToSession(PrintValue),
 }
 
 /// What the user changed.
@@ -183,6 +255,10 @@ pub enum Change {
     /// One step of a drag of these values.
     Drag(PrintOverrides),
     DragEnd,
+    /// Clear this value of the photo.
+    Clear(PrintValue),
+    /// Move this value of the photo to the session.
+    ApplyToSession(PrintValue),
 }
 
 impl State {
@@ -196,6 +272,8 @@ impl State {
             }
             Message::Moved(values) => return Some(Change::Drag(values)),
             Message::Released => return Some(Change::DragEnd),
+            Message::Cleared(value) => return Some(Change::Clear(value)),
+            Message::AppliedToSession(value) => return Some(Change::ApplyToSession(value)),
         }
         None
     }
@@ -205,37 +283,112 @@ impl State {
         self.list.is_some()
     }
 
-    /// The controls with the values of `settings`, or the open list.
-    pub fn view(&self, settings: &PrintSettings) -> Element<'_, Message> {
-        // The project file is checked on load, so the film is known.
-        let Ok(film) = Film::by_id(&settings.film) else {
-            return space().into();
-        };
-        match (self.list, film.output_path()) {
-            (Some(List::Films), _) => list_view("Film", film_list(film)),
-            (Some(List::Papers), OutputPath::Print { default_paper }) => {
+    /// The controls with `values`, or the open list, for a panel without other
+    /// content.
+    pub fn view(&self, values: Values<'_>) -> Element<'_, Message> {
+        self.open_list(values).unwrap_or_else(|| {
+            scrollable(container(sections(values)).padding(PANEL_PADDING)).into()
+        })
+    }
+
+    /// The open list, which replaces all other content of the panel.
+    pub fn open_list(&self, values: Values<'_>) -> Option<Element<'static, Message>> {
+        let settings = values.settings();
+        let film = Film::by_id(&settings.film).ok()?;
+        match (self.list?, film.output_path()) {
+            (List::Films, _) => Some(list_view("Film", film_list(film))),
+            (List::Papers, OutputPath::Print { default_paper }) => {
                 let paper = selected_paper(settings, default_paper);
-                list_view("Paper", paper_list(film, paper))
+                Some(list_view("Paper", paper_list(film, paper)))
             }
             // An undo can bring back a positive film while the paper list is open.
-            (Some(List::Papers), OutputPath::DirectScan) | (None, _) => {
-                let content = column![
-                    film_section(film, settings),
-                    print_section(film, settings)
-                        .map(|print| column![theme::rule(), print].spacing(16))
-                ]
-                .spacing(16);
-                scrollable(container(content).padding(PANEL_PADDING)).into()
-            }
+            (List::Papers, OutputPath::DirectScan) => None,
         }
     }
 }
 
-fn film_section(film: &'static Film, settings: &PrintSettings) -> Element<'static, Message> {
+/// A profile or an adjustment that makes a print, as text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Applied {
+    pub text: String,
+    /// The value belongs to the photo and not to the session.
+    pub is_own: bool,
+}
+
+/// The film and the paper of `values`, each with its label. A positive film has
+/// no paper.
+pub fn profiles(values: Values<'_>) -> Vec<(&'static str, Applied)> {
+    let settings = values.settings();
+    // The project file is checked on load, so the film is known.
+    let Ok(film) = Film::by_id(&settings.film) else {
+        return Vec::new();
+    };
+    let applied = |name: &str, value| Applied {
+        text: name.to_owned(),
+        is_own: values.is_own(value),
+    };
+    let mut profiles = vec![("Film", applied(film.name(), PrintValue::Film))];
+    if let OutputPath::Print { default_paper } = film.output_path() {
+        let paper = selected_paper(settings, default_paper);
+        profiles.push(("Paper", applied(paper.name(), PrintValue::Paper)));
+    }
+    profiles
+}
+
+/// The adjustments that change the print of `values`, in the order of the
+/// controls, and the effects of the film. A zero shows only if the photo has it
+/// in place of the session value.
+pub fn adjustments(values: Values<'_>) -> Vec<Applied> {
+    let settings = values.settings();
+    let film = Film::by_id(&settings.film);
+    let is_printed = film.is_ok_and(|film| matches!(film.output_path(), OutputPath::Print { .. }));
+    let print_controls: &[Control] = if is_printed { &PRINT_CONTROLS } else { &[] };
+    let controls = FILM_CONTROLS.iter().chain(print_controls);
+    let mut adjustments: Vec<Applied> = controls
+        .map(|control| {
+            (
+                control,
+                (control.value)(settings),
+                values.is_own(control.kind),
+            )
+        })
+        .filter(|(_, value, is_own)| *value != 0.0 || *is_own)
+        .map(|(control, value, is_own)| Applied {
+            text: format!("{} {value:+.1$}", control.label, control.decimals),
+            is_own,
+        })
+        .collect();
+    for (label, amount, value) in [
+        ("Grain", settings.grain, PrintValue::Grain),
+        ("Halation", settings.halation, PrintValue::Halation),
+    ] {
+        adjustments.push(Applied {
+            text: format!("{label} {:.0}%", amount * 100.0),
+            is_own: values.is_own(value),
+        });
+    }
+    adjustments
+}
+
+/// The film section, and the print section for a negative film.
+pub fn sections(values: Values<'_>) -> Element<'static, Message> {
+    // The project file is checked on load, so the film is known.
+    let Ok(film) = Film::by_id(&values.settings().film) else {
+        return space().into();
+    };
     column![
-        section_label("Film"),
+        film_section(film, values),
+        print_section(film, values).map(|print| column![theme::rule(), print].spacing(16))
+    ]
+    .spacing(16)
+    .into()
+}
+
+fn film_section(film: &'static Film, values: Values<'_>) -> Element<'static, Message> {
+    column![
+        section_header("Film", values.own_value_tools(PrintValue::Film)),
         list_button(film.name(), List::Films),
-        controls(&FILM_CONTROLS, settings),
+        controls(&FILM_CONTROLS, values),
     ]
     .spacing(12)
     .into()
@@ -243,26 +396,23 @@ fn film_section(film: &'static Film, settings: &PrintSettings) -> Element<'stati
 
 /// The paper and the print controls. `None` for a positive film, which has no
 /// print.
-fn print_section(
-    film: &'static Film,
-    settings: &PrintSettings,
-) -> Option<Element<'static, Message>> {
+fn print_section(film: &'static Film, values: Values<'_>) -> Option<Element<'static, Message>> {
     let OutputPath::Print { default_paper } = film.output_path() else {
         return None;
     };
-    let paper = selected_paper(settings, default_paper);
+    let paper = selected_paper(values.settings(), default_paper);
     let label = film.paper_label(paper).map(paper_label);
     let section = column![
-        section_label("Print"),
+        section_header("Print", values.own_value_tools(PrintValue::Paper)),
         column![list_button(paper.name(), List::Papers), label].spacing(4),
-        controls(&PRINT_CONTROLS, settings),
+        controls(&PRINT_CONTROLS, values),
     ]
     .spacing(12);
     Some(section.into())
 }
 
-fn controls(controls: &'static [Control], settings: &PrintSettings) -> Element<'static, Message> {
-    column(controls.iter().map(|control| control.view(settings)))
+fn controls(controls: &'static [Control], values: Values<'_>) -> Element<'static, Message> {
+    column(controls.iter().map(|control| control.view(values)))
         .spacing(12)
         .into()
 }
@@ -405,6 +555,8 @@ fn entry(
 
 #[cfg(test)]
 mod tests {
+    use inverso_project::{PrintSession, SessionPhoto};
+
     use super::*;
 
     fn film(id: &str) -> &'static Film {
@@ -420,7 +572,7 @@ mod tests {
             ("fujifilm_velvia_100", false),
             ("kodak_trix", false),
         ] {
-            let section = print_section(film(id), &settings);
+            let section = print_section(film(id), Values::Session(&settings));
             assert_eq!(section.is_some(), expected, "{id}");
         }
     }
@@ -497,6 +649,61 @@ mod tests {
             let mut session = inverso_project::SessionSettings::default();
             session = (control.change)(0.5).applied_to(&session);
             assert_eq!((control.value)(&session.print), 0.5, "{}", control.label);
+            assert!(
+                control.kind.is_in(&(control.change)(0.5)),
+                "{}",
+                control.label
+            );
         }
+    }
+
+    #[test]
+    fn the_applied_values_are_those_of_the_photo_and_the_session() {
+        let mut session = PrintSession::new("engine 1", vec![SessionPhoto::new("/a.raf")]);
+        session.settings.print.exposure = 0.5;
+        session.settings.print.tint = 0.2;
+        session.photos[0].overrides = PrintOverrides {
+            film: Some("kodak_gold_200".to_owned()),
+            tint: Some(0.0),
+            filter_yellow: Some(-5.0),
+            ..PrintOverrides::default()
+        };
+        let photo = &session.photos[0];
+        let settings = session.effective_settings(photo).print;
+        let values = Values::Photo {
+            settings: &settings,
+            own: &photo.overrides,
+        };
+
+        let marked = |applied: Applied| (applied.text, applied.is_own);
+        let profiles = profiles(values).into_iter();
+        let own: Vec<_> = profiles
+            .map(|(label, value)| (label, value.is_own))
+            .collect();
+        assert_eq!(own, [("Film", true), ("Paper", false)]);
+        let applied: Vec<_> = adjustments(values).into_iter().map(marked).collect();
+        let expected = [
+            ("Exposure (EV) +0.50", false),
+            ("Tint +0.00", true),
+            ("Yellow filter (CC) -5", true),
+            ("Grain 100%", false),
+            ("Halation 100%", false),
+        ];
+        assert_eq!(applied, expected.map(|(text, own)| (text.to_owned(), own)));
+    }
+
+    #[test]
+    fn a_positive_film_has_no_paper_and_no_print_adjustments() {
+        let slide = films()
+            .iter()
+            .find(|film| film.output_path() == OutputPath::DirectScan);
+        let settings = PrintSettings {
+            film: slide.unwrap().id().to_owned(),
+            print_exposure: 1.0,
+            ..PrintSettings::default()
+        };
+        let values = Values::Session(&settings);
+        assert_eq!(profiles(values).len(), 1);
+        assert_eq!(adjustments(values).len(), 2, "only grain and halation");
     }
 }

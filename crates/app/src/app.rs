@@ -27,8 +27,8 @@ use crate::presets::Presets;
 use crate::preview::orient_handle;
 use crate::screens::{
     Action, BuildCommand, Destination, Document, Project, SessionProject, about, analysis,
-    error_text, export, frame_view, load_session, presets, print_import, roll_grid, roll_settings,
-    session_grid, settings, welcome,
+    error_text, export, frame_view, load_session, presets, print_import, print_view, roll_grid,
+    roll_settings, session_grid, settings, welcome,
 };
 use crate::session_edit::SessionCommand;
 use crate::settings::{Settings, WindowSize};
@@ -46,7 +46,8 @@ enum Screen {
     Analysis(analysis::State),
     RollGrid(Box<roll_grid::State>),
     FrameView(Box<frame_view::State>),
-    SessionGrid(session_grid::State),
+    SessionGrid(Box<session_grid::State>),
+    PrintView(Box<print_view::State>),
 }
 
 /// The page that the settings dialog shows.
@@ -95,6 +96,8 @@ pub struct State {
     before_loading: Option<Box<print_import::State>>,
     /// The roll grid while the frame view shows, so the selection stays.
     before_frame_view: Option<Box<roll_grid::State>>,
+    /// The session grid while the print view shows, so the selection stays.
+    before_print_view: Option<Box<session_grid::State>>,
     /// Thumbnails of the open roll or session, by index. A stale thumbnail stays
     /// until its new render is ready.
     thumbnails: HashMap<usize, image::Handle>,
@@ -147,6 +150,7 @@ pub enum Message {
     RollGrid(roll_grid::Message),
     FrameView(frame_view::Message),
     SessionGrid(session_grid::Message),
+    PrintView(print_view::Message),
     Settings(settings::Message),
     Presets(presets::Message),
     About(about::Message),
@@ -269,6 +273,7 @@ impl State {
             before_analysis: None,
             before_loading: None,
             before_frame_view: None,
+            before_print_view: None,
             thumbnails: HashMap::new(),
             stale: HashMap::new(),
             edit_generation: 0,
@@ -300,6 +305,7 @@ impl State {
             Screen::RollGrid(_) => Destination::RollGrid,
             Screen::FrameView(_) => Destination::FrameView,
             Screen::SessionGrid(_) => Destination::SessionGrid,
+            Screen::PrintView(_) => Destination::PrintView,
         }
     }
 
@@ -356,6 +362,9 @@ impl State {
             (Screen::SessionGrid(screen), Message::SessionGrid(message)) => {
                 screen.update(message).map(Message::SessionGrid)
             }
+            (Screen::PrintView(screen), Message::PrintView(message)) => {
+                screen.update(message).map(Message::PrintView)
+            }
             (Screen::Analysis(screen), Message::Analysis(message)) => {
                 screen.update(message).map(Message::Analysis)
             }
@@ -400,8 +409,10 @@ impl State {
             (screen, Message::RendererDetected(wgpu)) => {
                 tracing::info!(wgpu, "window renderer detected");
                 self.wgpu_renderer = wgpu;
-                if let Screen::FrameView(view) = screen {
-                    view.set_wgpu_renderer(wgpu);
+                match screen {
+                    Screen::FrameView(view) => view.set_wgpu_renderer(wgpu),
+                    Screen::PrintView(view) => view.set_wgpu_renderer(wgpu),
+                    _ => {}
                 }
                 Action::None
             }
@@ -433,6 +444,12 @@ impl State {
             (Screen::SessionGrid(_), Message::Orient(turn)) => {
                 return self.update(Message::SessionGrid(session_grid::Message::Orient(turn)));
             }
+            (Screen::PrintView(_), Message::Copy) => {
+                return self.update(Message::PrintView(print_view::Message::CopySettings));
+            }
+            (Screen::PrintView(_), Message::Paste) => {
+                return self.update(Message::PrintView(print_view::Message::PasteSettings));
+            }
             (Screen::FrameView(_), Message::Copy) => {
                 return self.update(Message::FrameView(frame_view::Message::CopySettings));
             }
@@ -442,11 +459,18 @@ impl State {
             (Screen::RollGrid(_), Message::Orient(turn)) => {
                 return self.update(Message::RollGrid(roll_grid::Message::Orient(turn)));
             }
+            (Screen::PrintView(_), Message::Orient(turn)) => {
+                return self.update(Message::PrintView(print_view::Message::Orient(turn)));
+            }
             (Screen::FrameView(_), Message::Orient(turn)) => {
                 return self.update(Message::FrameView(frame_view::Message::Orient(turn)));
             }
-            (Screen::SessionGrid(_), Message::Undo) => return self.edit_session(History::undo),
-            (Screen::SessionGrid(_), Message::Redo) => return self.edit_session(History::redo),
+            (Screen::SessionGrid(_) | Screen::PrintView(_), Message::Undo) => {
+                return self.edit_session(History::undo);
+            }
+            (Screen::SessionGrid(_) | Screen::PrintView(_), Message::Redo) => {
+                return self.edit_session(History::redo);
+            }
             (_, Message::Undo) => return self.edit(History::undo),
             (_, Message::Redo) => return self.edit(History::redo),
             (_, Message::ApplyToRollAnswered(frame, build, yes)) => {
@@ -511,6 +535,7 @@ impl State {
             Screen::RollGrid(screen) => screen.view().map(Message::RollGrid),
             Screen::FrameView(screen) => screen.view().map(Message::FrameView),
             Screen::SessionGrid(screen) => screen.view().map(Message::SessionGrid),
+            Screen::PrintView(screen) => screen.view().map(Message::PrintView),
         };
         let error = self
             .error
@@ -601,6 +626,8 @@ impl State {
                 .map(|event| Message::FrameView(frame_view::Message::Keyboard(event))),
             Screen::SessionGrid(_) => keyboard::listen()
                 .map(|event| Message::SessionGrid(session_grid::Message::Keyboard(event))),
+            Screen::PrintView(_) => keyboard::listen()
+                .map(|event| Message::PrintView(print_view::Message::Keyboard(event))),
             Screen::RollSettings(..) => event::listen_with(|event, _status, _window| {
                 is_escape(&event).then_some(Message::RollSettings(roll_settings::Message::Back))
             }),
@@ -616,9 +643,10 @@ impl State {
         match self.screen {
             // The metadata dialog of the grid takes the keys for its text fields.
             Screen::RollGrid(ref grid) if grid.is_editing_metadata() => Subscription::none(),
-            Screen::RollGrid(_) | Screen::FrameView(_) | Screen::SessionGrid(_) => {
-                event::listen_with(edit_key)
-            }
+            Screen::RollGrid(_)
+            | Screen::FrameView(_)
+            | Screen::SessionGrid(_)
+            | Screen::PrintView(_) => event::listen_with(edit_key),
             _ => Subscription::none(),
         }
     }
@@ -626,7 +654,12 @@ impl State {
     fn perform(&mut self, action: Action<Message>) -> Task<Message> {
         match action {
             Action::None => {}
-            Action::Navigate(destination) => self.navigate(destination),
+            Action::Navigate(destination) => {
+                // A slider that the keyboard moved sends no release.
+                let rerender = self.end_drag();
+                self.navigate(destination);
+                return rerender;
+            }
             Action::Back => {
                 self.settings_open = false;
                 self.export = None;
@@ -657,7 +690,7 @@ impl State {
             }
             Action::LoadSession(project) => return self.leave(Leave::LoadSession(project)),
             Action::SessionLoaded(thumbnails) => return self.show_session(*thumbnails),
-            Action::OpenFrame(frame) => return self.open_frame(frame),
+            Action::OpenFrame(index) => return self.open_image(index),
             Action::OpenProject(file) => return self.leave(Leave::OpenProject(file)),
             Action::SaveProject => self.save_project(),
             Action::StartExport(last, task) => {
@@ -682,6 +715,12 @@ impl State {
                     let command = SessionCommand::set(session, &values);
                     history.drag(session, command)
                 });
+            }
+            Action::EditSession(command) => {
+                return self.edit_session(|history, session| history.apply(session, command));
+            }
+            Action::DragSession(command) => {
+                return self.edit_session(|history, session| history.drag(session, command));
             }
             Action::MeasureLens => return self.measure_lens(),
             Action::SetFringeRemoval(value) => {
@@ -852,6 +891,7 @@ impl State {
         self.frame_errors.clear();
         self.before_analysis = None;
         self.before_frame_view = None;
+        self.before_print_view = None;
     }
 
     /// Shows the grid of the open session with its loaded photos. Returns the
@@ -865,7 +905,7 @@ impl State {
         let is_new = !project.file.exists();
         self.thumbnails = thumbnails.ready.iter().cloned().collect();
         let grid = session_grid::State::new(project, thumbnails, self.window_size.width);
-        self.screen = Screen::SessionGrid(grid);
+        self.screen = Screen::SessionGrid(Box::new(grid));
         if is_new {
             return self.document_changed();
         }
@@ -997,11 +1037,21 @@ impl State {
         let Some(affected) = change(&mut self.session_history, &mut project.session) else {
             return Task::none();
         };
-        if let Screen::SessionGrid(grid) = &mut self.screen {
+        for grid in session_grids(&mut self.screen, &mut self.before_print_view) {
             grid.set_session(&project.session);
         }
+        let preview = match &mut self.screen {
+            Screen::PrintView(view) => view
+                .set_session(
+                    &project.session,
+                    &affected,
+                    self.session_history.is_dragging(),
+                )
+                .map(Message::PrintView),
+            _ => Task::none(),
+        };
         let rerender = self.mark_stale(&affected);
-        Task::batch([rerender, self.document_changed()])
+        Task::batch([preview, rerender, self.document_changed()])
     }
 
     /// Ends the drag of a slider or a handle. The thumbnails of a session wait
@@ -1012,7 +1062,11 @@ impl State {
             return Task::none();
         }
         self.session_history.end_drag();
-        self.schedule_rerender()
+        let preview = match &mut self.screen {
+            Screen::PrintView(view) => view.end_drag().map(Message::PrintView),
+            _ => Task::none(),
+        };
+        Task::batch([preview, self.schedule_rerender()])
     }
 
     /// Marks the thumbnails of `images` as older than the document and renders
@@ -1100,8 +1154,12 @@ impl State {
         if let Screen::FrameView(view) = &mut self.screen {
             view.set_can_paste(can_paste);
         }
-        if let Screen::SessionGrid(grid) = &mut self.screen {
-            grid.set_can_paste(self.print_clipboard.is_some());
+        let can_paste = self.print_clipboard.is_some();
+        for grid in session_grids(&mut self.screen, &mut self.before_print_view) {
+            grid.set_can_paste(can_paste);
+        }
+        if let Screen::PrintView(view) = &mut self.screen {
+            view.set_can_paste(can_paste);
         }
     }
 
@@ -1164,6 +1222,9 @@ impl State {
         if let Screen::FrameView(view) = &mut self.screen {
             view.turn_preview(frames, mirror, quarter_turns);
         }
+        if let Screen::PrintView(view) = &mut self.screen {
+            view.turn_preview(frames, mirror, quarter_turns);
+        }
     }
 
     /// Shows `thumbnail` for the frame at `frame` on all screens.
@@ -1174,7 +1235,7 @@ impl State {
         if let Screen::FrameView(view) = &mut self.screen {
             view.set_thumbnail(frame, thumbnail.clone());
         }
-        if let Screen::SessionGrid(grid) = &mut self.screen {
+        for grid in session_grids(&mut self.screen, &mut self.before_print_view) {
             grid.set_thumbnail(frame, thumbnail.clone());
         }
         self.thumbnails.insert(frame, thumbnail);
@@ -1305,7 +1366,15 @@ impl State {
                 return;
             }
             Destination::SessionGrid => {
-                tracing::warn!("the session grid opens only with loaded photos");
+                let Some(mut grid) = self.before_print_view.take() else {
+                    tracing::warn!("the session grid opens only with loaded photos");
+                    return;
+                };
+                grid.resize(self.window_size.width);
+                Screen::SessionGrid(grid)
+            }
+            Destination::PrintView => {
+                tracing::warn!("the print view opens only with a photo of the open session");
                 return;
             }
             Destination::Settings => {
@@ -1327,7 +1396,6 @@ impl State {
             }
         };
         self.screen = next;
-        // A slider that the keyboard moved sends no release.
         self.history.end_drag();
         if destination != Destination::RollGrid {
             // The user left the roll.
@@ -1338,6 +1406,7 @@ impl State {
         if destination == Destination::Welcome {
             self.notice = None;
             self.before_frame_view = None;
+            self.before_print_view = None;
         }
     }
 
@@ -1393,11 +1462,39 @@ impl State {
         )))
     }
 
-    /// Shows the frame at `frame` of the open roll in the frame view. The
-    /// roll grid is kept, so "Back" restores it.
+    /// Shows the image at `index` of the open document: a frame in the frame
+    /// view, or a photo in the print view. The grid is kept, so "Back" restores
+    /// it.
+    fn open_image(&mut self, index: usize) -> Task<Message> {
+        match &self.document {
+            Some(Document::Roll(_)) => self.open_frame(index),
+            Some(Document::Session(_)) => self.open_photo(index),
+            None => Task::none(),
+        }
+    }
+
+    fn open_photo(&mut self, photo: usize) -> Task<Message> {
+        // A slider that the keyboard moved sends no release.
+        let rerender = self.end_drag();
+        let Some(Document::Session(project)) = &self.document else {
+            return rerender;
+        };
+        let (screen, task) = print_view::State::open(
+            project.session.clone(),
+            photo,
+            &self.session_engine,
+            self.has_gpu(),
+            self.wgpu_renderer,
+        );
+        let screen = Screen::PrintView(Box::new(screen));
+        if let Screen::SessionGrid(grid) = std::mem::replace(&mut self.screen, screen) {
+            self.before_print_view = Some(grid);
+        }
+        Task::batch([rerender, task.map(Message::PrintView)])
+    }
+
     fn open_frame(&mut self, frame: usize) -> Task<Message> {
         let Some(Document::Roll(project)) = &self.document else {
-            tracing::warn!(frame, "no open roll: the frame view does not open");
             return Task::none();
         };
         let (mut screen, task) = frame_view::State::open(
@@ -1449,7 +1546,8 @@ impl State {
             Screen::Analysis(_)
             | Screen::RollGrid(_)
             | Screen::FrameView(_)
-            | Screen::SessionGrid(_) => {}
+            | Screen::SessionGrid(_)
+            | Screen::PrintView(_) => {}
         }
     }
 
@@ -1462,7 +1560,8 @@ impl State {
             | Screen::PrintImport(..)
             | Screen::Analysis(_)
             | Screen::FrameView(_)
-            | Screen::SessionGrid(_) => {}
+            | Screen::SessionGrid(_)
+            | Screen::PrintView(_) => {}
         }
     }
 
@@ -1568,6 +1667,15 @@ impl State {
             screen.set_backend(backend.clone());
         }
         self.gpu = Some((backend, notice));
+        let has_gpu = self.has_gpu();
+        if let Screen::PrintView(screen) = &mut self.screen {
+            screen.set_gpu(has_gpu);
+        }
+    }
+
+    /// The GPU setting selected a GPU.
+    fn has_gpu(&self) -> bool {
+        matches!(&self.gpu, Some((Backend::Gpu(_), _)))
     }
 
     /// A new engine on the selected backend: the CPU until the selection
@@ -1623,6 +1731,22 @@ fn grids<'a>(
     on_screen
         .into_iter()
         .chain(before_frame_view)
+        .map(Box::as_mut)
+}
+
+/// The session grid on `screen` and the one kept behind the print view, as
+/// [`grids`] does for a roll.
+fn session_grids<'a>(
+    screen: &'a mut Screen,
+    before_print_view: &'a mut Option<Box<session_grid::State>>,
+) -> impl Iterator<Item = &'a mut session_grid::State> {
+    let on_screen = match screen {
+        Screen::SessionGrid(grid) => Some(grid),
+        _ => None,
+    };
+    on_screen
+        .into_iter()
+        .chain(before_print_view)
         .map(Box::as_mut)
 }
 

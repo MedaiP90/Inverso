@@ -8,6 +8,7 @@ pub mod export;
 pub mod frame_view;
 pub mod presets;
 pub mod print_import;
+pub mod print_view;
 pub mod roll_grid;
 pub mod roll_settings;
 pub mod session_grid;
@@ -18,7 +19,10 @@ pub mod welcome;
 mod light_table;
 mod metadata_form;
 pub mod print_controls;
+mod print_note;
+mod print_table;
 mod selection;
+mod viewer;
 
 use std::path::{Path, PathBuf};
 
@@ -29,6 +33,7 @@ use inverso_project::{
 };
 
 use crate::edit::{Command, Turn};
+use crate::session_edit::SessionCommand;
 use crate::settings::Settings;
 
 /// A roll and the path of its project file.
@@ -126,6 +131,7 @@ pub enum Destination {
     RollGrid,
     FrameView,
     SessionGrid,
+    PrintView,
     /// The app settings dialog over the current screen.
     Settings,
     /// The "Manage presets" dialog, in place of the app settings dialog.
@@ -156,7 +162,8 @@ pub enum Action<M> {
     LoadSession(Box<SessionProject>),
     /// Show the grid of the open session with these thumbnails.
     SessionLoaded(Box<analysis::Thumbnails>),
-    /// Show the frame view of the frame at this index of the open roll.
+    /// Show the frame at this index of the open roll in the frame view, or the
+    /// photo at this index of the open session in the print view.
     OpenFrame(usize),
     /// Open the project file at this path.
     OpenProject(PathBuf),
@@ -190,6 +197,11 @@ pub enum Action<M> {
     /// Apply one step of a drag of these session values; see
     /// [`Action::DragEnd`].
     DragSessionValues(PrintOverrides),
+    /// Apply an edit of the open session as one undo step.
+    EditSession(SessionCommand),
+    /// Apply one step of a continuous drag in the open session; see
+    /// [`Action::DragEnd`].
+    DragSession(SessionCommand),
     /// Copy the overrides of the frame or the photo at this index.
     CopySettings(usize),
     /// Paste the copied overrides to the frames or the photos at these indices.
@@ -241,6 +253,8 @@ impl<M: Send + 'static> Action<M> {
             Self::DragFringeRemoval(value) => Action::DragFringeRemoval(value),
             Self::SetSessionValues(values) => Action::SetSessionValues(values),
             Self::DragSessionValues(values) => Action::DragSessionValues(values),
+            Self::EditSession(command) => Action::EditSession(command),
+            Self::DragSession(command) => Action::DragSession(command),
             Self::CopySettings(frame) => Action::CopySettings(frame),
             Self::PasteSettings(frames) => Action::PasteSettings(frames),
             Self::ResetFrames(frames) => Action::ResetFrames(frames),

@@ -13,7 +13,8 @@ use inverso_core::{
 };
 use inverso_io::{ExportOptions, WhiteBalance};
 use inverso_print::{
-    Film, LutCache, LutSize, PreviewLut, PrintOutput, Printer, auto_exposure, input_matrix,
+    Film, LutCache, LutSize, PreviewLut, PrintOutput, Printer, auto_exposure, digital_matrix,
+    input_matrix,
 };
 use inverso_project::{PhotoGeometry, PrintSession, SessionPhoto, SessionSettings};
 
@@ -38,6 +39,17 @@ pub struct SessionEngine {
 }
 
 impl SessionEngine {
+    /// An engine for a screen that shows one photo. It shares the exposures and
+    /// the LUTs with this engine. The decoded photo is its own, so its memory is
+    /// free when the screen closes.
+    #[must_use]
+    pub fn for_screen(&self) -> Self {
+        Self {
+            on_screen: Arc::default(),
+            ..self.clone()
+        }
+    }
+
     /// The print of the photo at `index` with the colors of its film and paper,
     /// but without grain, halation, and other effects.
     ///
@@ -68,22 +80,58 @@ impl SessionEngine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .lut(&settings, lut_size)?;
+        self.with_photo(&photo.path, |current| {
+            let input = current.input(&photo.geometry, size);
+            let exposure = current.photo.auto_exposure;
+            print_view(input, exposure, &photo.geometry, &settings, lut)
+        })
+    }
+
+    /// The digital photo at `index` in sRGB, without a film and a paper. It has
+    /// the white balance, the exposure, the geometry, and the size of
+    /// [`SessionEngine::view`]. The locks are the same too.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the index is out of range or if the photo cannot be
+    /// decoded.
+    pub fn digital_view(
+        &self,
+        session: &PrintSession,
+        index: usize,
+        size: RenderSize,
+    ) -> Result<PrintView, EngineError> {
+        let photo = photo_at(session, index)?;
+        let settings = session.effective_settings(photo).print;
+        self.with_photo(&photo.path, |current| {
+            let input = current.input(&photo.geometry, size);
+            let exposure = current.photo.auto_exposure;
+            let matrix = digital_matrix(input.camera_to_xyz, &settings, exposure);
+            let orientation = orientation(&photo.geometry);
+            PrintView::new(input, PreviewLut::digital(), matrix, orientation)
+        })
+    }
+
+    /// Runs `work` on the decoded photo of the file at `path`. It decodes the
+    /// file only if another photo was on screen.
+    fn with_photo<T>(
+        &self,
+        path: &Path,
+        work: impl FnOnce(&mut PhotoOnScreen) -> T,
+    ) -> Result<T, EngineError> {
         let mut on_screen = self
             .on_screen
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let current = match on_screen.take() {
-            Some(current) if current.path == photo.path => current,
+            Some(current) if current.path == path => current,
             other => {
                 // Free the old photo before the new one takes memory.
                 drop(other);
-                PhotoOnScreen::load(&photo.path, &self.exposures)?
+                PhotoOnScreen::load(path, &self.exposures)?
             }
         };
-        let current = on_screen.insert(current);
-        let input = current.input(&photo.geometry, size);
-        let exposure = current.photo.auto_exposure;
-        Ok(print_view(input, exposure, &photo.geometry, &settings, lut))
+        Ok(work(on_screen.insert(current)))
     }
 
     /// Renders the thumbnails of the photos at `photos` (indices in the session)
@@ -350,8 +398,12 @@ fn print_view(
     lut: PreviewLut,
 ) -> PrintView {
     let camera_to_light = input_matrix(input.camera_to_xyz, settings, auto_exposure);
-    let orientation = (geometry.mirror, geometry.orientation.quarter_turns());
-    PrintView::new(input, lut, camera_to_light, orientation)
+    PrintView::new(input, lut, camera_to_light, orientation(geometry))
+}
+
+/// The mirror and the quarter turns of `geometry`.
+fn orientation(geometry: &PhotoGeometry) -> (bool, u8) {
+    (geometry.mirror, geometry.orientation.quarter_turns())
 }
 
 fn photo_at(session: &PrintSession, index: usize) -> Result<&SessionPhoto, EngineError> {

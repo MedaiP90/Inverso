@@ -2,9 +2,10 @@
 
 use inverso_core::{CameraImage, LinearImage, OutputColorSpace, PrintSettings, downscale};
 use rayon::prelude::*;
+use spektrafilm_core::params::RuntimeParams;
 
 use crate::input::{apply_input_matrix, input_matrix};
-use crate::params::runtime_params;
+use crate::params::{runtime_params, with_live_tables};
 use crate::simulation::Simulation;
 use crate::{Film, OutputPath, Paper, PrintError};
 
@@ -61,8 +62,22 @@ impl Printer {
     /// Returns an error if the film or the paper is unknown, or if the color
     /// space is ProPhoto RGB.
     pub fn new(settings: &PrintSettings, output: &PrintOutput) -> Result<Self, PrintError> {
+        Self::with_params(settings, output, |params| params)
+    }
+
+    /// Prepares a print with a small color error in much less time, for a
+    /// preview that follows a control.
+    pub(crate) fn live(settings: &PrintSettings, output: &PrintOutput) -> Result<Self, PrintError> {
+        Self::with_params(settings, output, with_live_tables)
+    }
+
+    fn with_params(
+        settings: &PrintSettings,
+        output: &PrintOutput,
+        change: impl FnOnce(RuntimeParams) -> RuntimeParams,
+    ) -> Result<Self, PrintError> {
         let (film, paper) = film_and_paper(settings)?;
-        let params = runtime_params(settings, film.output_path(), output)?;
+        let params = change(runtime_params(settings, film.output_path(), output)?);
         Ok(Self {
             simulation: Simulation::new(film, paper, params)?,
             settings: settings.clone(),

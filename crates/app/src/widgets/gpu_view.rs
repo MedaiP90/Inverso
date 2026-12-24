@@ -13,7 +13,9 @@ use std::sync::{Arc, OnceLock};
 use iced::mouse::{self, Cursor};
 use iced::widget::shader::{self, Action, Shader};
 use iced::{Element, Event, Length, Point, Rectangle, Size};
-use inverso_engine::{Conversion, FrameView, ViewInput, ViewPipeline, ViewTile};
+use inverso_engine::{
+    Conversion, FrameView, PrintConversion, PrintView, ViewInput, ViewPipeline, ViewTile,
+};
 
 use super::image_view::{PanState, Viewport, pan_cursor, pan_zoom};
 
@@ -71,26 +73,52 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 /// Values of the `Tile` uniform of the shader.
 const TILE_VALUES: usize = 12;
 
-/// A frame that the GPU view converts and shows.
+/// How the GPU makes the shown colors from the input.
+#[derive(Debug)]
+enum Colors {
+    /// The positive of a scanned frame.
+    Frame(Conversion),
+    /// The print of a digital photo.
+    Print(PrintConversion),
+}
+
+/// A frame or a photo that the GPU view converts and shows.
 #[derive(Clone, Debug)]
 pub struct GpuPicture {
     /// Different for each conversion, so the view converts only when it
     /// changes.
     id: u64,
     input: ViewInput,
-    conversion: Arc<Conversion>,
+    colors: Arc<Colors>,
     mirror: bool,
     quarter_turns: u8,
 }
 
 impl GpuPicture {
     pub fn new(view: &FrameView) -> Self {
+        Self::with_colors(
+            &view.input,
+            Colors::Frame(view.conversion.clone()),
+            (view.mirror, view.quarter_turns),
+        )
+    }
+
+    /// The print of a digital photo.
+    pub fn of_print(view: &PrintView) -> Self {
+        Self::with_colors(
+            &view.input,
+            Colors::Print(view.conversion()),
+            (view.mirror, view.quarter_turns),
+        )
+    }
+
+    fn with_colors(input: &ViewInput, colors: Colors, (mirror, quarter_turns): (bool, u8)) -> Self {
         Self {
             id: NEXT_PICTURE_ID.fetch_add(1, Ordering::Relaxed),
-            input: view.input.clone(),
-            conversion: Arc::new(view.conversion.clone()),
-            mirror: view.mirror,
-            quarter_turns: view.quarter_turns,
+            input: input.clone(),
+            colors: Arc::new(colors),
+            mirror,
+            quarter_turns,
         }
     }
 
@@ -343,8 +371,11 @@ impl FramePipeline {
             self.input = Some(picture.input.id());
         }
         if self.picture != Some(picture.id) {
-            view.convert(device, queue, &picture.conversion)
-                .map_err(|error| error.to_string())?;
+            let converted = match picture.colors.as_ref() {
+                Colors::Frame(conversion) => view.convert(device, queue, conversion),
+                Colors::Print(conversion) => view.convert_print(device, queue, conversion),
+            };
+            converted.map_err(|error| error.to_string())?;
             self.picture = Some(picture.id);
         }
         let (width, height) = view.size();

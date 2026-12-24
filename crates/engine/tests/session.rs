@@ -235,6 +235,40 @@ fn each_exif_orientation_gives_the_same_crop_and_turn() {
 }
 
 #[test]
+fn the_digital_photo_has_the_geometry_and_the_exposure_of_the_print() {
+    let path = test_dir("digital").join("photo.tif");
+    write_quarters(&path, (64, 32), UPRIGHT, [40, 90, 140, 200]);
+    let mut session = slide_session([path]);
+    let engine = SessionEngine::default();
+    let digital = |session: &PrintSession| {
+        let size = RenderSize::Full;
+        engine.digital_view(session, 0, size).unwrap().render()
+    };
+    let full = digital(&session);
+    // The right half, turned clockwise: its bottom goes to the left.
+    session.photos[0].geometry.crop = Some(NormRect {
+        x: 0.5,
+        y: 0.0,
+        width: 0.5,
+        height: 1.0,
+    });
+    session.photos[0].geometry.orientation = Orientation::Cw90;
+    let turned = digital(&session);
+    session.photos[0].overrides.exposure = Some(-1.0);
+    let darker = digital(&session);
+
+    let print = view(&engine, &session).render();
+    assert_eq!((turned.width(), turned.height()), (32, 32));
+    assert_eq!((print.width(), print.height()), (32, 32));
+    assert_eq!(turned.pixel(4, 16), full.pixel(48, 28));
+    assert_eq!(turned.pixel(28, 16), full.pixel(48, 4));
+    let linear =
+        |image: &LinearImage| inverso_core::color::srgb_decode(image.pixel(28, 16).unwrap()[1]);
+    let ratio = linear(&darker) / linear(&turned);
+    assert!((ratio - 0.5).abs() < 0.01, "one stop is not {ratio}");
+}
+
+#[test]
 fn crop_does_not_change_the_brightness() {
     let dir = test_dir("brightness");
     let path = dir.join("photo.tif");

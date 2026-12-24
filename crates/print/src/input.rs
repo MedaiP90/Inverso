@@ -1,6 +1,6 @@
 //! From the decoded photo to the light that exposes the film.
 
-use inverso_core::color::{D65_WHITE, PROPHOTO_TO_XYZ_D50};
+use inverso_core::color::{D65_WHITE, PROPHOTO_TO_XYZ_D50, SRGB_TO_XYZ};
 use inverso_core::{
     CHANNELS, CameraImage, Corrections, LinearImage, Matrix3, PrintSettings, downscale,
 };
@@ -8,8 +8,8 @@ use rayon::prelude::*;
 use spektrafilm_core::stages::filming::{measure_autoexposure_ev, metering_matrix};
 use spektrafilm_math::colorspace::{ColorSpace, chromatic_adaptation_matrix_cat16_f64};
 
-use crate::PrintError;
 use crate::simulation::engine_image;
+use crate::{PreviewLut, PrintError};
 
 /// Long side of the copy that the light meter reads. The meter skips pixels
 /// of a larger image, and a mean of all pixels is more stable.
@@ -25,6 +25,28 @@ pub fn input_matrix(
     settings: &PrintSettings,
     auto_exposure: f32,
 ) -> Matrix3 {
+    camera_to_prophoto(camera_to_xyz) * camera_gains(settings, auto_exposure)
+}
+
+/// The matrix from the camera RGB of a photo to the light for
+/// [`PreviewLut::digital`](crate::PreviewLut::digital), with the same white
+/// balance and exposure as [`input_matrix`].
+pub fn digital_matrix(
+    camera_to_xyz: Matrix3,
+    settings: &PrintSettings,
+    auto_exposure: f32,
+) -> Matrix3 {
+    let xyz_to_srgb = SRGB_TO_XYZ
+        .inverse()
+        .expect("the sRGB matrix is a constant with full rank");
+    Matrix3::diagonal([PreviewLut::digital_white(); 3])
+        * xyz_to_srgb
+        * camera_to_xyz
+        * camera_gains(settings, auto_exposure)
+}
+
+/// The white balance and the exposure, for camera RGB.
+fn camera_gains(settings: &PrintSettings, auto_exposure: f32) -> Matrix3 {
     let gain = (auto_exposure + settings.exposure).exp2();
     let white_balance = Corrections {
         temperature: settings.temperature,
@@ -32,7 +54,7 @@ pub fn input_matrix(
         ..Corrections::default()
     }
     .gains();
-    camera_to_prophoto(camera_to_xyz) * Matrix3::diagonal(white_balance.map(|value| value * gain))
+    Matrix3::diagonal(white_balance.map(|value| value * gain))
 }
 
 /// Measures the exposure in stops that gives `photo` a normal brightness.
@@ -87,8 +109,6 @@ fn camera_to_prophoto(camera_to_xyz: Matrix3) -> Matrix3 {
 
 #[cfg(test)]
 mod tests {
-    use inverso_core::color::SRGB_TO_XYZ;
-
     use super::*;
     use crate::render::tests::gray_photo;
 

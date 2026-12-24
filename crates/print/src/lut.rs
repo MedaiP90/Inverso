@@ -1,7 +1,7 @@
 //! The preview LUT: the colors of a film and a paper in a 3D table, fast
 //! enough for a preview that follows a control.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use inverso_core::color::{acescct_decode, acescct_encode};
 use inverso_core::{CHANNELS, LinearImage, Matrix3, OutputColorSpace, PrintSettings};
@@ -15,7 +15,10 @@ const CACHED_LUTS: usize = 8;
 /// The number of points of a [`PreviewLut`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LutSize {
-    /// 33 points per side, for the time while a control moves.
+    /// 33 points per side from a faster and less exact calculation, for the
+    /// time while a control moves.
+    Live,
+    /// 33 points per side, for thumbnails.
     Draft,
     /// 65 points per side, for the time after a control stops.
     Fine,
@@ -25,7 +28,7 @@ impl LutSize {
     /// Points on each of the three axes.
     pub fn points(self) -> usize {
         match self {
-            Self::Draft => 33,
+            Self::Live | Self::Draft => 33,
             Self::Fine => 65,
         }
     }
@@ -63,11 +66,40 @@ impl PreviewLut {
             ..PrintOutput::default()
         };
         let points = size.points();
-        let picture = Printer::new(settings, &output)?.expose(grid(points)?)?;
+        let printer = match size {
+            LutSize::Live => Printer::live(settings, &output)?,
+            LutSize::Draft | LutSize::Fine => Printer::new(settings, &output)?,
+        };
+        let picture = printer.expose(grid(points)?)?;
         Ok(Self {
             points,
             colors: picture.into_data().into(),
         })
+    }
+
+    /// The table for the digital photo in sRGB, without a film and a paper. Its
+    /// light comes from [`digital_matrix`](crate::digital_matrix).
+    pub fn digital() -> Self {
+        static DIGITAL: LazyLock<PreviewLut> = LazyLock::new(|| {
+            let points = LutSize::Draft.points();
+            let light = grid(points).expect("the size of the table is a valid image size");
+            let white = PreviewLut::digital_white();
+            let colors = light.map_pixels(|rgb| {
+                rgb.map(|value| OutputColorSpace::Srgb.encode((value / white).min(1.0)))
+            });
+            PreviewLut {
+                points,
+                colors: colors.into_data().into(),
+            }
+        });
+        DIGITAL.clone()
+    }
+
+    /// The light of sRGB white in [`PreviewLut::digital`]: the end of the axis.
+    /// Thus the limit of the table is the limit of sRGB, and no cell contains
+    /// the bend at white.
+    pub(crate) fn digital_white() -> f32 {
+        acescct_decode(Self::AXIS_END)
     }
 
     /// Points on each of the three axes.
@@ -221,7 +253,7 @@ mod tests {
 
     use super::*;
     use crate::render::tests::{COLORS_ONLY, MID_GRAY, NEGATIVE, SLIDE, on_film};
-    use crate::{films, input_matrix};
+    use crate::{digital_matrix, films, input_matrix};
 
     const RANDOM_COLORS: usize = 20_000;
     /// This part of the colors can have a larger error: a few very saturated
@@ -312,11 +344,30 @@ mod tests {
     }
 
     #[test]
-    fn draft_lut_agrees_with_the_engine_for_each_film() {
-        check_all_films(LutSize::Draft, |film| match film {
-            TRI_X => [1.0, 24.0, 35.0],
-            _ => [1.0, 12.0, 16.0],
-        });
+    fn draft_and_live_luts_agree_with_the_engine_for_each_film() {
+        for size in [LutSize::Draft, LutSize::Live] {
+            check_all_films(size, |film| match film {
+                TRI_X => [1.0, 24.0, 35.0],
+                _ => [1.0, 12.0, 16.0],
+            });
+        }
+    }
+
+    #[test]
+    fn the_digital_photo_keeps_its_srgb_colors() {
+        let mut random = uniform_source(2);
+        // Some values are brighter than white.
+        let data = (0..3 * 1000).map(|_| random() * 1.2).collect();
+        let photo = LinearImage::try_new(1000, 1, data).unwrap();
+        let matrix = digital_matrix(SRGB_TO_XYZ, &PrintSettings::default(), 0.0);
+
+        let shown = PreviewLut::digital().apply(&photo, &matrix);
+
+        for (linear, shown) in photo.data().iter().zip(shown.data()) {
+            let expected = OutputColorSpace::Srgb.encode(linear.min(1.0));
+            let difference = (shown - expected).abs() * 255.0;
+            assert!(difference < 0.5, "{linear}: {shown}, not {expected}");
+        }
     }
 
     #[test]

@@ -14,10 +14,9 @@ use std::thread;
 use iced::futures::channel::{mpsc, oneshot};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    button, center, column, container, image, row, scrollable, slider, space, stack, text,
-    text_input, toggler,
+    button, center, column, container, image, row, scrollable, slider, space, stack, text, toggler,
 };
-use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Size, Task, Theme, border};
+use iced::{Color, ContentFit, Element, Length, Point, Rectangle, Size, Task};
 use inverso_core::{
     CHANNELS, ClassSettings, Corrections, DefectSettings, DensityHistogram, DensityRange,
     EXPOSURE_RANGE, EndPoints, FilmBase, FilmicCurve, PerChannel, Sensitivity, ToneCurve,
@@ -29,27 +28,24 @@ use inverso_engine::{
 use inverso_project::{AreaKind, Frame, FrameOverrides, NormRect, Roll};
 
 use super::roll_grid::check_reason;
+use super::viewer::{
+    self, PANEL_WIDTH, PREVIEW_LONG_SIDE, Picture, ROTATION_STEP, number_field, turned_size,
+};
 use super::{Action, Destination, error_text};
 use crate::edit::{Command, Turn};
-use crate::preview::{encoded_to_rgba, orient_handle, to_display_rgb, to_rgba_preview};
+use crate::preview::{encoded_to_rgba, to_display_rgb, to_rgba_preview};
 use crate::theme::{
-    self, Icon, MONO, MUTED, icon, icon_button, menu_item, readout, section_label, tool_button,
-    value_row, wide_icon_button,
+    self, Icon, MONO, MUTED, icon, icon_button, menu_item, readout, section_header, section_label,
+    small_icon_button, tool_button, value_row, wide_icon_button,
 };
 use crate::widgets::curve_editor::{CurveEvent, luminance_bins};
 use crate::widgets::histogram::{Axis, HistogramEvent, Marker, Markers, Scale};
 use crate::widgets::{
     AreaOutline, Crop, CropEvent, CropOverlay, CurveEditor, DiscTool, DustEvent, DustOverlay,
-    Failure, GpuPicture, GpuView, GpuViewEvent, Histogram, ImageView, Mark, MarkKind,
-    SampleOverlay, Tool, Viewport, XyPad, XyPadEvent, on_double_click, rotate_inside,
-    sprocket_band,
+    Failure, GpuPicture, GpuViewEvent, Histogram, Mark, MarkKind, SampleOverlay, Tool, Viewport,
+    XyPad, XyPadEvent, on_double_click, rotate_inside, sprocket_band,
 };
 
-/// Long side of the preview render in pixels: sharp on a large screen and
-/// fast enough to render while the user waits.
-const PREVIEW_LONG_SIDE: usize = 1600;
-/// Width of the side panel in logical pixels.
-const PANEL_WIDTH: f32 = 340.0;
 /// Width of the Negative / Print segmented control.
 const STAGE_WIDTH: f32 = 200.0;
 /// Size of a frame in the film-strip navigator.
@@ -57,8 +53,6 @@ const NAVIGATOR_FRAME: Size = Size::new(72.0, 48.0);
 const NAVIGATOR_SPACING: f32 = 6.0;
 /// Height of the sprocket bands of the navigator.
 const NAVIGATOR_SPROCKETS: f32 = 12.0;
-/// Step of the "−" and "+" buttons of the rotation, in degrees.
-const ROTATION_STEP: f32 = 0.05;
 /// Step of the "−" and "+" buttons of the margin, as a share of the size.
 const MARGIN_STEP: f32 = 0.001;
 /// Largest margin on each side, as in the roll settings.
@@ -128,15 +122,6 @@ impl Brush {
             Self::Add | Self::Remove => None,
         }
     }
-}
-
-/// The pixels of a shown image.
-#[derive(Clone, Debug)]
-enum Picture {
-    /// An image in memory, for the `image` path.
-    Image(image::Handle),
-    /// A frame that the window GPU converts and draws.
-    Gpu(GpuPicture),
 }
 
 /// An image that the view asks the engine for.
@@ -475,10 +460,8 @@ impl State {
                 return self.set_rotation(self.rotation.trim().parse().ok());
             }
             Message::RotationStep(step) => {
-                let angle = self.current_crop().map(|crop| {
-                    // Snap to the step, so the field shows round values.
-                    ((crop.angle_degrees + step) / ROTATION_STEP).round() * ROTATION_STEP
-                });
+                let angle = self.current_crop();
+                let angle = angle.map(|crop| viewer::rotation_after(crop, step));
                 return self.set_rotation(angle);
             }
             Message::MarginInput(value) => {
@@ -686,10 +669,7 @@ impl State {
     pub fn view(&self) -> Element<'_, Message> {
         let body = row![
             column![self.image_area(), self.navigator()],
-            container(space())
-                .width(1)
-                .height(Length::Fill)
-                .style(theme::divider),
+            viewer::panel_divider(),
             self.panel(),
         ];
         let screen = column![self.top_bar(), body];
@@ -712,13 +692,8 @@ impl State {
         }) else {
             return;
         };
-        shown.picture = match &shown.picture {
-            Picture::Image(handle) => Picture::Image(orient_handle(handle, mirror, quarter_turns)),
-            Picture::Gpu(picture) => Picture::Gpu(picture.turned(mirror, quarter_turns)),
-        };
-        if quarter_turns % 2 == 1 {
-            shown.size = Size::new(shown.size.height, shown.size.width);
-        }
+        shown.picture = shown.picture.turned(mirror, quarter_turns);
+        shown.size = turned_size(shown.size, quarter_turns);
         // The dust marks come back with the new render.
         shown.dust = None;
         self.refresh_dust_marks();
@@ -769,21 +744,13 @@ impl State {
             None if self.running.is_some() => Element::from(space()),
             None => center(text("No image.")).into(),
             Some(shown) => {
-                let image = match &shown.picture {
-                    Picture::Image(handle) => ImageView::new(handle, shown.size, self.viewport)
-                        .view()
-                        .map(Message::ViewportChanged),
-                    Picture::Gpu(picture) => {
-                        GpuView::new(picture, shown.size, self.viewport, &self.gpu_view_failure)
-                            .view()
-                            .map(|event| match event {
-                                GpuViewEvent::Viewport(viewport) => {
-                                    Message::ViewportChanged(viewport)
-                                }
-                                GpuViewEvent::Failed(error) => Message::GpuViewFailed(error),
-                            })
-                    }
-                };
+                let image = shown
+                    .picture
+                    .view(shown.size, self.viewport, &self.gpu_view_failure)
+                    .map(|event| match event {
+                        GpuViewEvent::Viewport(viewport) => Message::ViewportChanged(viewport),
+                        GpuViewEvent::Failed(error) => Message::GpuViewFailed(error),
+                    });
                 let image: Element<'_, Message> = if self.eyedropper && self.shows_crop(shown) {
                     stack![
                         image,
@@ -806,35 +773,10 @@ impl State {
                 } else {
                     image
                 };
-                stack![image, self.zoom_badge()].into()
+                stack![image, viewer::zoom_badge(self.viewport)].into()
             }
         };
-        let content = match self.loading_text() {
-            Some(loading) => stack![content, loading_badge(loading)].into(),
-            None => content,
-        };
-        container(content)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .clip(true)
-            .style(theme::neutral_surround)
-            .into()
-    }
-
-    /// The zoom level in a small badge at the bottom left of the image area.
-    fn zoom_badge(&self) -> Element<'_, Message> {
-        let zoom = match self.viewport.chosen_scale() {
-            Some(scale) => format!("{:.0}%", scale * 100.0),
-            None => "Fit".to_owned(),
-        };
-        let badge = container(text(zoom).font(MONO).size(12))
-            .padding([2, 6])
-            .style(theme::badge);
-        container(badge)
-            .padding(8)
-            .align_left(Length::Fill)
-            .align_bottom(Length::Fill)
-            .into()
+        viewer::image_surround(content, self.loading_text())
     }
 
     /// The film strip with the thumbnails of the roll: a click opens a frame.
@@ -1000,13 +942,13 @@ impl State {
             .spacing(8)
             .align_y(iced::Center),
             toggler(self.grid)
-                .label("Grid")
+                .label("Show grid")
                 .on_toggle_maybe(before.then_some(Message::GridToggled)),
             theme::rule(),
             section_label("Orientation"),
             print_only(
                 before,
-                orientation_controls(),
+                viewer::orientation_controls(Message::Orient),
                 "The orientation shows only on the print.",
             ),
             theme::rule(),
@@ -1021,7 +963,10 @@ impl State {
                 },
             ),
             theme::rule(),
-            section_label(if slide { "Black point" } else { "Film base" }),
+            section_header(
+                if slide { "Black point" } else { "Film base" },
+                self.film_base_tools()
+            ),
             negative_only(
                 before,
                 self.film_base_controls(),
@@ -1032,17 +977,20 @@ impl State {
                 },
             ),
             theme::rule(),
-            section_label(if slide {
-                "Black and white points"
-            } else {
-                "End points"
-            }),
+            section_header(
+                if slide {
+                    "Black and white points"
+                } else {
+                    "End points"
+                },
+                self.end_point_tools()
+            ),
             self.end_point_controls(),
             theme::rule(),
             section_label("Corrections"),
             self.correction_controls(),
             theme::rule(),
-            section_label("Tone curve"),
+            section_header("Tone curve", self.curve_tools()),
             self.curve_controls(),
             theme::rule(),
             section_label("Automatic defect detection"),
@@ -1096,8 +1044,35 @@ impl State {
         .into()
     }
 
-    /// The film base swatch and values, the eyedropper, and the reset. The
-    /// eyedropper works on the negative of the frame on screen.
+    /// The "Apply to roll" and reset buttons of the film base. They are off
+    /// where the controls of the film base are locked.
+    fn film_base_tools(&self) -> Element<'_, Message> {
+        let editable = self.wanted.stage == Stage::Before && self.roll.negative.is_some();
+        let frame_base = self
+            .current_frame()
+            .and_then(|frame| frame.overrides.film_base);
+        let mut frames = self.roll.frames.iter();
+        let roll_differs = frames.any(|frame| frame.overrides.film_base != frame_base);
+        title_tools([
+            small_icon_button(
+                Icon::Film,
+                if self.roll.film.is_slide() {
+                    "Apply to roll: all frames get this black point"
+                } else {
+                    "Apply to roll: all frames get this film base"
+                },
+                (editable && roll_differs).then_some(Message::ApplyFilmBaseToRoll),
+            ),
+            small_icon_button(
+                Icon::RotateCcw,
+                "Reset to automatic",
+                (editable && frame_base.is_some()).then_some(Message::ResetFilmBase),
+            ),
+        ])
+    }
+
+    /// The film base swatch and values, and the eyedropper, which works on the
+    /// negative of the frame on screen.
     fn film_base_controls(&self) -> Element<'_, Message> {
         let Some(automatic) = self.roll.negative.map(|params| params.film_base) else {
             return text("The roll is not analyzed.").size(12).into();
@@ -1119,16 +1094,6 @@ impl State {
             PerChannel::Rgb([r, g, b]) => format!("R {r:.3}  G {g:.3}  B {b:.3}"),
             PerChannel::Gray(gray) => format!("Gray {gray:.3}"),
         };
-        let values = column![
-            text(base_text).font(MONO).size(12),
-            text(source).size(12).color(MUTED),
-        ]
-        .spacing(4);
-        let roll_differs = self
-            .roll
-            .frames
-            .iter()
-            .any(|frame| frame.overrides.film_base != frame_base);
         // A slide has no film base: the same value is its black point.
         let slide = self.roll.film.is_slide();
         let hint = match (self.sampling, self.eyedropper, slide) {
@@ -1141,45 +1106,33 @@ impl State {
             (false, false, false) => "Pick a new film base on the negative.",
             (false, false, true) => "Pick a new black point on the scan.",
         };
-        let buttons = row![
-            // While the eyedropper is on, the button stops it.
-            if self.eyedropper {
-                tool_button(
-                    Icon::X,
-                    "Stop picking",
-                    Some(Message::EyedropperToggled(false)),
-                )
-            } else {
-                tool_button(
-                    Icon::Pipette,
-                    if slide {
-                        "Pick the black point on the scan"
-                    } else {
-                        "Pick the film base on the negative"
-                    },
-                    self.can_sample()
-                        .then_some(Message::EyedropperToggled(true)),
-                )
-            },
-            tool_button(
-                Icon::Film,
-                if slide {
-                    "Apply to roll: all frames get this black point"
-                } else {
-                    "Apply to roll: all frames get this film base"
-                },
-                roll_differs.then_some(Message::ApplyFilmBaseToRoll),
-            ),
-            tool_button(
-                Icon::RotateCcw,
-                "Reset to automatic",
-                frame_base.is_some().then_some(Message::ResetFilmBase),
-            ),
+        let values = column![
+            text(base_text).font(MONO).size(12),
+            text(source).size(12).color(MUTED),
         ]
-        .spacing(8);
+        .spacing(4);
+        // While the eyedropper is on, the button stops it.
+        let eyedropper = if self.eyedropper {
+            tool_button(
+                Icon::X,
+                "Stop picking",
+                Some(Message::EyedropperToggled(false)),
+            )
+        } else {
+            tool_button(
+                Icon::Pipette,
+                if slide {
+                    "Pick the black point on the scan"
+                } else {
+                    "Pick the film base on the negative"
+                },
+                self.can_sample()
+                    .then_some(Message::EyedropperToggled(true)),
+            )
+        };
         let mut controls = column![
             row![swatch, values].spacing(12).align_y(iced::Center),
-            buttons,
+            eyedropper,
             text(hint).size(12),
         ]
         .spacing(8);
@@ -1209,7 +1162,7 @@ impl State {
     }
 
     /// The density histogram of the frame on screen with the end point
-    /// markers, the scale and scope switches, and the reset.
+    /// markers and the scale switch.
     fn end_point_controls(&self) -> Element<'_, Message> {
         let Some(points) = self.end_points() else {
             return text("The roll is not analyzed.").size(12).into();
@@ -1229,7 +1182,6 @@ impl State {
             (None, None) if measured => "Automatic, this frame",
             (None, None) => "Automatic, roll (analyze again for this frame)",
         };
-        let reset = self.end_points_reset();
         let histogram: Element<'_, Message> = if self.shows_histogram() {
             self.histogram.view().map(Message::Histogram)
         } else {
@@ -1272,11 +1224,6 @@ impl State {
             toggler(self.log_scale)
                 .label("Log scale")
                 .on_toggle(Message::LogScaleToggled),
-            tool_button(
-                Icon::RotateCcw,
-                reset.map_or("Reset end points", |(_, tip)| tip),
-                reset.map(|_| Message::ResetEndPoints),
-            ),
             text(if slide {
                 "Drag a marker to move the black or the white point of a channel of this frame."
             } else {
@@ -1286,6 +1233,16 @@ impl State {
         ]
         .spacing(8)
         .into()
+    }
+
+    /// The reset button of the end points.
+    fn end_point_tools(&self) -> Element<'_, Message> {
+        let reset = self.end_points_reset();
+        small_icon_button(
+            Icon::RotateCcw,
+            reset.map_or("Reset end points", |(_, tip)| tip),
+            reset.map(|_| Message::ResetEndPoints),
+        )
     }
 
     /// The histogram shows only for the frame it was made from.
@@ -1362,7 +1319,21 @@ impl State {
         let has_exposure = corrections.exposure != 0.0;
         let has_white_balance = corrections.temperature != 0.0 || corrections.tint != 0.0;
         let exposure = column![
-            value_row("Exposure (EV)", format!("{:+.2}", corrections.exposure)),
+            row![
+                value_row("Exposure (EV)", format!("{:+.2}", corrections.exposure)),
+                small_icon_button(
+                    Icon::Film,
+                    "Apply to roll: all frames get this exposure",
+                    Some(Message::ApplyExposureToRoll),
+                ),
+                small_icon_button(
+                    Icon::RotateCcw,
+                    "Reset exposure to 0",
+                    has_exposure.then_some(Message::ResetExposure),
+                ),
+            ]
+            .spacing(4)
+            .align_y(iced::Center),
             on_double_click(
                 slider(
                     EXPOSURE_RANGE.0..=EXPOSURE_RANGE.1,
@@ -1373,30 +1344,31 @@ impl State {
                 .on_release(Message::CorrectionReleased),
                 Message::ResetExposure,
             ),
-            row![
-                tool_button(
-                    Icon::Film,
-                    "Apply to roll: all frames get this exposure",
-                    Some(Message::ApplyExposureToRoll),
-                ),
-                tool_button(
-                    Icon::RotateCcw,
-                    "Reset exposure to 0",
-                    has_exposure.then_some(Message::ResetExposure),
-                ),
-            ]
-            .spacing(8),
         ]
         .spacing(4);
         let white_balance = column![
-            value_row(
-                "White balance",
-                format!(
-                    "T {:+.0}  M {:+.0}",
-                    corrections.temperature * WHITE_BALANCE_SCALE,
-                    corrections.tint * WHITE_BALANCE_SCALE
+            row![
+                value_row(
+                    "White balance",
+                    format!(
+                        "T {:+.0}  M {:+.0}",
+                        corrections.temperature * WHITE_BALANCE_SCALE,
+                        corrections.tint * WHITE_BALANCE_SCALE
+                    ),
                 ),
-            ),
+                small_icon_button(
+                    Icon::Film,
+                    "Apply to roll: all frames get this white balance",
+                    Some(Message::ApplyWhiteBalanceToRoll),
+                ),
+                small_icon_button(
+                    Icon::RotateCcw,
+                    "Reset white balance to 0",
+                    has_white_balance.then_some(Message::ResetWhiteBalance),
+                ),
+            ]
+            .spacing(4)
+            .align_y(iced::Center),
             container(on_double_click(
                 XyPad::new(corrections.temperature, corrections.tint)
                     .view()
@@ -1406,47 +1378,35 @@ impl State {
             .width(Length::Fill)
             .height(WHITE_BALANCE_HEIGHT)
             .style(theme::neutral_surround),
-            row![
-                tool_button(
-                    Icon::Film,
-                    "Apply to roll: all frames get this white balance",
-                    Some(Message::ApplyWhiteBalanceToRoll),
-                ),
-                tool_button(
-                    Icon::RotateCcw,
-                    "Reset white balance to 0",
-                    has_white_balance.then_some(Message::ResetWhiteBalance),
-                ),
-            ]
-            .spacing(8),
         ]
         .spacing(4);
         let gray_world = self
             .current_frame()
             .is_some_and(|frame| effective_params(&self.roll, frame).gray_world);
         let gray_world = column![
-            value_row(
-                "Gray world",
-                if gray_world { "On" } else { "Off" }.to_owned()
-            ),
             row![
-                tool_button(
-                    Icon::Scale,
-                    "Gray world: make the midtones neutral",
-                    (!gray_world).then_some(Message::GrayWorldToggled(true)),
+                value_row(
+                    "Gray world",
+                    if gray_world { "On" } else { "Off" }.to_owned()
                 ),
-                tool_button(
+                small_icon_button(
                     Icon::Film,
                     "Apply to roll: all frames get this gray-world setting",
                     Some(Message::ApplyGrayWorldToRoll),
                 ),
-                tool_button(
+                small_icon_button(
                     Icon::RotateCcw,
                     "Reset gray world to off",
                     gray_world.then_some(Message::GrayWorldToggled(false)),
                 ),
             ]
-            .spacing(8),
+            .spacing(4)
+            .align_y(iced::Center),
+            tool_button(
+                Icon::Scale,
+                "Gray world: make the midtones neutral",
+                (!gray_world).then_some(Message::GrayWorldToggled(true)),
+            ),
         ]
         .spacing(4);
         // White balance has no meaning for a B&W film.
@@ -1485,19 +1445,31 @@ impl State {
             .unwrap_or_default()
     }
 
-    /// The tone curve graph of the frame on screen, the filmic sliders, and
-    /// the "Apply to roll" and reset buttons.
+    /// The "Apply to roll" and reset buttons of the tone curve.
+    fn curve_tools(&self) -> Element<'_, Message> {
+        let mut frames = self.roll.frames.iter();
+        let any_own = frames.any(|frame| frame.overrides.curve.is_some());
+        let reset = self.curve_reset();
+        title_tools([
+            small_icon_button(
+                Icon::Film,
+                "Apply to roll: all frames get this curve",
+                any_own.then_some(Message::ApplyCurveToRoll),
+            ),
+            small_icon_button(
+                Icon::RotateCcw,
+                reset.map_or("Reset curve", |(_, tip)| tip),
+                reset.map(|_| Message::ResetCurve),
+            ),
+        ])
+    }
+
+    /// The tone curve graph of the frame on screen and the filmic sliders.
     fn curve_controls(&self) -> Element<'_, Message> {
         let filmic = self.curve_editor.curve().filmic;
         let has_own = self
             .current_frame()
             .is_some_and(|frame| frame.overrides.curve.is_some());
-        let any_own = self
-            .roll
-            .frames
-            .iter()
-            .any(|frame| frame.overrides.curve.is_some());
-        let reset = self.curve_reset();
         column![
             container(self.curve_editor.view().map(Message::Curve))
                 .width(Length::Fill)
@@ -1518,19 +1490,6 @@ impl State {
             text(if has_own { "This frame" } else { "Roll" })
                 .size(12)
                 .color(MUTED),
-            row![
-                tool_button(
-                    Icon::Film,
-                    "Apply to roll: all frames get this curve",
-                    any_own.then_some(Message::ApplyCurveToRoll),
-                ),
-                tool_button(
-                    Icon::RotateCcw,
-                    reset.map_or("Reset curve", |(_, tip)| tip),
-                    reset.map(|_| Message::ResetCurve),
-                ),
-            ]
-            .spacing(8),
             text("Click to add a point, drag to move it, right click to remove it.").size(12),
         ]
         .spacing(8)
@@ -1913,22 +1872,8 @@ impl State {
     /// full scan as its crop, so the user can make one.
     fn current_crop(&self) -> Option<Crop> {
         let crop = effective_params(&self.roll, self.current_frame()?).crop;
-        let (rect, angle_degrees) = crop.unwrap_or((
-            NormRect {
-                x: 0.0,
-                y: 0.0,
-                width: 1.0,
-                height: 1.0,
-            },
-            0.0,
-        ));
-        Some(Crop {
-            rect: Rectangle::new(
-                Point::new(rect.x, rect.y),
-                Size::new(rect.width, rect.height),
-            ),
-            angle_degrees,
-        })
+        let (rect, angle_degrees) = crop.unzip();
+        Some(viewer::crop_of(rect, angle_degrees.unwrap_or(0.0)))
     }
 
     /// Size in pixels of the full scan on screen; `None` if the negative of
@@ -1963,12 +1908,7 @@ impl State {
             .current_frame()
             .map(|frame| frame.overrides.clone())
             .unwrap_or_default();
-        overrides.crop = Some(NormRect {
-            x: crop.rect.x,
-            y: crop.rect.y,
-            width: crop.rect.width,
-            height: crop.rect.height,
-        });
+        overrides.crop = Some(viewer::norm_rect(crop.rect));
         overrides.rotation = Some(crop.angle_degrees);
         Command::set_overrides([self.wanted.frame], &overrides)
     }
@@ -2205,39 +2145,9 @@ fn negative_only<'a>(
     }
 }
 
-/// The buttons that turn the frame on screen (first row) and flip it
-/// (second row).
-fn orientation_controls<'a>() -> Element<'a, Message> {
-    column![
-        row![
-            tool_button(
-                Icon::RotateCcwSquare,
-                "Rotate left",
-                Some(Message::Orient(Turn::Left))
-            ),
-            tool_button(
-                Icon::RotateCwSquare,
-                "Rotate right",
-                Some(Message::Orient(Turn::Right))
-            ),
-        ]
-        .spacing(8),
-        row![
-            tool_button(
-                Icon::FlipVertical2,
-                "Flip horizontally",
-                Some(Message::Orient(Turn::FlipHorizontally)),
-            ),
-            tool_button(
-                Icon::FlipHorizontal2,
-                "Flip vertically",
-                Some(Message::Orient(Turn::FlipVertically)),
-            ),
-        ]
-        .spacing(8),
-    ]
-    .spacing(8)
-    .into()
+/// The buttons in the title row of a section.
+fn title_tools<'a>(buttons: [Element<'a, Message>; 2]) -> Element<'a, Message> {
+    row(buttons).spacing(4).into()
 }
 
 /// The switch that shows the mask of `kind`.
@@ -2382,34 +2292,6 @@ fn display_bins(histogram: &DensityHistogram, axis: Axis) -> [[u32; HISTOGRAM_BI
     bins
 }
 
-/// A number field with a "−" and a "+" button. Without `on_input`, all its
-/// parts are off.
-fn number_field<'a>(
-    label: &'a str,
-    value: &'a str,
-    on_input: Option<fn(String) -> Message>,
-    on_submit: Message,
-    minus: Message,
-    plus: Message,
-) -> Element<'a, Message> {
-    let enabled = on_input.is_some();
-    let on = |message: Message| enabled.then_some(message);
-    column![
-        text(label).size(13),
-        row![
-            button(icon(Icon::Minus)).on_press_maybe(on(minus)),
-            text_input("", value)
-                .on_input_maybe(on_input)
-                .on_submit_maybe(on(on_submit))
-                .width(Length::Fill),
-            button(icon(Icon::Plus)).on_press_maybe(on(plus)),
-        ]
-        .spacing(4),
-    ]
-    .spacing(4)
-    .into()
-}
-
 /// A labeled slider of one filmic parameter with its value. Each move
 /// sends the curve that `with` makes from the new value.
 fn filmic_slider<'a>(
@@ -2439,20 +2321,6 @@ fn is_menu_command(message: &Message) -> bool {
             | Message::ResetToAutomatic
             | Message::ApplyToRoll
     )
-}
-
-/// A dimmed layer with `label` in the middle, over the image that loads.
-fn loading_badge<'a>(label: String) -> Element<'a, Message> {
-    let badge = container(text(label).size(20))
-        .padding([12, 20])
-        .style(|theme: &Theme| container::Style {
-            background: Some(theme.palette().background.into()),
-            border: border::rounded(8),
-            ..container::Style::default()
-        });
-    center(badge)
-        .style(|_| container::Style::default().background(Color::BLACK.scale_alpha(0.4)))
-        .into()
 }
 
 #[cfg(test)]

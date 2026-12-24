@@ -13,7 +13,7 @@ mod simulation;
 pub use catalog::{
     Film, FilmGroup, OutputPath, Paper, PaperLabel, SuggestedSet, films, papers, suggested_sets,
 };
-pub use input::{auto_exposure, input_matrix};
+pub use input::{auto_exposure, digital_matrix, input_matrix};
 pub use lut::{LutCache, LutSize, PreviewLut};
 pub use render::{Effects, PrintOutput, Printer};
 

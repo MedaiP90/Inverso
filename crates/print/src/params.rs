@@ -8,6 +8,9 @@ use crate::{Effects, OutputPath, PrintError, PrintOutput};
 /// Points per side of the tables that replace the spectral calculation of
 /// the enlarger and the scanner for each pixel.
 const TABLE_POINTS: u32 = 33;
+/// Points per side of these tables for a preview that follows a control. The
+/// largest error is 1.8 of 255, and the tables need much less time.
+const LIVE_TABLE_POINTS: u32 = 9;
 
 /// Makes the engine parameters for a film with the output path `path`.
 ///
@@ -39,6 +42,12 @@ pub(crate) fn runtime_params(
         Effects::ColorsOnly => remove_effects(&mut params),
     }
     Ok(params)
+}
+
+/// `params` with small tables, for a preview that follows a control.
+pub(crate) fn with_live_tables(mut params: RuntimeParams) -> RuntimeParams {
+    params.settings.lut_resolution = LIVE_TABLE_POINTS;
+    params
 }
 
 fn engine_color_space(space: OutputColorSpace) -> Result<&'static str, PrintError> {

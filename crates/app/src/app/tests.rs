@@ -8,6 +8,8 @@ use inverso_project::{
 use super::*;
 use crate::import::Import;
 use crate::screens::print_controls;
+use crate::session_edit::PrintValue;
+use crate::widgets::{Crop, CropEvent};
 
 fn state() -> State {
     State::new(Settings::default(), None)
@@ -1225,5 +1227,145 @@ fn a_released_key_ends_the_drag_of_a_slider_in_a_session() {
     session_grid_update(&mut state, session_grid::Message::Keyboard(released));
 
     assert!(!state.session_history.is_dragging());
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+fn print_view_update(state: &mut State, message: print_view::Message) {
+    let _ = state.update(Message::PrintView(message));
+}
+
+/// Sends a message of the controls in the print view.
+fn control(state: &mut State, message: print_controls::Message) {
+    print_view_update(state, print_view::Message::Controls(message));
+}
+
+#[test]
+fn the_print_view_edits_the_photo_and_goes_back_to_the_selection() {
+    let mut project = session_project("print-view");
+    let mut state = state_with_session(&project);
+    session_grid_update(&mut state, session_grid::Message::Clicked(1));
+    session_grid_update(&mut state, session_grid::Message::Opened(1));
+    assert_eq!(state.destination(), Destination::PrintView);
+    state.stale.clear();
+
+    control(&mut state, print_controls::Message::Selected(exposure(0.5)));
+    project.session.photos[1].overrides = exposure(0.5);
+    assert_eq!(
+        state.session(),
+        Some(&project),
+        "the session did not change"
+    );
+    assert_eq!(stale(&state), [1]);
+
+    let _ = state.update(Message::Undo);
+    project.session.photos[1].overrides = PrintOverrides::default();
+    assert_eq!(state.session(), Some(&project));
+    let _ = state.update(Message::Redo);
+
+    print_view_update(&mut state, print_view::Message::BackToGrid);
+    assert_eq!(state.destination(), Destination::SessionGrid);
+    // The grid still has the selected photo.
+    let _ = state.update(Message::Copy);
+    assert_eq!(state.print_clipboard, Some(exposure(0.5)));
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_value_of_a_photo_goes_to_the_session_or_away() {
+    let mut project = session_project("apply");
+    let mut state = state_with_session(&project);
+    session_grid_update(&mut state, session_grid::Message::Opened(0));
+    control(&mut state, print_controls::Message::Selected(exposure(0.5)));
+    control(
+        &mut state,
+        print_controls::Message::AppliedToSession(PrintValue::Exposure),
+    );
+    project.session.settings.print.exposure = 0.5;
+    assert_eq!(state.session(), Some(&project));
+
+    control(&mut state, print_controls::Message::Selected(exposure(1.0)));
+    control(
+        &mut state,
+        print_controls::Message::Cleared(PrintValue::Exposure),
+    );
+    assert_eq!(state.session(), Some(&project));
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn copy_and_paste_work_in_the_print_view() {
+    let mut project = session_project("print-paste");
+    project.session.photos[0].overrides = exposure(1.0);
+    let mut state = open_from_recent(&project);
+    let _ = state.update(photos_loaded());
+    session_grid_update(&mut state, session_grid::Message::Opened(0));
+
+    let _ = state.update(Message::Copy);
+    print_view_update(&mut state, print_view::Message::Next);
+    let _ = state.update(Message::Paste);
+
+    let photos = &state.session().unwrap().session.photos;
+    assert_eq!(photos[1].overrides, exposure(1.0));
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn leaving_the_print_view_ends_the_drag() {
+    let project = session_project("print-leave");
+    let mut state = state_with_session(&project);
+    session_grid_update(&mut state, session_grid::Message::Opened(0));
+    control(&mut state, print_controls::Message::Moved(exposure(0.5)));
+    assert!(state.session_history.is_dragging());
+
+    print_view_update(&mut state, print_view::Message::BackToGrid);
+
+    assert!(!state.session_history.is_dragging());
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_crop_drag_is_one_undo_step_and_a_turn_keeps_the_crop() {
+    let project = session_project("print-crop");
+    let mut state = state_with_session(&project);
+    session_grid_update(&mut state, session_grid::Message::Opened(0));
+    let geometry = |state: &State| state.session().unwrap().session.photos[0].geometry;
+    for width in [0.9, 0.7, 0.5] {
+        let crop = Crop {
+            rect: iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(width, width)),
+            angle_degrees: 0.0,
+        };
+        print_view_update(
+            &mut state,
+            print_view::Message::Crop(CropEvent::Changed(crop)),
+        );
+    }
+    print_view_update(&mut state, print_view::Message::Crop(CropEvent::Released));
+    let cropped = geometry(&state);
+    assert_eq!(cropped.crop.unwrap().width, 0.5);
+
+    let _ = state.update(Message::Orient(Turn::Right));
+    assert_eq!(geometry(&state).orientation, Orientation::Cw90);
+    assert_eq!(geometry(&state).crop, cropped.crop);
+
+    let _ = state.update(Message::Undo);
+    assert_eq!(geometry(&state), cropped);
+    let _ = state.update(Message::Undo);
+    assert_eq!(state.session(), Some(&project));
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn the_note_shows_the_focused_photo_until_the_selection_clears() {
+    let project = session_project("print-note");
+    let mut state = state_with_session(&project);
+    let noted = |state: &State| match &state.screen {
+        Screen::SessionGrid(grid) => grid.noted(),
+        _ => panic!("expected the session grid"),
+    };
+    assert_eq!(noted(&state), None);
+    session_grid_update(&mut state, session_grid::Message::Clicked(1));
+    assert_eq!(noted(&state), Some(1));
+    session_grid_update(&mut state, session_grid::Message::ClearSelection);
+    assert_eq!(noted(&state), None);
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }

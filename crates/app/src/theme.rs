@@ -77,6 +77,8 @@ pub const LIGHT_TABLE: Color = color!(0xece5d8);
 pub const LIGHT_TABLE_TEXT: Color = color!(0x4a3f35);
 /// Paper of the field note on the light table, warmer than the table.
 pub const NOTE_PAPER: Color = color!(0xfaf3df);
+/// A mark on the field note: the amber is too light on its paper.
+pub const NOTE_MARK: Color = color!(0xa8560c);
 /// The film base (the rebate) of a strip.
 pub const FILM_BASE: Color = color!(0x3a2414);
 /// The sprocket holes: the light table shows through them.
@@ -91,6 +93,12 @@ pub const E6_CANISTER: Color = color!(0x5f8cb4);
 pub const SD_CARD: Color = color!(0x46525c);
 /// The edge print on the rebate.
 pub const EDGE_PRINT: Color = color!(0xf0a15a);
+/// The dark table under the paper prints: neutral, because it is near photos.
+pub const PRINT_TABLE: Color = color!(0x232323);
+/// The white border of a paper print.
+pub const PHOTO_PAPER: Color = color!(0xf1f0ed);
+/// Text on the paper of a print.
+pub const PAPER_TEXT: Color = color!(0x6b6b6b);
 /// The neutral grey around a large image.
 pub const NEUTRAL_SURROUND: Color = color!(0x2b2b2b);
 /// The metal of the easel blades.
@@ -184,14 +192,7 @@ pub fn tool_button<'a, M: Clone + 'a>(
         .width(Fill)
         .style(button::primary)
         .on_press_maybe(message);
-    tooltip(
-        button,
-        container(text(tip).size(12))
-            .padding(8)
-            .style(container::rounded_box),
-        tooltip::Position::Bottom,
-    )
-    .into()
+    with_tip(button, tip)
 }
 
 /// The top bar of a screen: a fixed height, with `content` centered on the
@@ -216,14 +217,43 @@ pub fn icon_only_button<'a, M: Clone + 'a>(
     let button = button(icon(glyph))
         .style(button::primary)
         .on_press_maybe(message.into());
-    tooltip(
-        button,
-        container(text(tip).size(12))
-            .padding(8)
-            .style(container::rounded_box),
-        tooltip::Position::Bottom,
-    )
-    .into()
+    with_tip(button, tip)
+}
+
+/// A small primary button with only an icon and `tip` as tooltip, for the
+/// title row of a section or of a value. It sends `message` on a press, or is
+/// off if `message` is `None`.
+pub fn small_icon_button<'a, M: Clone + 'a>(
+    glyph: Icon,
+    tip: &'a str,
+    message: Option<M>,
+) -> Element<'a, M> {
+    let button = button(icon(glyph).size(12))
+        .padding([4, 6])
+        .style(button::primary)
+        .on_press_maybe(message);
+    with_tip(button, tip)
+}
+
+/// The title of a section, with `tools` at the right.
+pub fn section_header<'a, M: 'a>(
+    title: &'static str,
+    tools: impl Into<Element<'a, M>>,
+) -> Element<'a, M> {
+    row![section_label(title), space::horizontal(), tools.into()]
+        .align_y(iced::Center)
+        .into()
+}
+
+/// `content` with `tip` as tooltip.
+pub fn with_tip<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    tip: impl text::IntoFragment<'a>,
+) -> Element<'a, M> {
+    let tip = container(text(tip).size(12))
+        .padding(8)
+        .style(container::rounded_box);
+    tooltip(content, tip, tooltip::Position::Bottom).into()
 }
 
 /// The primary button that opens and closes a drop-down menu.
@@ -410,6 +440,20 @@ pub fn lit(color: Color, light: f32) -> Color {
 /// The film base of a strip.
 pub fn film_strip(_theme: &Theme) -> container::Style {
     solid(FILM_BASE).border(Border::default().rounded(3))
+}
+
+/// The dark table under the paper prints.
+pub fn print_table(_theme: &Theme) -> container::Style {
+    solid(PRINT_TABLE)
+}
+
+/// The paper of a print, with its shadow on the table.
+pub fn photo_paper(_theme: &Theme) -> container::Style {
+    solid(PHOTO_PAPER).shadow(Shadow {
+        color: Color::BLACK.scale_alpha(0.6),
+        offset: Vector::new(0.0, 4.0),
+        blur_radius: 12.0,
+    })
 }
 
 /// The neutral grey around a large image.

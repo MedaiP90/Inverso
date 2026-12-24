@@ -49,6 +49,13 @@ struct LastExport {
     folder: Option<PathBuf>,
 }
 
+/// The color space of the last export in `table`. `None` if the table is not
+/// valid.
+pub(super) fn last_color_space(table: &toml::Table) -> Option<OutputColorSpace> {
+    let last: LastExport = table.clone().try_into().ok()?;
+    Some(last.settings.color_space)
+}
+
 /// State of the export dialog.
 #[derive(Debug)]
 pub struct State {

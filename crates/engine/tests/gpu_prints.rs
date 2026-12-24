@@ -8,7 +8,7 @@ use inverso_core::color::SRGB_TO_XYZ;
 use inverso_core::test_utils::{ChannelDifference, uniform_source};
 use inverso_core::{LinearImage, Matrix3, PrintSettings};
 use inverso_gpu::{GpuContext, PrintConversion, ViewPipeline};
-use inverso_print::{LutSize, PreviewLut, input_matrix};
+use inverso_print::{LutSize, PreviewLut, digital_matrix, input_matrix};
 
 mod common;
 
@@ -93,6 +93,20 @@ fn gpu_print_matches_the_cpu_for_each_lut() {
             );
         }
     }
+}
+
+#[test]
+fn gpu_digital_photo_matches_the_cpu() {
+    let Some(gpu) = common::usable_gpu() else {
+        return;
+    };
+    let photo = random_photo(64, 48);
+    let mut view = ViewPipeline::new(gpu.device()).unwrap();
+    view.upload(gpu.device(), gpu.queue(), &photo).unwrap();
+    let matrix = digital_matrix(SRGB_TO_XYZ, &PrintSettings::default(), 0.0);
+    let lut = PreviewLut::digital();
+
+    assert_same_picture(&gpu, &mut view, &photo, (&lut, matrix), "digital photo");
 }
 
 #[test]

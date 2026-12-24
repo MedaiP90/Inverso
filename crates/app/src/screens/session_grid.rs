@@ -1,30 +1,26 @@
-//! Session grid: thumbnails of the printed photos of a session. The user
+//! Session grid: the photos of a session as paper prints on a table. The user
 //! selects photos to copy, paste, reset, and turn them. The side panel holds
 //! the settings of the session.
 
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::text::Wrapping;
-use iced::widget::{center, column, container, image, mouse_area, row, space, stack, text};
-use iced::{Center, ContentFit, Element, Fill};
-use inverso_engine::PrintSettings;
+use iced::widget::{column, container, image, mouse_area, row, space, text};
+use iced::{Center, Element, Fill, Point, Size};
 use inverso_project::{PhotoGeometry, PrintSession, SessionPhoto};
 
 use super::analysis::Thumbnails;
 use super::light_table::{
-    self, FRAMES_PER_STRIP, PANEL_WIDTH, STRIP_SPACING, Viewport, badge, edited_mark, strip_height,
-    tile_width,
+    self, PANEL_WIDTH, STRIP_SPACING, Viewport, badge, edited_mark, tile_width,
 };
-use super::print_controls::{self, Change};
+use super::print_controls::{self, Change, Values};
+use super::print_note;
+use super::print_table::{self, PRINTS_PER_ROW};
 use super::selection::{Selection, arrow_step};
 use super::{Action, SessionProject};
 use crate::edit::Turn;
 use crate::theme::{
-    self, EDGE_PRINT, Icon, MONO, MUTED, SANS_SEMIBOLD, SPROCKET_HOLE, icon, icon_button,
-    icon_only_button, readout,
+    self, Icon, MUTED, SANS_SEMIBOLD, icon, icon_button, icon_only_button, readout,
 };
 
-/// The light table is on: this screen has no switch-on animation.
-const LIGHT: f32 = 1.0;
 const GRID_ID: &str = "session-grid";
 
 /// One photo in the grid.
@@ -33,8 +29,6 @@ struct Tile {
     file_name: String,
     /// The printed photo, or the error if it did not load.
     thumbnail: Result<image::Handle, String>,
-    /// The photo has its own settings, crop, or orientation.
-    edited: bool,
 }
 
 #[derive(Debug)]
@@ -47,8 +41,8 @@ pub struct State {
     selection: Selection,
     /// Copied settings exist, so "Paste settings" can work.
     can_paste: bool,
-    /// Copy of the session settings, for the side panel.
-    settings: PrintSettings,
+    /// Copy of the session, for the side panel, the marks, and the note.
+    session: PrintSession,
     controls: print_controls::State,
     /// `None` while the whole grid fits in the window.
     viewport: Option<Viewport>,
@@ -60,6 +54,10 @@ pub enum Message {
     Save,
     /// Click on the photo at this index.
     Clicked(usize),
+    /// Double click on the photo at this index.
+    Opened(usize),
+    /// Clears the selection, which closes the note.
+    ClearSelection,
     Keyboard(keyboard::Event),
     /// The grid scrolled or changed size: top offset and visible height.
     Scrolled(f32, f32),
@@ -85,7 +83,6 @@ impl State {
                     .to_string_lossy()
                     .into_owned(),
                 thumbnail: Err("not loaded".to_owned()),
-                edited: is_edited(photo),
             })
             .collect();
         let ready = thumbnails
@@ -104,18 +101,15 @@ impl State {
             tile_width: tile_width(window_width),
             selection: Selection::default(),
             can_paste: false,
-            settings: project.session.settings.print.clone(),
+            session: project.session.clone(),
             controls: print_controls::State::default(),
             viewport: None,
         }
     }
 
-    /// Shows the settings and the marks of `session` after a change.
+    /// Shows the settings, the marks, and the note of `session` after a change.
     pub fn set_session(&mut self, session: &PrintSession) {
-        self.settings.clone_from(&session.settings.print);
-        for (tile, photo) in self.tiles.iter_mut().zip(&session.photos) {
-            tile.edited = is_edited(photo);
-        }
+        self.session.clone_from(session);
     }
 
     /// Turns the "Paste settings" button on or off.
@@ -151,6 +145,11 @@ impl State {
                 self.selection.click(&self.order(), photo);
                 self.scroll_to_focus()
             }
+            Message::Opened(photo) => Action::OpenFrame(photo),
+            Message::ClearSelection => {
+                self.selection.clear();
+                Action::None
+            }
             Message::Keyboard(event) => self.key(event),
             Message::Scrolled(top, height) => {
                 self.viewport = Some((top, height));
@@ -167,7 +166,8 @@ impl State {
                 Some(Change::Set(values)) => Action::SetSessionValues(values),
                 Some(Change::Drag(values)) => Action::DragSessionValues(values),
                 Some(Change::DragEnd) => Action::DragEnd,
-                None => Action::None,
+                // Only the controls of a photo give these two.
+                Some(Change::Clear(_) | Change::ApplyToSession(_)) | None => Action::None,
             },
         }
     }
@@ -190,6 +190,14 @@ impl State {
                 self.selection.clear();
             }
             keyboard::Event::KeyPressed {
+                key: Key::Named(Named::Enter),
+                ..
+            } => {
+                if let Some(photo) = self.selection.focus() {
+                    return self.update(Message::Opened(photo));
+                }
+            }
+            keyboard::Event::KeyPressed {
                 key: Key::Named(named),
                 modifiers,
                 ..
@@ -209,29 +217,32 @@ impl State {
         (0..self.tiles.len()).collect()
     }
 
-    /// Scrolls the strip of the focused photo into view.
+    /// Scrolls the row of the focused photo into view.
     fn scroll_to_focus(&self) -> Action<Message> {
         let Some(focus) = self.selection.focus() else {
             return Action::None;
         };
         light_table::scroll_to_row(
             GRID_ID,
-            focus / FRAMES_PER_STRIP,
+            focus / PRINTS_PER_ROW,
             self.viewport,
-            self.tile_width,
-            strip_height(self.tile_width),
+            print_table::row_height(self.tile_width),
+            print_table::scroll_extent(self.tile_width, self.noted().is_some()),
         )
     }
 
     pub fn view(&self) -> Element<'_, Message> {
-        let panel = container(self.controls.view(&self.settings).map(Message::Controls))
+        let controls = self
+            .controls
+            .view(Values::Session(&self.session.settings.print));
+        let panel = container(controls.map(Message::Controls))
             .width(PANEL_WIDTH)
             .height(Fill);
         let divider = container(space())
             .width(1)
             .height(Fill)
             .style(theme::divider);
-        let body = row![self.light_table(), divider, panel].height(Fill);
+        let body = row![self.table(), divider, panel].height(Fill);
         column![self.top_bar(), body, self.status_bar()].into()
     }
 
@@ -284,64 +295,67 @@ impl State {
         theme::top_bar(bar)
     }
 
-    /// The film strips on the light table, as in the roll grid.
-    fn light_table(&self) -> Element<'_, Message> {
-        let strips = self
-            .tiles
-            .chunks(FRAMES_PER_STRIP)
-            .enumerate()
-            .map(|(row, tiles)| self.strip_view(row * FRAMES_PER_STRIP, tiles));
-        let strips = column(strips).spacing(STRIP_SPACING);
-        light_table::table(
-            light_table::scroll_area(strips, GRID_ID, Message::Scrolled),
-            LIGHT,
+    /// The rows of paper prints on the table.
+    fn table(&self) -> Element<'_, Message> {
+        let rows = self.tiles.chunks(PRINTS_PER_ROW).enumerate();
+        let rows = rows.map(|(row, tiles)| self.row_view(row * PRINTS_PER_ROW, tiles));
+        let row_count = rows.len();
+        let rows = column(rows).spacing(STRIP_SPACING);
+        let content = match self.noted() {
+            Some(index) => {
+                print_table::with_note(rows, row_count, index, self.tile_width, |size, position| {
+                    self.note_view(index, size, position)
+                })
+            }
+            None => rows.into(),
+        };
+        print_table::table(content, GRID_ID, Message::Scrolled)
+    }
+
+    /// The photo that gets the note: the focused photo, while it is selected.
+    pub fn noted(&self) -> Option<usize> {
+        let focus = self.selection.focus()?;
+        (self.selection.images().contains(&focus) && focus < self.session.photos.len())
+            .then_some(focus)
+    }
+
+    /// The note with the film, the paper, and the adjustments of the photo at
+    /// `index`.
+    fn note_view(&self, index: usize, size: Size, position: Point) -> Element<'_, Message> {
+        let error = self.tiles[index].thumbnail.as_ref().err();
+        print_note::view(
+            &self.session,
+            &self.session.photos[index],
+            error.map(String::as_str),
+            (size, position),
+            Message::Opened(index),
+            Message::ClearSelection,
         )
     }
 
-    /// One strip with the photos from the index `first`, and the file names as
-    /// edge print below them.
-    fn strip_view<'a>(&self, first: usize, tiles: &'a [Tile]) -> Element<'a, Message> {
-        let photos = row((first..)
-            .zip(tiles)
-            .map(|(index, tile)| self.tile_view(index, tile)));
-        let names = row(tiles.iter().map(|tile| {
-            container(
-                text(&tile.file_name)
-                    .font(MONO)
-                    .size(11)
-                    .color(EDGE_PRINT)
-                    .wrapping(Wrapping::None),
-            )
-            .width(self.tile_width)
-            .center_x(self.tile_width)
-            .clip(true)
-            .into()
-        }));
-        light_table::strip(photos, names, self.tile_width, LIGHT)
+    /// One row with the photos from the index `first`.
+    fn row_view<'a>(&self, first: usize, tiles: &'a [Tile]) -> Element<'a, Message> {
+        let photos = (first..).zip(tiles);
+        print_table::print_row(row(photos.map(|(index, tile)| self.tile_view(index, tile))))
     }
 
+    /// The print of one photo, with its marks beside the file name, so they do
+    /// not cover the picture.
     fn tile_view<'a>(&self, index: usize, tile: &'a Tile) -> Element<'a, Message> {
-        let picture: Element<'a, Message> = match &tile.thumbnail {
-            Ok(handle) => image(handle.clone())
-                .width(Fill)
-                .height(Fill)
-                .content_fit(ContentFit::Cover)
-                .into(),
-            Err(_) => center(text("No preview").color(SPROCKET_HOLE)).into(),
-        };
+        let selected = self.selection.images().contains(&index);
+        let edited = self.session.photos.get(index).is_some_and(is_edited);
         let error = tile.thumbnail.as_ref().err();
-        let marks = row![
-            tile.edited.then(edited_mark),
-            space().width(Fill),
+        let print = print_table::print(tile.thumbnail.as_ref().ok(), selected, self.tile_width);
+        let caption = print_table::caption(
+            edited.then(edited_mark),
+            &tile.file_name,
             error.map(|error| badge(icon(Icon::CircleAlert), error, container::danger)),
-        ];
-        mouse_area(light_table::tile(
-            stack![picture, container(marks).padding(6)],
-            self.selection.images().contains(&index),
             self.tile_width,
-        ))
-        .on_press(Message::Clicked(index))
-        .into()
+        );
+        mouse_area(column![print, caption])
+            .on_press(Message::Clicked(index))
+            .on_double_click(Message::Opened(index))
+            .into()
     }
 
     fn status_bar(&self) -> Element<'_, Message> {

@@ -1,9 +1,9 @@
-//! The light table with film strips, shared by the roll grid and the session
-//! grid: the measures, the strips, and the scroll to a row.
+//! The light table with film strips of the roll grid. The session grid shares
+//! its measures, its marks, and the scroll to a row.
 
 use iced::widget::scrollable::AbsoluteOffset;
-use iced::widget::{Row, Text, column, container, operation, scrollable, text, tooltip};
-use iced::{Element, Fill};
+use iced::widget::{Row, Text, column, container, opaque, operation, scrollable, text, tooltip};
+use iced::{Element, Fill, Padding, Point, Size};
 
 use super::Action;
 use crate::theme::{self, AMBER, Icon, SPROCKET_HOLE, icon};
@@ -32,6 +32,9 @@ pub(super) const PADDING: f32 = 24.0;
 pub(super) const SCROLLBAR_WIDTH: f32 = 12.0;
 /// Width of the side panel with the settings.
 pub(super) const PANEL_WIDTH: f32 = 280.0;
+
+/// Smallest width of the field note: room for its buttons.
+const NOTE_MIN_WIDTH: f32 = 340.0;
 
 /// Top offset and height of the visible part of a grid.
 pub(super) type Viewport = (f32, f32);
@@ -108,6 +111,40 @@ pub(super) fn tile<'a, M: 'a>(
         .into()
 }
 
+/// A paper note with its top left corner at `position` in the grid. It lies over
+/// the rows below, which do not move. Long `details` scroll.
+pub(super) fn field_note<'a, M: 'a>(
+    header: impl Into<Element<'a, M>>,
+    details: impl Into<Element<'a, M>>,
+    actions: impl Into<Element<'a, M>>,
+    size: Size,
+    position: Point,
+) -> Element<'a, M> {
+    let details = scrollable(details).width(Fill).height(Fill);
+    let note = container(column![header.into(), details, actions.into()].spacing(8))
+        .padding([10, 14])
+        .width(size.width)
+        .height(size.height)
+        .style(theme::field_note);
+    // Opaque: a click on the note must not select the image under it.
+    container(opaque(note))
+        .padding(Padding::ZERO.left(position.x).top(position.y))
+        .into()
+}
+
+/// Width of the field note: two tiles, and at least room for its buttons.
+pub(super) fn note_width(tile_width: f32) -> f32 {
+    (2.0 * tile_width + SPACING).max(NOTE_MIN_WIDTH)
+}
+
+/// One value on a field note.
+pub(super) fn chip<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(content)
+        .padding([2, 8])
+        .style(theme::note_chip)
+        .into()
+}
+
 /// The mark on an image that has its own settings.
 pub(super) fn edited_mark<'a, M: 'a>() -> Element<'a, M> {
     tooltip(
@@ -138,16 +175,16 @@ pub(super) fn badge<'a, M: 'a>(
 }
 
 /// Scrolls the grid `id` so that `row` is visible, down to `extent` pixels from
-/// its top. `viewport` is `None` while the whole grid fits in the window.
+/// its top. All rows have `row_height`. `viewport` is `None` while the whole grid
+/// fits in the window.
 pub(super) fn scroll_to_row<M: Send + 'static>(
     id: &'static str,
     row: usize,
     viewport: Option<Viewport>,
-    tile_width: f32,
+    row_height: f32,
     extent: f32,
 ) -> Action<M> {
-    let strip = strip_height(tile_width);
-    match viewport.and_then(|(top, height)| scroll_target(row, top, height, strip, extent)) {
+    match viewport.and_then(|(top, height)| scroll_target(row, top, height, row_height, extent)) {
         Some(y) => Action::Run(operation::scroll_to(id, AbsoluteOffset { x: 0.0, y })),
         None => Action::None,
     }

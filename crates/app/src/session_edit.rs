@@ -26,6 +26,11 @@ pub enum PrintValue {
 }
 
 impl PrintValue {
+    /// The photo with these `overrides` has its own value.
+    pub fn is_in(self, overrides: &PrintOverrides) -> bool {
+        !self.take_from(&mut overrides.clone()).is_empty()
+    }
+
     /// Moves this value out of `overrides`, so the photo uses the session value.
     fn take_from(self, overrides: &mut PrintOverrides) -> PrintOverrides {
         let mut taken = PrintOverrides::default();

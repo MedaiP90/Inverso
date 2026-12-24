@@ -11,17 +11,18 @@ use iced::animation::{Animation, Easing};
 use iced::keyboard::{self, Key, key::Named};
 use iced::time::{Duration, Instant};
 use iced::widget::{
-    Text, button, center, column, container, image, mouse_area, opaque, row, scrollable, slider,
-    space, stack, text, toggler,
+    Text, button, center, column, container, image, mouse_area, row, scrollable, slider, space,
+    stack, text, toggler,
 };
-use iced::{ContentFit, Element, Fill, Subscription, window};
+use iced::{ContentFit, Element, Fill, Point, Size, Subscription, window};
 use inverso_core::ColorShift;
 use inverso_engine::{DetectionFlag, FrameGeometry};
 use inverso_project::{FilmFormat, FilmType, Frame, FrameOverrides, FringeRemoval, RollMetadata};
 
 use super::light_table::{
     self, FRAMES_PER_STRIP, PANEL_WIDTH, SPACING, SPROCKET_HEIGHT, STRIP_PADDING, STRIP_SPACING,
-    badge, edited_mark, grid_height, row_top, strip_height, strip_width, tile_height, tile_width,
+    badge, edited_mark, grid_height, note_width, row_top, strip_height, strip_width, tile_height,
+    tile_width,
 };
 use super::metadata_form::{self, MetadataForm};
 use super::selection::{Selection, arrow_step};
@@ -38,8 +39,6 @@ use crate::theme::{
 const NOTE_HEIGHT: f32 = 200.0;
 /// Space between the bottom of the frame and its field note.
 const NOTE_GAP: f32 = 6.0;
-/// Smallest width of the field note: room for its buttons.
-const NOTE_MIN_WIDTH: f32 = 340.0;
 /// Width of the metadata dialog.
 const METADATA_DIALOG_WIDTH: f32 = 560.0;
 /// Step of the color fringe sliders: 1%.
@@ -515,12 +514,10 @@ impl State {
         if tile.edits.is_empty() {
             details = details.push(ink(text("Automatic settings").size(12)));
         } else {
-            let chips = tile.edits.iter().map(|edit| {
-                container(ink(text(edit).size(12)))
-                    .padding([2, 8])
-                    .style(theme::note_chip)
-                    .into()
-            });
+            let chips = tile
+                .edits
+                .iter()
+                .map(|edit| light_table::chip(ink(text(edit).size(12))));
             details = details
                 .push(ink(text("Manual edits").font(SANS_SEMIBOLD).size(12)))
                 .push(row(chips).spacing(4).wrap().vertical_spacing(4));
@@ -581,22 +578,8 @@ impl State {
         let offset = (STRIP_PADDING + column as f32 * (self.tile_width + SPACING))
             .min(strip_width(self.tile_width) - width)
             .max(0.0);
-        let note = container(
-            column![
-                header,
-                scrollable(details).width(Fill).height(Fill),
-                actions
-            ]
-            .spacing(8),
-        )
-        .padding([10, 14])
-        .width(width)
-        .height(NOTE_HEIGHT)
-        .style(theme::field_note);
-        // Opaque: a click on the note must not select the frame under it.
-        container(opaque(note))
-            .padding(iced::Padding::ZERO.left(offset).top(top))
-            .into()
+        let size = Size::new(width, NOTE_HEIGHT);
+        light_table::field_note(header, details, actions, size, Point::new(offset, top))
     }
 
     /// The film and format of the roll, the filter of the grid, and the
@@ -850,7 +833,7 @@ impl State {
         } else {
             strip
         };
-        light_table::scroll_to_row(GRID_ID, row, self.viewport, self.tile_width, extent)
+        light_table::scroll_to_row(GRID_ID, row, self.viewport, strip, extent)
     }
 
     fn tile_view<'a>(&self, tile: &'a Tile) -> Element<'a, Message> {
@@ -885,11 +868,6 @@ impl State {
         .on_double_click(Message::Opened(tile.index))
         .into()
     }
-}
-
-/// Width of the field note: two tiles, and at least room for its buttons.
-fn note_width(tile_width: f32) -> f32 {
-    (2.0 * tile_width + SPACING).max(NOTE_MIN_WIDTH)
 }
 
 /// Top of the field note below the top of its row: a few pixels under the
