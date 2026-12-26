@@ -19,12 +19,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
-name = "accelerate-src"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "415ed64958754dbe991900f3940677e6a7eefb4d7367afd70d642677b0c7d19d"
-
-[[package]]
 name = "addr2line"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -425,15 +419,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blas-src"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b95e83dc868db96e69795c0213143095f03de9dd3252f205d4ac716e4076a7e0"
-dependencies = [
- "accelerate-src",
-]
-
-[[package]]
 name = "block"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -594,26 +579,6 @@ dependencies = [
  "rustix 1.1.6",
  "wayland-backend",
  "wayland-client",
-]
-
-[[package]]
-name = "cblas"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3de46dff748ed7e891bc46faae117f48d2a7911041c6630aed3c61a3fe12326f"
-dependencies = [
- "cblas-sys",
- "libc",
- "num-complex",
-]
-
-[[package]]
-name = "cblas-sys"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6feecd82cce51b0204cf063f0041d69f24ce83f680d87514b004248e7b0fa65"
-dependencies = [
- "libc",
 ]
 
 [[package]]
@@ -1966,13 +1931,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "inverso-film-engine"
+version = "1.0.0"
+dependencies = [
+ "byteorder",
+ "half",
+ "image",
+ "libm",
+ "rand",
+ "rand_distr",
+ "rand_mt",
+ "rayon",
+ "rustfft",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "inverso-gpu"
 version = "1.1.0"
 dependencies = [
  "bytemuck",
  "inverso-core",
  "naga",
- "pollster 1.0.3",
+ "pollster",
  "thiserror 2.0.21",
  "tracing",
  "wgpu",
@@ -2034,12 +2018,9 @@ name = "inverso-print"
 version = "1.1.0"
 dependencies = [
  "inverso-core",
+ "inverso-film-engine",
  "rayon",
- "spektrafilm-core",
- "spektrafilm-gpu",
- "spektrafilm-math",
  "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]
@@ -3491,12 +3472,6 @@ dependencies = [
 
 [[package]]
 name = "pollster"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
-
-[[package]]
-name = "pollster"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
@@ -3861,7 +3836,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers 0.3.2",
  "percent-encoding",
- "pollster 1.0.3",
+ "pollster",
  "raw-window-handle",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -4266,67 +4241,6 @@ dependencies = [
  "web-sys",
  "windows-sys 0.61.2",
  "x11rb",
-]
-
-[[package]]
-name = "spektrafilm-core"
-version = "0.2.0-inverso.1"
-source = "git+https://github.com/MedaiP90/spektrafilm-rs?tag=v0.2.0-inverso.1#747489f76a0fba2d47f69070427d136074e95844"
-dependencies = [
- "image",
- "libm",
- "rayon",
- "serde",
- "serde_json",
- "spektrafilm-gpu",
- "spektrafilm-math",
- "spektrafilm-model",
- "thiserror 2.0.21",
- "tracing",
-]
-
-[[package]]
-name = "spektrafilm-gpu"
-version = "0.2.0-inverso.1"
-source = "git+https://github.com/MedaiP90/spektrafilm-rs?tag=v0.2.0-inverso.1#747489f76a0fba2d47f69070427d136074e95844"
-dependencies = [
- "bytemuck",
- "pollster 0.4.0",
- "rayon",
- "spektrafilm-math",
- "thiserror 2.0.21",
- "tracing",
- "wgpu",
-]
-
-[[package]]
-name = "spektrafilm-math"
-version = "0.2.0-inverso.1"
-source = "git+https://github.com/MedaiP90/spektrafilm-rs?tag=v0.2.0-inverso.1#747489f76a0fba2d47f69070427d136074e95844"
-dependencies = [
- "blas-src",
- "byteorder",
- "cblas",
- "half",
- "libm",
- "rand_mt",
- "rayon",
- "rustfft",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "spektrafilm-model"
-version = "0.2.0-inverso.1"
-source = "git+https://github.com/MedaiP90/spektrafilm-rs?tag=v0.2.0-inverso.1#747489f76a0fba2d47f69070427d136074e95844"
-dependencies = [
- "rand",
- "rand_distr",
- "rand_mt",
- "rayon",
- "serde",
- "spektrafilm-gpu",
- "spektrafilm-math",
 ]
 
 [[package]]

@@ -1,8 +1,8 @@
 //! Full render of a digital photo: film, paper, and encoded output image.
 
 use inverso_core::{CameraImage, LinearImage, OutputColorSpace, PrintSettings, downscale};
+use inverso_film_engine::params::RuntimeParams;
 use rayon::prelude::*;
-use spektrafilm_core::params::RuntimeParams;
 
 use crate::input::{apply_input_matrix, input_matrix};
 use crate::params::{runtime_params, with_live_tables};
@@ -279,7 +279,10 @@ pub(crate) mod tests {
     }
 
     fn read_chart(name: &str) -> LinearImage {
-        let path = format!("{}/tests/reference/{name}.f32", env!("CARGO_MANIFEST_DIR"));
+        let path = format!(
+            "{}/../film-engine/tests/reference/{name}.f32",
+            env!("CARGO_MANIFEST_DIR")
+        );
         let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
         let (values, _) = bytes.as_chunks();
         let data = values

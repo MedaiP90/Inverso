@@ -295,6 +295,7 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-265 | GPU for the full render of digital prints (user choice): the export, `inverso-cli print`, and "Preview effects", with the existing setting Off / Auto / On and `--gpu`. Auto also uses the GPU for exports. The grain has the same strength on the GPU, but another pattern, so the same session can have a different grain pattern on another computer. The preview LUT and the thumbnails do not change. Changes D-226 and D-261. | film engine plan 3 |
 | D-266 | If a digital print is too large for the GPU or its memory, the CPU renders it without an error message (user choice), because this is not a failure. A real GPU failure shows the same notice as for rolls. | film engine plan 3 |
 | D-267 | Order of release 1.2.0 (user choice): M13-01 to M13-04, then M12-12 with the credits and `v1.2.0-beta.1`, then M13-05 (GPU memory, split submission, cancel during a GPU render), then the final release `v1.2.0` (M13-06). The beta can reach the driver time limit on Windows with a slow GPU; the final release must not. | film engine plan 4 |
+| D-268 | The reference renders of all 20 color films (2.2 MB) are in `crates/film-engine/tests/reference` (user choice, M13-01). `inverso-print` reads its 3 films from there and has no copies. | film engine plan 2 |
 
 ## Progress
 
@@ -504,7 +505,7 @@ Plan: [inverso-digital-prints-plan.md](inverso-digital-prints-plan.md). Read als
 
 Plan: [inverso-film-engine-plan.md](inverso-film-engine-plan.md). Order: M13-01 to M13-04, then M12-12 (beta), then M13-05 and M13-06.
 
-- [ ] [M13-01 Film engine in the repository](prompts/m13-film-engine/01-copy-engine.md)
+- [x] [M13-01 Film engine in the repository](prompts/m13-film-engine/01-copy-engine.md) — `crates/film-engine` has the CPU engine and the film data, without wgpu and unsafe code. On Linux, 300 renders (22 films, 4 papers for Portra 400, all effects and colors only, 3 color spaces, 2 film sizes) are identical bit for bit before and after. The GPU tests of the fork did not move: M13-03 needs them. Dev builds compile the crate with full optimization. Open: a CI run on Windows and macOS. The CPU path on macOS changed, because it does not use Accelerate any more.
 - [ ] [M13-02 Remove the unused engine code](prompts/m13-film-engine/02-remove-unused-code.md)
 - [ ] [M13-03 GPU film chain in `inverso-gpu`](prompts/m13-film-engine/03-gpu-film-chain.md)
 - [ ] [M13-04 GPU for export, CLI, and "Preview effects"](prompts/m13-film-engine/04-connect-gpu.md)

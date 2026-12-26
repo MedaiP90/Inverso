@@ -1,0 +1,448 @@
+//! Black & white / slide-film scanner exposure correction.
+//!
+//! Port of Python `runtime/services/color_reference.py`. Gated behind
+//! `scanner.white_correction` / `black_correction` (a complete no-op
+//! otherwise). The correction remaps scan luminance through a linear
+//! `clip(m·Y + q, 0, 1)` built from the white/black target levels and
+//! reference luminances (`y_white`/`y_black`) computed off the film/print
+//! at zero / maximum dye density, and — for slide film scanned directly —
+//! shifts the filming exposure so the corrected midgray lands right.
+//!
+//! Two faithful paths are covered:
+//!
+//! * **scan_film + positive (slide)** — filming exposure correction +
+//!   the scan-XYZ luminance remap, with `y_white`/`y_black` taken off the
+//!   film at zero / maximum dye density.
+//! * **print (not scan_film, negative paper)** — the print *raw* exposure
+//!   correction + the scan-XYZ luminance remap, with `y_white`/`y_black`
+//!   taken off the film's black/white reference exposures pushed through the
+//!   enlarger (print-spectral) and developed on the paper. Mirrors Python's
+//!   `black_white_printing_exposure_correction` + the print branch of
+//!   `_update_cmy_black_white_references`.
+//!
+//! Both build the same `clip(m·Y + q, 0, 1)` remap (`_correction_fucntion`).
+//! Combos neither path covers get no correction: scan_film+negative because
+//! Python explicitly skips it (`black_white_xyz_correction`: "do not correct
+//! negative film scans"), and a positive print paper because Python crashes
+//! there (unsupported upstream; all shipped papers are negative anyway).
+
+use crate::backend::cpu_backend::scan_log_xyz_cpu;
+use crate::math::image::ImageBuf;
+use crate::math::interp::{fast_interp_image_f64, interp_clamped};
+use crate::math::precision::from_f64;
+use crate::math::spectral::{self, CMF_Y_F64};
+use crate::model::density_curves::max_density;
+
+use crate::params::RuntimeParams;
+use crate::profile::Profile;
+use crate::stages::printing::compute_single_pixel_raw;
+
+/// The stocks and the calibration values that a `ColorReference` depends on.
+#[derive(Clone, Copy)]
+pub struct ColorReferenceInputs<'a> {
+    pub film: &'a Profile,
+    pub print: &'a Profile,
+    pub params: &'a RuntimeParams,
+    /// Filtered light source of the enlarger, as the printing stage uses it.
+    pub print_illuminant: &'a [f64],
+    /// Midgray normalization, as the printing stage uses it.
+    pub print_exposure_factor: f64,
+    /// Viewing light source of the scanned profile: the film if `scan_film`
+    /// is set, else the print.
+    pub viewing_illuminant: &'a [f64],
+}
+
+/// Pre-computed scanner exposure correction for the active stocks/params.
+#[derive(Clone, Copy, Debug)]
+pub struct ColorReference {
+    /// Linear luminance remap `(m, q)` applied to scan XYZ as
+    /// `clip(m·Y + q, 0, 1)`. Built by both the slide and print paths;
+    /// `None` when no correction is active.
+    xyz_remap: Option<(f64, f64)>,
+    /// Multiplicative exposure correction applied to the filming raw
+    /// (scan_film + positive film). `1.0` otherwise.
+    pub filming_exposure_correction: f64,
+    /// Multiplicative exposure correction applied to the print raw
+    /// (print path). `1.0` otherwise.
+    pub printing_exposure_correction: f64,
+}
+
+impl ColorReference {
+    /// No-op correction (identity).
+    pub fn identity() -> Self {
+        Self {
+            xyz_remap: None,
+            filming_exposure_correction: 1.0,
+            printing_exposure_correction: 1.0,
+        }
+    }
+
+    /// Whether the scan-XYZ luminance remap is active (either the slide or
+    /// print path). When false, scanning applies no white/black correction.
+    pub fn has_remap(&self) -> bool {
+        self.xyz_remap.is_some()
+    }
+
+    /// The scan-XYZ luminance remap `(m, q)`, for the GPU-resident chain to
+    /// apply per-pixel (`clip(m·Y+q, 0, 1)/(Y+1e-10)`). `None` is identity.
+    pub fn xyz_remap(&self) -> Option<(f64, f64)> {
+        self.xyz_remap
+    }
+
+    /// Per-pixel multiplicative scale for scan XYZ given its luminance `y`.
+    /// `1.0` when no remap is active. Scaling XYZ by this ratio is the
+    /// energy-preserving luminance remap Python applies before the
+    /// XYZ→RGB matrix.
+    #[inline]
+    pub fn xyz_scale(&self, y: f64) -> f64 {
+        match self.xyz_remap {
+            Some((m, q)) => (m * y + q).clamp(0.0, 1.0) / (y + 1e-10),
+            None => 1.0,
+        }
+    }
+
+    /// Build the correction for the current stocks + params. Identity unless
+    /// scanner white/black correction is on AND one of the two faithful
+    /// paths (slide or print) applies; other combos get no correction.
+    ///
+    /// The inputs reuse the calibration values of the printing stage, so the
+    /// print references match `_film_cmy_to_print_log_raw` exactly.
+    pub fn compute(inputs: &ColorReferenceInputs<'_>) -> Self {
+        let params = inputs.params;
+        if !params.scanner.white_correction && !params.scanner.black_correction {
+            return Self::identity();
+        }
+        if params.io.scan_film && inputs.film.is_positive() {
+            Self::compute_slide(inputs)
+        } else if !params.io.scan_film && inputs.print.is_negative() {
+            Self::compute_print(inputs)
+        } else {
+            // scan_film+negative ("do not correct negative film scans"), or
+            // a combo Python doesn't support (positive paper) — no correction.
+            Self::identity()
+        }
+    }
+
+    /// Slide path: scan the film directly; references are the film at zero /
+    /// maximum dye density and the correction shifts the *filming* exposure.
+    fn compute_slide(inputs: &ColorReferenceInputs<'_>) -> Self {
+        let ColorReferenceInputs {
+            film,
+            params,
+            viewing_illuminant,
+            ..
+        } = *inputs;
+        // The scanner reads the film itself.
+        let scan_y = scan_luminance(film, viewing_illuminant);
+
+        // References: white = zero dye density, black = max dye density.
+        let curves = film.density_curves_f64();
+        let cmy_black = max_density(&curves);
+        let y_white = scan_y([0.0, 0.0, 0.0]);
+        let y_black = scan_y(cmy_black);
+
+        let (m, q, midgray_corrected) = build_remap(y_white, y_black, params);
+
+        // Filming exposure correction: find the log-exposure that yields the
+        // corrected vs uncorrected midgray density, shift by the ratio.
+        // Mirrors `black_white_filming_exposure_correction`.
+        // Positive film: density falls with exposure.
+        let exposure_correction = midgray_exposure_shift(film, midgray_corrected, -1.0);
+
+        Self {
+            xyz_remap: Some((m, q)),
+            filming_exposure_correction: 1.0 / exposure_correction,
+            printing_exposure_correction: 1.0,
+        }
+    }
+
+    /// Print path: the film's black/white reference exposures are pushed
+    /// through the enlarger (print-spectral) and developed on the paper, so
+    /// the references are *print* densities. The correction shifts the
+    /// *printing* raw exposure. Mirrors the `in_print=True` branch of
+    /// `_update_cmy_black_white_references` + `black_white_printing_exposure_correction`.
+    fn compute_print(inputs: &ColorReferenceInputs<'_>) -> Self {
+        let ColorReferenceInputs {
+            film,
+            print,
+            params,
+            print_illuminant,
+            print_exposure_factor,
+            viewing_illuminant,
+        } = *inputs;
+        // Reference film densities, mirroring `PrintingStage.expose`:
+        //   black = -grain.density_min, white = nanmax(film.density_curves).
+        let gmin = params.film_render.grain.density_min;
+        let cmy_film_black = [-gmin[0], -gmin[1], -gmin[2]];
+        let film_curves = film.density_curves_f64();
+        let cmy_film_white = max_density(&film_curves);
+
+        // Enlarger spectral exposure of those references
+        // (`_film_cmy_to_print_log_raw`, sans the unported preflash term).
+        let film_channel_density = film.channel_density_f64();
+        let film_base_density = film.data.base_density.clone();
+        let print_sensitivity = print.sensitivity_f64();
+        let n_wl = print_illuminant
+            .len()
+            .min(film_channel_density.len())
+            .min(print_sensitivity.len())
+            .min(spectral::N_WAVELENGTHS);
+        let has_base = !film_base_density.is_empty() && film_base_density.len() >= n_wl;
+        let to_print_log_raw = |cmy: [f64; 3]| -> [f64; 3] {
+            let raw = compute_single_pixel_raw(
+                &cmy,
+                &film_channel_density,
+                &film_base_density,
+                has_base,
+                n_wl,
+                print_illuminant,
+                &print_sensitivity,
+            );
+            let mut out = [0.0f64; 3];
+            for c in 0..3 {
+                out[c] = ((raw[c] * print_exposure_factor).max(0.0) + 1e-10).log10();
+            }
+            out
+        };
+        let log_raw_black = to_print_log_raw(cmy_film_black);
+        let log_raw_white = to_print_log_raw(cmy_film_white);
+
+        // Develop the references through the paper emulsion (raw —
+        // un-normalized — curves). Upstream (>=v0.3.3) fixes the reference
+        // develop to gamma_factor=1.0, decoupling it from the user's print
+        // density_curve_gamma (the main image develop in `printing::develop`
+        // still honours that gamma; only these black/white references don't).
+        let log_exposure = print.log_exposure_f64();
+        let print_curves = print.density_curves_f64();
+        let cmy_black = develop_single(log_raw_black, &log_exposure, &print_curves, 1.0);
+        let cmy_white = develop_single(log_raw_white, &log_exposure, &print_curves, 1.0);
+
+        // Scan those densities through the print profile → reference luminances.
+        let scan_y = scan_luminance(print, viewing_illuminant);
+        let y_black = scan_y(cmy_black);
+        let y_white = scan_y(cmy_white);
+
+        let (m, q, midgray_corrected) = build_remap(y_white, y_black, params);
+
+        // Printing exposure correction: interp the corrected vs uncorrected
+        // midgray density against the *print* curve, which rises with
+        // exposure (paper is negative-working). The factor is applied, not
+        // inverted.
+        let exposure_correction = midgray_exposure_shift(print, midgray_corrected, 1.0);
+
+        Self {
+            xyz_remap: Some((m, q)),
+            filming_exposure_correction: 1.0,
+            printing_exposure_correction: exposure_correction,
+        }
+    }
+}
+
+/// XYZ-luminance normalization (`sum illuminant·CMF_Y`) over the shared
+/// wavelength range — the denominator `scan_log_xyz_cpu` divides by.
+pub(crate) fn scan_normalization(illuminant: &[f64], channel_density: &[[f64; 3]]) -> f64 {
+    let n_wl = shared_wavelengths(illuminant, channel_density);
+    (0..n_wl).map(|i| illuminant[i] * CMF_Y_F64[i]).sum()
+}
+
+/// Number of wavelengths that the light source, the density, and the color matching
+/// functions all have.
+pub(crate) fn shared_wavelengths(illuminant: &[f64], channel_density: &[[f64; 3]]) -> usize {
+    illuminant
+        .len()
+        .min(channel_density.len())
+        .min(spectral::N_WAVELENGTHS)
+}
+
+/// The function that gives the luminance of a CMY density on `medium` in the scanner.
+fn scan_luminance(medium: &Profile, illuminant: &[f64]) -> impl Fn([f64; 3]) -> f64 {
+    let channel_density = medium.channel_density_f64();
+    let normalization = scan_normalization(illuminant, &channel_density);
+    move |cmy| {
+        scan_reference_y(
+            cmy,
+            &channel_density,
+            &medium.data.base_density,
+            illuminant,
+            normalization,
+        )
+    }
+}
+
+/// Exposure ratio between the corrected midgray and the usual midgray on `medium`.
+///
+/// `slope_sign` is -1 if the density falls with the exposure. Python then negates both
+/// axes, because `np.interp` needs an ascending x.
+fn midgray_exposure_shift(medium: &Profile, midgray_corrected: f64, slope_sign: f64) -> f64 {
+    let curve: Vec<f64> = nanmean_per_step(&medium.density_curves_f64())
+        .into_iter()
+        .map(|density| slope_sign * density)
+        .collect();
+    let log_exposure = medium.log_exposure_f64();
+    let density_min = nanmean(&medium.data.base_density).unwrap_or(0.0);
+    let log_exposure_of = |level: f64| {
+        let density = -(level.log10()) - density_min;
+        slope_sign * interp_clamped(&curve, &log_exposure, slope_sign * density)
+    };
+    10f64.powf(log_exposure_of(midgray_corrected) - log_exposure_of(spectral::MID_GRAY))
+}
+
+/// Scan a single CMY density to its reference luminance `Y` (the `[1]`
+/// channel of `10^log_xyz`), as Python does via `cmy_to_log_xyz`.
+fn scan_reference_y(
+    cmy: [f64; 3],
+    channel_density: &[[f64; 3]],
+    base_density: &[f64],
+    illuminant: &[f64],
+    normalization: f64,
+) -> f64 {
+    let px = ImageBuf::from_data(
+        1,
+        1,
+        vec![from_f64(cmy[0]), from_f64(cmy[1]), from_f64(cmy[2])],
+    );
+    let log_xyz = scan_log_xyz_cpu(
+        &px,
+        channel_density,
+        base_density,
+        illuminant,
+        normalization,
+    );
+    10f64.powf(log_xyz[1])
+}
+
+/// Linear luminance remap `(m, q)` + corrected midgray, shared by both
+/// paths. Mirrors `_correction_fucntion`: the sRGB-decoded white/black
+/// target levels map onto `y_white`/`y_black`, and a one-sided correction
+/// pins the unused level to its reference luminance.
+fn build_remap(y_white: f64, y_black: f64, params: &RuntimeParams) -> (f64, f64, f64) {
+    let white_corr = params.scanner.white_correction;
+    let black_corr = params.scanner.black_correction;
+    let mut white_level = remove_srgb_cctf(params.scanner.white_level as f64);
+    let mut black_level = remove_srgb_cctf(params.scanner.black_level as f64);
+    if black_corr && !white_corr {
+        white_level = y_white;
+    }
+    if white_corr && !black_corr {
+        black_level = y_black;
+    }
+    let m = (white_level - black_level) / (y_white - y_black + 1e-10);
+    let q = black_level - m * y_black;
+    let midgray_corrected = (spectral::MID_GRAY - q) / m;
+    (m, q, midgray_corrected)
+}
+
+/// Single-pixel `develop_simple`: per-channel `np.interp` of `log_raw`
+/// against the shared `log_exposure / gamma` axis and the (raw) density
+/// curves. Bit-identical to the CPU `density_curve_interp` path.
+fn develop_single(
+    log_raw: [f64; 3],
+    log_exposure: &[f64],
+    density_curves: &[[f64; 3]],
+    gamma: f64,
+) -> [f64; 3] {
+    let scaled: Vec<f64> = if (gamma - 1.0).abs() < 1e-12 {
+        log_exposure.to_vec()
+    } else {
+        log_exposure.iter().map(|&v| v / gamma).collect()
+    };
+    let img = ImageBuf::from_data(
+        1,
+        1,
+        vec![
+            from_f64(log_raw[0]),
+            from_f64(log_raw[1]),
+            from_f64(log_raw[2]),
+        ],
+    );
+    let out = fast_interp_image_f64(&img, &scaled, density_curves);
+    let p = out.get(0, 0);
+    [p[0] as f64, p[1] as f64, p[2] as f64]
+}
+
+/// numpy.nanmean over channels, per exposure step (`nanmean(curves, axis=1)`).
+fn nanmean_per_step(curves: &[[f64; 3]]) -> Vec<f64> {
+    curves
+        .iter()
+        .map(|row| nanmean(row).unwrap_or(f64::NAN))
+        .collect()
+}
+
+/// numpy.nanmean, or `None` if there is no number.
+fn nanmean(xs: &[f64]) -> Option<f64> {
+    let (mut s, mut n) = (0.0, 0.0);
+    for &v in xs {
+        if !v.is_nan() {
+            s += v;
+            n += 1.0;
+        }
+    }
+    (n > 0.0).then(|| s / n)
+}
+
+/// Decode a scalar sRGB level the way Python's `_remove_sRGB_cctf` does.
+///
+/// Python routes the gray level through `colour.RGB_to_RGB('sRGB', 'sRGB',
+/// apply_cctf_decoding=True)`, i.e. sRGB EOTF then an sRGB→XYZ→sRGB matrix
+/// roundtrip. colour's forward/inverse sRGB matrices are not exact inverses,
+/// so the roundtrip scales the result by a constant factor. Because the input
+/// is gray, the matrix step is linear in the decoded scalar, so the whole
+/// operation is exactly `ROUNDTRIP · eotf(v)` — `ROUNDTRIP` being the mean of
+/// the roundtrip matrix's row-sums (`mean(rowsum(M_XYZ→RGB · M_RGB→XYZ))`),
+/// equivalently `_remove_sRGB_cctf(1.0)`, for colour-science ~0.4.6.
+fn remove_srgb_cctf(v: f64) -> f64 {
+    const ROUNDTRIP: f64 = 1.0000282666666667;
+    let eotf = if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    };
+    ROUNDTRIP * eotf
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use crate::data_source::EmbeddedSource;
+    use crate::pipeline::Pipeline;
+
+    /// Print-path B&W correction regression guard. The luminance remap
+    /// `(m, q)` and the printing-exposure correction were cross-checked
+    /// against a faithful transcription of Python's `color_reference.py`
+    /// (kodak_portra_400 → kodak_portra_endura); they agree to ~1e-7, the
+    /// residual being the f32 storage of the scanner white/black levels.
+    #[test]
+    fn print_bw_correction_matches_python() {
+        let film = crate::profile::load_profile_from(&EmbeddedSource, "kodak_portra_400").unwrap();
+        let print =
+            crate::profile::load_profile_from(&EmbeddedSource, "kodak_portra_endura").unwrap();
+
+        let mut params = crate::params::RuntimeParams::default();
+        params.io.scan_film = false;
+        params.scanner.white_correction = true;
+        params.scanner.black_correction = true;
+        params.camera.auto_exposure = false;
+        params.film_render.grain.active = false;
+
+        let pipeline = Pipeline::new_with_source(film, print, params, &EmbeddedSource).unwrap();
+        let cref = pipeline.color_reference();
+
+        assert!(cref.has_remap(), "print path must build a luminance remap");
+        let (m, q) = cref.xyz_remap.unwrap();
+        // Reference values from upstream 0.3.4's color_reference.py print
+        // path (SimulationPipeline at default params, corrections on):
+        //   m = 1.1805080822518117
+        //   q = -3.99466139952556459e-3
+        //   printing_exposure_correction = 1.0644087236240962
+        assert!((m - 1.1805080822518117).abs() < 1e-6, "m = {m}");
+        assert!((q - -3.99466139952556459e-3).abs() < 1e-7, "q = {q}");
+        assert!(
+            (cref.printing_exposure_correction - 1.0644087236240962).abs() < 1e-6,
+            "printing_exposure_correction = {}",
+            cref.printing_exposure_correction
+        );
+        assert_eq!(
+            cref.filming_exposure_correction, 1.0,
+            "print path leaves filming untouched"
+        );
+    }
+}

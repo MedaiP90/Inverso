@@ -24,7 +24,7 @@ use inverso_core::image::ImageError;
 /// Name and version of the simulation engine.
 ///
 /// Files store it, because another version can give other colors.
-pub const ENGINE: &str = "spektrafilm-rs 0.2.0-inverso.1";
+pub const ENGINE: &str = inverso_film_engine::NAME_AND_VERSION;
 
 /// Error of the film simulation.
 #[derive(Debug, thiserror::Error)]
@@ -56,18 +56,11 @@ pub enum PrintError {
 mod tests {
     use super::*;
 
-    const WORKSPACE_MANIFEST: &str =
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"));
-
     #[test]
-    fn engine_version_matches_the_tag_of_each_fork_package() {
-        let manifest: toml::Table = WORKSPACE_MANIFEST.parse().unwrap();
-        let dependencies = &manifest["workspace"]["dependencies"];
+    fn session_files_store_the_name_and_the_version_of_the_engine_crate() {
+        let (name, version) = ENGINE.split_once(' ').unwrap();
 
-        for package in ["spektrafilm-core", "spektrafilm-gpu", "spektrafilm-math"] {
-            let tag = dependencies[package]["tag"].as_str().unwrap();
-            let engine = format!("spektrafilm-rs {}", tag.trim_start_matches('v'));
-            assert_eq!(engine, ENGINE, "tag of {package}");
-        }
+        assert_eq!(name, "inverso-film-engine");
+        assert!(version.starts_with(|digit: char| digit.is_ascii_digit()));
     }
 }

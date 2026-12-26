@@ -1,0 +1,285 @@
+use crate::math::gemm::{Transpose, dgemm};
+use crate::math::image::ImageBuf;
+use crate::math::matrix::matrix_vector_product;
+use crate::math::precision::from_f64;
+use crate::math::spectral;
+use rayon::prelude::*;
+
+use crate::backend::{ComputeBackend, PrintExposure, SpectralScan};
+
+use crate::math::exp10::{exp10, exp10_inplace};
+
+pub struct CpuBackend;
+
+impl ComputeBackend for CpuBackend {
+    fn gaussian_blur(&self, img: &ImageBuf, sigma: f32) -> ImageBuf {
+        if sigma <= 0.0 {
+            return img.clone();
+        }
+        crate::math::gaussian::gaussian_blur(img, sigma)
+    }
+
+    fn name(&self) -> &str {
+        "CPU (rayon)"
+    }
+}
+
+/// Tiled spectral integration shared by the print and scan CPU paths.
+///
+/// For each pixel: `proj · (10^(-(density·channel_densityᵀ + base)) · illuminant)`,
+/// i.e. GEMM(density, channel_densityᵀ) → `10^(-…)·illuminant` (NaN→0) →
+/// GEMM(·, proj). Returns the projected `n_pix × 3` buffer (XYZ via the CMFs,
+/// or raw via the print sensitivity). The number of wavelengths is the length
+/// of the shortest spectral table. A shorter `base_density` is ignored.
+///
+/// Tiles over pixels so the `tile × n_wl` spectral intermediate stays bounded —
+/// the full `n_pix × n_wl` buffer is ~15 GB at 24 MP and thrashes swap. The
+/// tiles run one after the other, and each step is parallel within its tile. Bit-identical to the
+/// untiled version (each output pixel is computed independently).
+fn spectral_to_proj_tiled(
+    density_cmy: &ImageBuf,
+    channel_density: &[[f64; 3]],
+    base_density: &[f64],
+    illuminant: &[f64],
+    proj: &[[f64; 3]],
+) -> Vec<f64> {
+    // ~256K px/tile → 256K × 81 × 8 B ≈ 170 MB spectral scratch, reused.
+    const TILE: usize = 1 << 18;
+    const ROWS_PER_TASK: usize = 4096;
+    let n_wl = channel_density.len().min(illuminant.len()).min(proj.len());
+    let has_base = !base_density.is_empty() && base_density.len() >= n_wl;
+    let n_pix = density_cmy.pixel_count();
+    // Promote to f64 directly. A step through f32 (`to_f32(v) as f64`) loses
+    // precision when Scalar is f64.
+    let density_f64: Vec<f64> = density_cmy.data.par_iter().map(|&v| v as f64).collect();
+    let cd_flat = channel_density[..n_wl].as_flattened();
+    let proj_flat = proj[..n_wl].as_flattened();
+    let mut out = vec![0.0f64; n_pix * 3];
+    let mut spectral = vec![0.0f64; TILE.min(n_pix.max(1)) * n_wl];
+    let mut start = 0;
+    while start < n_pix {
+        let tpx = (n_pix - start).min(TILE);
+        let spec = &mut spectral[..tpx * n_wl];
+        // GEMM 1: spec [tpx × n_wl] = density [tpx × 3] · channel_densityᵀ [3 × n_wl]
+        dgemm(
+            &density_f64[start * 3..(start + tpx) * 3],
+            cd_flat,
+            spec,
+            tpx,
+            n_wl,
+            3,
+            Transpose::Ordinary,
+        );
+        // Three passes: -(d + base) → 10^x → ×illuminant (NaN→0).
+        spec.par_chunks_mut(ROWS_PER_TASK * n_wl).for_each(|chunk| {
+            if has_base {
+                for row in chunk.chunks_exact_mut(n_wl) {
+                    for wl in 0..n_wl {
+                        row[wl] = -(row[wl] + base_density[wl]);
+                    }
+                }
+            } else {
+                for v in chunk.iter_mut() {
+                    *v = -*v;
+                }
+            }
+            exp10_inplace(chunk);
+            for row in chunk.chunks_exact_mut(n_wl) {
+                for wl in 0..n_wl {
+                    let t = row[wl] * illuminant[wl];
+                    row[wl] = if t.is_nan() { 0.0 } else { t };
+                }
+            }
+        });
+        // GEMM 2: out [tpx × 3] = spec [tpx × n_wl] · proj [n_wl × 3]
+        dgemm(
+            spec,
+            proj_flat,
+            &mut out[start * 3..(start + tpx) * 3],
+            tpx,
+            3,
+            n_wl,
+            Transpose::None,
+        );
+        start += tpx;
+    }
+    out
+}
+
+/// The color matching functions, one row for each wavelength. They are f64: the
+/// f32 tables cause a drift of ~5e-6 after the sum over 81 wavelengths.
+fn cmf_rows() -> [[f64; 3]; spectral::N_WAVELENGTHS] {
+    std::array::from_fn(|wl| {
+        [
+            spectral::CMF_X_F64[wl],
+            spectral::CMF_Y_F64[wl],
+            spectral::CMF_Z_F64[wl],
+        ]
+    })
+}
+
+/// Same spectral-integration core as `scan_spectral_cpu`, but stops at
+/// `log_xyz = log10(max(xyz / normalization, 0) + 1e-10)` — i.e. it
+/// mirrors Python's `cmy_to_log_xyz` *exactly*. Used to build the
+/// scanner LUT so the PCHIP-interpolated function is the same one
+/// Python interpolates (not the post-`10^x`-CAT-matrix surface, which
+/// would diverge sub-LSB from Python's output).
+///
+/// Returns a flat `n_pix × 3` f64 row-major buffer of log10 XYZ values.
+pub fn scan_log_xyz_cpu(
+    density_cmy: &ImageBuf,
+    channel_density: &[[f64; 3]],
+    base_density: &[f64],
+    illuminant: &[f64],
+    normalization: f64,
+) -> Vec<f64> {
+    let mut xyz_flat = spectral_to_proj_tiled(
+        density_cmy,
+        channel_density,
+        base_density,
+        illuminant,
+        &cmf_rows(),
+    );
+
+    // Final step — exactly Python's `np.log10(np.fmax(xyz, 0.0) + 1e-10)`
+    // where `xyz` is the post-normalisation value. No 10^x roundtrip
+    // here: the LUT stores log_xyz, the consumer applies 10^x once
+    // post-interpolation.
+    let inv_norm = 1.0 / normalization;
+    xyz_flat.par_iter_mut().for_each(|v| {
+        let after_norm = *v * inv_norm;
+        *v = (after_norm.max(0.0) + 1e-10).log10();
+    });
+    xyz_flat
+}
+
+/// CPU spectral scanning: density CMY → RGB via 81-wavelength spectral integration.
+/// All inputs are f64 for Python parity. Python: `density_to_light` → einsum CMFs / norm.
+/// CPU spectral scanning: print/film density → final RGB via spectral
+/// integration.
+///
+/// Algorithm:
+///   1. density_spectral = density_cmy @ channel_density.T + base_density
+///   2. light             = 10^(-density_spectral) * illuminant   (NaN → 0)
+///   3. xyz               = light @ CMF                            (CMF = [n_wl × 3] of X,Y,Z)
+///   4. rgb               = (xyz / normalization) @ xyz_to_rgb.T
+pub fn scan_spectral_cpu(density_cmy: &ImageBuf, scan: &SpectralScan<'_>) -> ImageBuf {
+    // xyz = (10^(-(density·channel_densityᵀ + base)) · illuminant) @ CMF.
+    let mut xyz_flat = spectral_to_proj_tiled(
+        density_cmy,
+        scan.medium.channels,
+        scan.medium.base,
+        scan.illuminant,
+        &cmf_rows(),
+    );
+
+    // Python's `_density_to_rgb` does:
+    //   log_xyz = log10(max(xyz/norm, 0) + 1e-10)
+    //   xyz_again = 10**log_xyz
+    //   rgb = colour.XYZ_to_RGB(xyz_again, ...)
+    // The log/exp roundtrip introduces a small but reproducible
+    // precision noise — `10**log10(x + 1e-10)` ≠ `x` after f64
+    // arithmetic. We keep the roundtrip, so that the result stays near
+    // numpy. The last bits can differ, because `exp10` is not libm `pow`.
+    //
+    // Fuse the normalization log/exp roundtrip with the per-pixel CAT
+    // multiply. xyz_flat is interleaved [X,Y,Z]; one parallel chunk
+    // per pixel handles all three components, replacing two serial
+    // passes (3·n_pix scalar log10+powf, then 9·n_pix muls).
+    let inv_norm = 1.0 / scan.normalization;
+    xyz_flat.par_chunks_exact_mut(3).for_each(|px| {
+        let mut tmp = [0.0f64; 3];
+        for k in 0..3 {
+            let after_norm = px[k] * inv_norm;
+            let log_xyz = (after_norm.max(0.0) + 1e-10).log10();
+            tmp[k] = exp10(log_xyz);
+        }
+        // Apply CAT (xyz_adapted = cat @ xyz). Python's `colour.XYZ_to_RGB`
+        // calls `vecmul(M_CAT, XYZ)` and `vecmul(matrix_XYZ_to_RGB, ...)`
+        // as two sequential matmuls; collapsing loses ~1 ULP per output.
+        px.copy_from_slice(&matrix_vector_product(scan.cat, tmp));
+    });
+
+    // ── rgb = xyz_adapted @ xyz_to_rgb.T
+    let n_pix = density_cmy.pixel_count();
+    let xyz_to_rgb_flat: Vec<f64> = scan
+        .xyz_to_rgb
+        .iter()
+        .flat_map(|r| [r[0], r[1], r[2]])
+        .collect();
+    let mut rgb_flat = vec![0.0f64; n_pix * 3];
+    dgemm(
+        &xyz_flat,
+        &xyz_to_rgb_flat,
+        &mut rgb_flat,
+        n_pix,
+        3,
+        3,
+        Transpose::Ordinary,
+    );
+
+    let mut rgb = ImageBuf::new(density_cmy.width, density_cmy.height);
+    rgb.data
+        .par_iter_mut()
+        .zip(rgb_flat.par_iter())
+        .for_each(|(dst, &src)| *dst = from_f64(src));
+    rgb
+}
+
+/// CPU spectral printing: film density → print log-exposure via spectral integration.
+/// All inputs are f64 for Python parity.
+///
+/// Algorithm (mirrors `spektrafilm/model/emulsion.py:compute_density_spectral`,
+/// `spektrafilm/utils/conversions.py:density_to_light`, and the
+/// `einsum("ijk,kl->ijl", light, sensitivity)` in `printing.py`):
+///   1. density_spectral = density_cmy @ channel_density.T + base_density
+///   2. light             = 10^(-density_spectral) * illuminant   (NaN → 0)
+///   3. raw               = light @ sensitivity
+///   4. output            = log10(max(raw * normalization, 0) + 1e-10)
+pub fn print_spectral_cpu(density_cmy: &ImageBuf, exposure: &PrintExposure<'_>) -> ImageBuf {
+    // raw [n_pix × 3] = (10^(-(density·channel_densityᵀ + base)) · illuminant) @ sensitivity.
+    let raw_flat = spectral_to_proj_tiled(
+        density_cmy,
+        exposure.film.channels,
+        exposure.film.base,
+        exposure.illuminant,
+        exposure.sensitivity,
+    );
+
+    // Apply normalization, add the constant preflash exposure, then
+    // log10(max(., 0) + 1e-10), in parallel. Preflash is a per-channel
+    // constant broadcast over every pixel (Python `raw += preflash`); adding
+    // it here — before the inner log10 — bakes it into LUT nodes when this
+    // path generates a print LUT, matching upstream `_film_cmy_to_print_log_raw`.
+    let mut output = ImageBuf::new(density_cmy.width, density_cmy.height);
+    output
+        .data
+        .par_chunks_exact_mut(3)
+        .zip(raw_flat.par_chunks_exact(3))
+        .for_each(|(dst, src)| {
+            for c in 0..3 {
+                let v = src[c] * exposure.normalization_factor + exposure.preflash[c];
+                dst[c] = from_f64((v.max(0.0) + 1e-10).log10());
+            }
+        });
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::precision::{srgb_decode, srgb_encode};
+
+    #[test]
+    fn test_srgb_roundtrip() {
+        for &v in &[0.0_f64, 0.001, 0.01, 0.1, 0.5, 0.9, 1.0] {
+            let s = from_f64(v);
+            let encoded = srgb_encode(s);
+            let decoded = srgb_decode(encoded);
+            assert!(
+                (s - decoded).abs() < from_f64(1e-5),
+                "roundtrip failed for {v}: got {decoded}"
+            );
+        }
+    }
+}

@@ -1,0 +1,253 @@
+// DIR (Development Inhibitor Release) coupler model.
+// Handles same-layer and inter-layer inhibition with spatial diffusion.
+
+use crate::backend::ComputeBackend;
+use crate::math::gaussian::{exponential_filter_channel, gaussian_blur_channel};
+use crate::math::image::ImageBuf;
+use crate::math::precision::from_f64;
+use rayon::prelude::*;
+
+use crate::model::density_curves::{max_density, normalize_density_curves};
+
+/// DIR couplers matrix [3][3]. Row = donor layer, Column = receiver layer.
+pub fn compute_dir_couplers_matrix(
+    gamma_samelayer: [f64; 3],
+    gamma_r_to_gb: [f64; 2],
+    gamma_g_to_rb: [f64; 2],
+    gamma_b_to_rg: [f64; 2],
+    inhibition_samelayer: f64,
+    inhibition_interlayer: f64,
+) -> [[f64; 3]; 3] {
+    let mut m = [[0.0f64; 3]; 3];
+    m[0][0] = gamma_samelayer[0] * inhibition_samelayer;
+    m[1][1] = gamma_samelayer[1] * inhibition_samelayer;
+    m[2][2] = gamma_samelayer[2] * inhibition_samelayer;
+    m[0][1] = gamma_r_to_gb[0] * inhibition_interlayer;
+    m[0][2] = gamma_r_to_gb[1] * inhibition_interlayer;
+    m[1][0] = gamma_g_to_rb[0] * inhibition_interlayer;
+    m[1][2] = gamma_g_to_rb[1] * inhibition_interlayer;
+    m[2][0] = gamma_b_to_rg[0] * inhibition_interlayer;
+    m[2][1] = gamma_b_to_rg[1] * inhibition_interlayer;
+    m
+}
+
+/// Multiply the DIR couplers matrix by the coupler `amount`.
+pub fn scale_dir_couplers_matrix(matrix: &[[f64; 3]; 3], amount: f64) -> [[f64; 3]; 3] {
+    matrix.map(|row| row.map(|v| v * amount))
+}
+
+/// The DIR coupler data that depends only on the film and the coupler settings.
+#[derive(Debug, Clone)]
+pub struct PreparedDirCouplers {
+    /// Couplers matrix multiplied by the coupler amount.
+    pub matrix_scaled: [[f64; 3]; 3],
+    /// Normalized density curves without the effect of the couplers.
+    pub density_curves_0: Vec<[f64; 3]>,
+    /// Maximum of each normalized density curve.
+    pub density_max: [f32; 3],
+}
+
+/// Prepare the DIR couplers for the CPU path and for the GPU path.
+///
+/// The curve steps use f32, as the profile curves do. A different type changes the renders.
+pub fn prepare_dir_couplers(
+    density_curves: &[[f32; 3]],
+    log_exposure: &[f32],
+    couplers_matrix: &[[f64; 3]; 3],
+    amount: f64,
+    positive: bool,
+) -> PreparedDirCouplers {
+    let matrix_scaled = scale_dir_couplers_matrix(couplers_matrix, amount);
+    let matrix_scaled_f32 = matrix_scaled.map(|row| row.map(|v| v as f32));
+    let norm_curves = normalize_density_curves(density_curves);
+    let density_curves_0 =
+        compute_curves_before_dir(&norm_curves, log_exposure, &matrix_scaled_f32, positive);
+    PreparedDirCouplers {
+        matrix_scaled,
+        density_curves_0: density_curves_0
+            .iter()
+            .map(|row| row.map(f64::from))
+            .collect(),
+        density_max: max_density(&norm_curves),
+    }
+}
+
+/// Spatial diffusion of the inhibitor. A `size_px` of 0 disables it, with the tail.
+#[derive(Debug, Clone, Copy)]
+pub struct CouplerDiffusion {
+    pub size_px: f32,
+    pub tail_px: f32,
+    pub tail_weight: f64,
+}
+
+/// Apply exposure correction from DIR couplers.
+///
+/// density_cmy contributes inhibitor to other layers through the couplers matrix.
+/// The inhibitor diffuses spatially (Gaussian + exponential tail).
+pub fn compute_exposure_correction(
+    log_raw: &ImageBuf,
+    density_cmy: &ImageBuf,
+    density_max: [f64; 3],
+    couplers_matrix: &[[f64; 3]; 3],
+    diffusion: CouplerDiffusion,
+    positive: bool,
+) -> ImageBuf {
+    let mut density_silver = density_cmy.clone();
+
+    if positive {
+        let dmax = density_max.map(from_f64);
+        density_silver.par_pixels_mut().for_each(|px| {
+            for c in 0..3 {
+                px[c] = dmax[c] - px[c];
+            }
+        });
+    }
+
+    // log_raw_correction = einsum('ijk, km->ijm', density_silver, couplers_matrix)
+    let cm = couplers_matrix.map(|row| row.map(from_f64));
+    let mut correction = ImageBuf::new(log_raw.width, log_raw.height);
+    correction
+        .data
+        .par_chunks_exact_mut(3)
+        .zip(density_silver.data.par_chunks_exact(3))
+        .for_each(|(out, px)| {
+            for m in 0..3 {
+                out[m] = px[0] * cm[0][m] + px[1] * cm[1][m] + px[2] * cm[2][m];
+            }
+        });
+
+    if diffusion.size_px > 0.0 {
+        diffuse_inhibitor(&mut correction, diffusion);
+    }
+
+    let mut result = log_raw.clone();
+    result
+        .data
+        .par_iter_mut()
+        .zip(correction.data.par_iter())
+        .for_each(|(r, c)| {
+            *r -= c;
+        });
+    result
+}
+
+/// Blur each channel of `inhibitor` with a mixture of a Gaussian and an exponential tail.
+///
+/// Python: `(1 - w) * fast_gaussian_filter(corr, σ_size)
+///         + w * fast_exponential_filter(corr, σ_tail)`.
+/// The tail kernel is EXPONENTIAL (3-Gaussian mixture), not another Gaussian.
+fn diffuse_inhibitor(inhibitor: &mut ImageBuf, diffusion: CouplerDiffusion) {
+    let (width, height) = (inhibitor.width, inhibitor.height);
+    let tail_weight = from_f64(diffusion.tail_weight);
+    let core_weight = from_f64(1.0) - tail_weight;
+    for c in 0..3 {
+        let channel = inhibitor.extract_channel(c);
+        let core = gaussian_blur_channel(&channel, width, height, diffusion.size_px);
+        let tail = exponential_filter_channel(&channel, width, height, diffusion.tail_px);
+        let blended: Vec<_> = core
+            .par_iter()
+            .zip(tail.par_iter())
+            .map(|(core, tail)| core_weight * core + tail_weight * tail)
+            .collect();
+        inhibitor.write_channel(c, &blended);
+    }
+}
+
+/// The film curves and the DIR coupler settings of `apply_density_correction`.
+#[derive(Debug, Clone, Copy)]
+pub struct DensityCorrection<'a> {
+    pub log_exposure: &'a [f32],
+    pub density_curves: &'a [[f32; 3]],
+    pub couplers_matrix: [[f64; 3]; 3],
+    pub amount: f64,
+    pub diffusion_size_um: f64,
+    pub diffusion_tail_um: f64,
+    pub diffusion_tail_weight: f64,
+    pub positive: bool,
+    pub gamma_factor: f32,
+}
+
+/// Full DIR coupler density correction pipeline.
+///
+/// Port of Python `apply_density_correction_dir_couplers`.
+pub fn apply_density_correction(
+    density_cmy: &ImageBuf,
+    log_raw: &ImageBuf,
+    pixel_size_um: f32,
+    correction: &DensityCorrection<'_>,
+    backend: &dyn ComputeBackend,
+) -> ImageBuf {
+    let prepared = prepare_dir_couplers(
+        correction.density_curves,
+        correction.log_exposure,
+        &correction.couplers_matrix,
+        correction.amount,
+        correction.positive,
+    );
+    let diffusion = CouplerDiffusion {
+        size_px: (correction.diffusion_size_um / pixel_size_um as f64) as f32,
+        tail_px: (correction.diffusion_tail_um / pixel_size_um as f64) as f32,
+        tail_weight: correction.diffusion_tail_weight,
+    };
+    let log_raw_corrected = compute_exposure_correction(
+        log_raw,
+        density_cmy,
+        prepared.density_max.map(f64::from),
+        &prepared.matrix_scaled,
+        diffusion,
+        correction.positive,
+    );
+
+    let log_exposure_f64: Vec<f64> = correction.log_exposure.iter().map(|&v| v as f64).collect();
+    backend.density_curve_interp(
+        &log_raw_corrected,
+        &log_exposure_f64,
+        &prepared.density_curves_0,
+        correction.gamma_factor as f64,
+    )
+}
+
+/// Compute density curves before DIR coupler effects.
+fn compute_curves_before_dir(
+    density_curves: &[[f32; 3]],
+    log_exposure: &[f32],
+    couplers_matrix: &[[f32; 3]; 3],
+    positive: bool,
+) -> Vec<[f32; 3]> {
+    let k = density_curves.len();
+    let mut dc_silver = density_curves.to_vec();
+
+    if positive {
+        let max_d = max_density(density_curves);
+        for row in &mut dc_silver {
+            for c in 0..3 {
+                row[c] = max_d[c] - row[c];
+            }
+        }
+    }
+
+    // couplers_amount = dc_silver @ couplers_matrix
+    let mut couplers_amount = vec![[0.0f32; 3]; k];
+    for j in 0..k {
+        for m in 0..3 {
+            couplers_amount[j][m] = dc_silver[j][0] * couplers_matrix[0][m]
+                + dc_silver[j][1] * couplers_matrix[1][m]
+                + dc_silver[j][2] * couplers_matrix[2][m];
+        }
+    }
+
+    // log_exposure_0 = log_exposure - couplers_amount
+    // Then re-interpolate density curves on the shifted axis
+    let mut corrected = vec![[0.0f32; 3]; k];
+    for c in 0..3 {
+        let le_shifted: Vec<f32> = (0..k)
+            .map(|j| log_exposure[j] - couplers_amount[j][c])
+            .collect();
+        let dc_col: Vec<f32> = density_curves.iter().map(|row| row[c]).collect();
+        for j in 0..k {
+            corrected[j][c] = crate::math::interp::interp_1d(&le_shifted, &dc_col, log_exposure[j]);
+        }
+    }
+
+    corrected
+}

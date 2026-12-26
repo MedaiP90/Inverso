@@ -4,10 +4,10 @@ use inverso_core::color::{D65_WHITE, PROPHOTO_TO_XYZ_D50, SRGB_TO_XYZ};
 use inverso_core::{
     CHANNELS, CameraImage, Corrections, LinearImage, Matrix3, PrintSettings, downscale,
 };
+use inverso_film_engine::math::colorspace::{ColorSpace, chromatic_adaptation_matrix_cat16_f64};
+use inverso_film_engine::params::AutoExposureMethod;
+use inverso_film_engine::stages::filming::{measure_autoexposure_ev, metering_matrix};
 use rayon::prelude::*;
-use spektrafilm_core::params::AutoExposureMethod;
-use spektrafilm_core::stages::filming::{measure_autoexposure_ev, metering_matrix};
-use spektrafilm_math::colorspace::{ColorSpace, chromatic_adaptation_matrix_cat16_f64};
 
 use crate::simulation::engine_image;
 use crate::{PreviewLut, PrintError};

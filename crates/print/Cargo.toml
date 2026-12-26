@@ -10,15 +10,12 @@ publish = false
 
 [dependencies]
 inverso-core = { path = "../core" }
+inverso-film-engine = { path = "../film-engine" }
 rayon.workspace = true
-spektrafilm-core.workspace = true
-spektrafilm-gpu.workspace = true
-spektrafilm-math.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 inverso-core = { path = "../core", features = ["test-utils"] }
-toml.workspace = true
 
 [lints]
 workspace = true

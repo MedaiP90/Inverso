@@ -1,0 +1,127 @@
+/// Minimal NumPy `.npy` file loader.
+///
+/// Supports float16 (`<f2`) and float64 (`<f8`) arrays in C order.
+use std::io::Read;
+
+use half::f16;
+
+use crate::math::Error;
+
+/// Load a `.npy` file and return the shape + f32 data (converting from original dtype).
+pub fn load_npy_f32<R: Read>(mut reader: R) -> Result<(Vec<usize>, Vec<f32>), Error> {
+    // Magic: \x93NUMPY
+    let mut magic = [0u8; 6];
+    reader.read_exact(&mut magic)?;
+    if &magic != b"\x93NUMPY" {
+        return Err(Error::NotNpy);
+    }
+
+    // Version
+    let mut ver = [0u8; 2];
+    reader.read_exact(&mut ver)?;
+
+    // Header length
+    let header_len = if ver[0] == 1 {
+        let mut buf = [0u8; 2];
+        reader.read_exact(&mut buf)?;
+        u16::from_le_bytes(buf) as usize
+    } else {
+        let mut buf = [0u8; 4];
+        reader.read_exact(&mut buf)?;
+        u32::from_le_bytes(buf) as usize
+    };
+
+    // Read header string
+    let mut header_bytes = vec![0u8; header_len];
+    reader.read_exact(&mut header_bytes)?;
+    let header = String::from_utf8_lossy(&header_bytes);
+
+    // Parse header dict — extract descr, shape, fortran_order
+    let descr = extract_field(&header, "descr").ok_or_else(|| invalid_npy("missing descr"))?;
+    let shape_str = extract_field(&header, "shape").ok_or_else(|| invalid_npy("missing shape"))?;
+    let fortran_order = extract_field(&header, "fortran_order")
+        .map(|s| s.contains("True"))
+        .unwrap_or(false);
+
+    if fortran_order {
+        return Err(invalid_npy("Fortran order not supported"));
+    }
+
+    // Parse shape tuple
+    let shape: Vec<usize> = shape_str
+        .trim_matches(|c: char| c == '(' || c == ')' || c.is_whitespace())
+        .split(',')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().parse::<usize>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| invalid_npy(format!("bad shape: {e}")))?;
+
+    let total_elements: usize = shape.iter().product();
+
+    // Read data based on dtype
+    let data = match descr.trim_matches('\'') {
+        "<f2" => {
+            // float16, little-endian
+            let mut raw = vec![0u8; total_elements * 2];
+            reader.read_exact(&mut raw)?;
+            let (values, _) = raw.as_chunks();
+            values
+                .iter()
+                .map(|bytes| f16::from_le_bytes(*bytes).to_f32())
+                .collect()
+        }
+        "<f4" => {
+            // float32, little-endian
+            let mut raw = vec![0u8; total_elements * 4];
+            reader.read_exact(&mut raw)?;
+            let (values, _) = raw.as_chunks();
+            values
+                .iter()
+                .map(|bytes| f32::from_le_bytes(*bytes))
+                .collect()
+        }
+        "<f8" => {
+            // float64, little-endian
+            let mut raw = vec![0u8; total_elements * 8];
+            reader.read_exact(&mut raw)?;
+            let (values, _) = raw.as_chunks();
+            values
+                .iter()
+                .map(|bytes| f64::from_le_bytes(*bytes) as f32)
+                .collect()
+        }
+        other => return Err(invalid_npy(format!("unsupported dtype: {other}"))),
+    };
+
+    Ok((shape, data))
+}
+
+/// Extract a field value from a Python dict-like header string.
+fn extract_field(header: &str, key: &str) -> Option<String> {
+    let pattern = format!("'{key}':");
+    let start = header.find(&pattern)?;
+    let rest = &header[start + pattern.len()..];
+    let rest = rest.trim_start();
+
+    // Handle string values: 'value'
+    if let Some(unquoted) = rest.strip_prefix('\'') {
+        let end = unquoted.find('\'')?;
+        return Some(rest[..end + 2].to_string());
+    }
+
+    // Handle tuple values: (1, 2, 3)
+    if rest.starts_with('(') {
+        let end = rest.find(')')?;
+        return Some(rest[..=end].to_string());
+    }
+
+    // Handle bare values: True, False, etc.
+    let end = rest.find([',', '}']).unwrap_or(rest.len());
+    Some(rest[..end].trim().to_string())
+}
+
+fn invalid_npy(reason: impl Into<String>) -> Error {
+    Error::InvalidNpy {
+        reason: reason.into(),
+    }
+}

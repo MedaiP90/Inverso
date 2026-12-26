@@ -42,8 +42,6 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# The film simulation engine is a fork that is not on crates.io.
-allow-git = ["https://github.com/MedaiP90/spektrafilm-rs"]
 
 # rawler uses the deprecated SPDX ID "LGPL-2.1". Read it as the stricter "only" form.
 [[licenses.clarify]]

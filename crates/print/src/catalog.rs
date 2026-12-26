@@ -3,9 +3,9 @@
 use std::fmt;
 use std::sync::LazyLock;
 
-use spektrafilm_core::data_source::EmbeddedSource;
-use spektrafilm_core::profile;
-use spektrafilm_core::profile::{ProfileInfo, list_profiles};
+use inverso_film_engine::data_source::EmbeddedSource;
+use inverso_film_engine::profile;
+use inverso_film_engine::profile::{ProfileInfo, list_profiles};
 
 use crate::PrintError;
 

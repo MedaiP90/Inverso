@@ -1,0 +1,1126 @@
+//! Runtime parameters for the film simulation pipeline.
+//!
+//! Mirrors Python `params_schema.py`. Every field has a sensible default
+//! matching the Python implementation.
+
+use serde::{Deserialize, Serialize};
+
+pub use crate::model::diffusion::DiffusionFilterFamily;
+
+/// The part of the image that the automatic exposure measures.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoExposureMethod {
+    Average,
+    Median,
+    #[default]
+    CenterWeighted,
+    Partial,
+    Matrix,
+    MultiZone,
+    HighlightWeighted,
+}
+
+impl AutoExposureMethod {
+    /// All methods, in the order for a menu.
+    pub const ALL: [Self; 7] = [
+        Self::Average,
+        Self::Median,
+        Self::CenterWeighted,
+        Self::Partial,
+        Self::Matrix,
+        Self::MultiZone,
+        Self::HighlightWeighted,
+    ];
+}
+
+/// The method that converts RGB to film exposure.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RgbToRawMethod {
+    #[default]
+    Hanatos2025,
+    /// Needs a table that `EmbeddedSource` does not have.
+    Arctic2026alpha02,
+    Mallett2019,
+}
+
+impl RgbToRawMethod {
+    /// All methods, in the order for a menu.
+    pub const ALL: [Self; 3] = [
+        Self::Hanatos2025,
+        Self::Arctic2026alpha02,
+        Self::Mallett2019,
+    ];
+}
+
+/// The compression of input colors that are out of the spectral locus.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputGamutAlgorithm {
+    Off,
+    /// Radial compression toward the white point in CIE xy.
+    #[default]
+    Xy,
+}
+
+impl InputGamutAlgorithm {
+    /// All algorithms, in the order for a menu.
+    pub const ALL: [Self; 2] = [Self::Off, Self::Xy];
+}
+
+/// The compression of scanned colors that are out of the output color space.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputGamutAlgorithm {
+    Off,
+    Oklch,
+    Oklrab,
+    #[default]
+    Cam16ucs,
+    /// Compression of each RGB channel, without a perceptual color space.
+    AcesRgc,
+}
+
+impl OutputGamutAlgorithm {
+    /// All algorithms, in the order for a menu.
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Oklch,
+        Self::Oklrab,
+        Self::Cam16ucs,
+        Self::AcesRgc,
+    ];
+}
+
+crate::model::display_serde_name!(
+    AutoExposureMethod,
+    RgbToRawMethod,
+    InputGamutAlgorithm,
+    OutputGamutAlgorithm,
+);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffusionFilterParams {
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub filter_family: DiffusionFilterFamily,
+    #[serde(default = "default_half")]
+    pub strength: f32,
+    #[serde(default = "default_one")]
+    pub spatial_scale: f32,
+    #[serde(default)]
+    pub halo_warmth: f32,
+    #[serde(default = "default_one")]
+    pub core_intensity: f32,
+    #[serde(default = "default_one")]
+    pub core_size: f32,
+    #[serde(default = "default_one")]
+    pub halo_intensity: f32,
+    #[serde(default = "default_one")]
+    pub halo_size: f32,
+    #[serde(default = "default_one")]
+    pub bloom_intensity: f32,
+    #[serde(default = "default_one")]
+    pub bloom_size: f32,
+}
+
+impl DiffusionFilterParams {
+    /// The parameters as the model crate's `DiffusionFilter` (f64).
+    pub fn to_model(&self) -> crate::model::diffusion::DiffusionFilter {
+        crate::model::diffusion::DiffusionFilter {
+            family: self.filter_family,
+            strength: self.strength as f64,
+            spatial_scale: self.spatial_scale as f64,
+            halo_warmth: self.halo_warmth as f64,
+            core_intensity: self.core_intensity as f64,
+            core_size: self.core_size as f64,
+            halo_intensity: self.halo_intensity as f64,
+            halo_size: self.halo_size as f64,
+            bloom_intensity: self.bloom_intensity as f64,
+            bloom_size: self.bloom_size as f64,
+        }
+    }
+}
+
+impl Default for DiffusionFilterParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            filter_family: DiffusionFilterFamily::default(),
+            strength: 0.5,
+            spatial_scale: 1.0,
+            halo_warmth: 0.0,
+            core_intensity: 1.0,
+            core_size: 1.0,
+            halo_intensity: 1.0,
+            halo_size: 1.0,
+            bloom_intensity: 1.0,
+            bloom_size: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraParams {
+    #[serde(default)]
+    pub exposure_compensation_ev: f32,
+    #[serde(default = "default_true")]
+    pub auto_exposure: bool,
+    #[serde(default)]
+    pub auto_exposure_method: AutoExposureMethod,
+    #[serde(default)]
+    pub lens_blur_um: f32,
+    #[serde(default = "default_35")]
+    pub film_format_mm: f32,
+    #[serde(default = "default_filter_uv")]
+    pub filter_uv: [f32; 3],
+    #[serde(default = "default_filter_ir")]
+    pub filter_ir: [f32; 3],
+    #[serde(default)]
+    pub diffusion_filter: DiffusionFilterParams,
+}
+
+impl Default for CameraParams {
+    fn default() -> Self {
+        Self {
+            exposure_compensation_ev: 0.0,
+            auto_exposure: true,
+            auto_exposure_method: AutoExposureMethod::default(),
+            lens_blur_um: 0.0,
+            film_format_mm: 35.0,
+            filter_uv: [0.0, 410.0, 8.0],
+            filter_ir: [0.0, 675.0, 15.0],
+            diffusion_filter: DiffusionFilterParams::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnlargerParams {
+    #[serde(default = "default_th_kg3")]
+    pub illuminant: String,
+    #[serde(default = "default_one")]
+    pub print_exposure: f32,
+    #[serde(default = "default_true")]
+    pub print_exposure_compensation: bool,
+    #[serde(default = "default_true")]
+    pub normalize_print_exposure: bool,
+    #[serde(default)]
+    pub y_filter_shift: f32,
+    #[serde(default)]
+    pub m_filter_shift: f32,
+    #[serde(default = "default_55")]
+    pub y_filter_neutral: f32,
+    #[serde(default = "default_65")]
+    pub m_filter_neutral: f32,
+    #[serde(default)]
+    pub c_filter_neutral: f32,
+    #[serde(default)]
+    pub lens_blur: f32,
+    #[serde(default)]
+    pub diffusion_filter: DiffusionFilterParams,
+    #[serde(default)]
+    pub preflash_exposure: f32,
+    #[serde(default)]
+    pub preflash_y_filter_shift: f32,
+    #[serde(default)]
+    pub preflash_m_filter_shift: f32,
+}
+
+impl Default for EnlargerParams {
+    fn default() -> Self {
+        Self {
+            illuminant: "TH-KG3".into(),
+            print_exposure: 1.0,
+            print_exposure_compensation: true,
+            normalize_print_exposure: true,
+            y_filter_shift: 0.0,
+            m_filter_shift: 0.0,
+            y_filter_neutral: 55.0,
+            m_filter_neutral: 65.0,
+            c_filter_neutral: 0.0,
+            lens_blur: 0.0,
+            diffusion_filter: DiffusionFilterParams::default(),
+            preflash_exposure: 0.0,
+            preflash_y_filter_shift: 0.0,
+            preflash_m_filter_shift: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScannerParams {
+    #[serde(default)]
+    pub lens_blur: f32,
+    #[serde(default)]
+    pub white_correction: bool,
+    #[serde(default)]
+    pub black_correction: bool,
+    #[serde(default = "default_098")]
+    pub white_level: f32,
+    #[serde(default = "default_001")]
+    pub black_level: f32,
+    #[serde(default = "default_unsharp")]
+    pub unsharp_mask: [f32; 2],
+}
+
+impl Default for ScannerParams {
+    fn default() -> Self {
+        Self {
+            lens_blur: 0.0,
+            white_correction: false,
+            black_correction: false,
+            white_level: 0.98,
+            black_level: 0.01,
+            unsharp_mask: [0.7, 0.7],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrainParams {
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default = "default_true")]
+    pub sublayers_active: bool,
+    // f64 to preserve Python JSON precision through the Poisson/Binomial
+    // RNG pipeline — the f32 truncation of these values shifts the
+    // Poisson lambda by ~5e-8 and produces a different RNG stream.
+    #[serde(default = "default_02_f64")]
+    pub agx_particle_area_um2: f64,
+    #[serde(default = "default_particle_scale_f64")]
+    pub agx_particle_scale: [f64; 3],
+    #[serde(default = "default_particle_scale_layers_f64")]
+    pub agx_particle_scale_layers: [f64; 3],
+    #[serde(default = "default_density_min_f64")]
+    pub density_min: [f64; 3],
+    #[serde(default = "default_uniformity_f64")]
+    pub uniformity: [f64; 3],
+    #[serde(default = "default_065")]
+    pub blur: f32,
+    #[serde(default = "default_one")]
+    pub blur_dye_clouds_um: f32,
+    #[serde(default = "default_micro_structure")]
+    pub micro_structure: [f32; 2],
+    #[serde(default = "default_1i")]
+    pub n_sub_layers: u32,
+    /// One shared noise field across all channels instead of independent
+    /// per-channel RNG streams. Set by the pipeline for B&W films
+    /// (upstream n_channels==1 has a single emulsion); not user-facing.
+    #[serde(default)]
+    pub monochrome: bool,
+}
+
+fn default_02_f64() -> f64 {
+    0.2
+}
+fn default_particle_scale_f64() -> [f64; 3] {
+    [1.6, 1.6, 3.2]
+}
+fn default_particle_scale_layers_f64() -> [f64; 3] {
+    [2.0, 1.0, 0.5]
+}
+fn default_density_min_f64() -> [f64; 3] {
+    [0.03, 0.03, 0.03]
+}
+fn default_uniformity_f64() -> [f64; 3] {
+    [0.97, 0.99, 0.97]
+}
+
+impl GrainParams {
+    /// The settings that the grain model of the CPU uses.
+    pub fn to_model(&self) -> crate::model::grain::Grain {
+        crate::model::grain::Grain {
+            particle_area_um2: self.agx_particle_area_um2,
+            particle_scale: self.agx_particle_scale,
+            density_min: self.density_min,
+            uniformity: self.uniformity,
+            blur: self.blur,
+            n_sub_layers: self.n_sub_layers,
+            monochrome: self.monochrome,
+        }
+    }
+}
+
+impl Default for GrainParams {
+    fn default() -> Self {
+        Self {
+            active: true,
+            sublayers_active: true,
+            agx_particle_area_um2: 0.2,
+            agx_particle_scale: [1.6, 1.6, 3.2],
+            agx_particle_scale_layers: [2.0, 1.0, 0.5],
+            density_min: [0.03, 0.03, 0.03],
+            uniformity: [0.97, 0.99, 0.97],
+            blur: 0.65,
+            blur_dye_clouds_um: 1.0,
+            micro_structure: [0.2, 30.0],
+            n_sub_layers: 1,
+            monochrome: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HalationParams {
+    #[serde(default = "default_true")]
+    pub active: bool,
+    // f64 to match Python's `np.asarray(..., dtype=np.float64)` —
+    // f32 storage truncates ~7 decimals which shifts every sigma/lambda
+    // by ~3e-8, accumulating through Gaussian/exponential kernels.
+    #[serde(default = "default_one_f64")]
+    pub scatter_amount: f64,
+    #[serde(default = "default_one_f64")]
+    pub scatter_spatial_scale: f64,
+    #[serde(default = "default_one_f64")]
+    pub halation_amount: f64,
+    #[serde(default = "default_one_f64")]
+    pub halation_spatial_scale: f64,
+    #[serde(default = "default_scatter_core_f64")]
+    pub scatter_core_um: [f64; 3],
+    #[serde(default = "default_scatter_tail_f64")]
+    pub scatter_tail_um: [f64; 3],
+    #[serde(default = "default_scatter_tail_weight_f64")]
+    pub scatter_tail_weight: [f64; 3],
+    #[serde(default)]
+    pub boost_ev: f32,
+    #[serde(default = "default_03")]
+    pub boost_range: f32,
+    #[serde(default = "default_4")]
+    pub protect_ev: f32,
+    #[serde(default = "default_halation_strength_f64")]
+    pub halation_strength: [f64; 3],
+    #[serde(default = "default_halation_sigma_f64")]
+    pub halation_first_sigma_um: [f64; 3],
+    #[serde(default = "default_3i")]
+    pub halation_n_bounces: u32,
+    #[serde(default = "default_half_f64")]
+    pub halation_bounce_decay: f64,
+    #[serde(default = "default_true")]
+    pub halation_renormalize: bool,
+}
+
+fn default_one_f64() -> f64 {
+    1.0
+}
+fn default_half_f64() -> f64 {
+    0.5
+}
+fn default_scatter_core_f64() -> [f64; 3] {
+    [2.2, 2.0, 1.6]
+}
+fn default_scatter_tail_f64() -> [f64; 3] {
+    [9.3, 9.7, 9.1]
+}
+fn default_scatter_tail_weight_f64() -> [f64; 3] {
+    [0.78, 0.65, 0.67]
+}
+fn default_halation_strength_f64() -> [f64; 3] {
+    [0.05, 0.015, 0.0]
+}
+fn default_halation_sigma_f64() -> [f64; 3] {
+    [65.0, 65.0, 65.0]
+}
+
+impl HalationParams {
+    /// The scatter and halation settings, without the highlight boost.
+    pub fn to_model(&self) -> crate::model::diffusion::Halation {
+        crate::model::diffusion::Halation {
+            scatter_amount: self.scatter_amount,
+            scatter_spatial_scale: self.scatter_spatial_scale,
+            scatter_core_um: self.scatter_core_um,
+            scatter_tail_um: self.scatter_tail_um,
+            scatter_tail_weight: self.scatter_tail_weight,
+            halation_amount: self.halation_amount,
+            halation_spatial_scale: self.halation_spatial_scale,
+            halation_strength: self.halation_strength,
+            halation_first_sigma_um: self.halation_first_sigma_um,
+            halation_n_bounces: self.halation_n_bounces,
+            halation_bounce_decay: self.halation_bounce_decay,
+            halation_renormalize: self.halation_renormalize,
+        }
+    }
+}
+
+impl Default for HalationParams {
+    fn default() -> Self {
+        Self {
+            active: true,
+            scatter_amount: 1.0,
+            scatter_spatial_scale: 1.0,
+            halation_amount: 1.0,
+            halation_spatial_scale: 1.0,
+            scatter_core_um: [2.2, 2.0, 1.6],
+            scatter_tail_um: [9.3, 9.7, 9.1],
+            scatter_tail_weight: [0.78, 0.65, 0.67],
+            boost_ev: 0.0,
+            boost_range: 0.3,
+            protect_ev: 4.0,
+            halation_strength: [0.05, 0.015, 0.0],
+            halation_first_sigma_um: [65.0, 65.0, 65.0],
+            halation_n_bounces: 3,
+            halation_bounce_decay: 0.5,
+            halation_renormalize: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DirCouplersParams {
+    #[serde(default = "default_true")]
+    pub active: bool,
+    // f64 throughout — Python reads these as JSON floats (f64). The
+    // f32 truncation of values like 0.341 (→ 0.3409999907... in f32 vs
+    // 0.341 = 0.34100000000000003 in f64) shifts every coupler weight
+    // and diffusion sigma by ~3e-8 and amplifies through the per-channel
+    // density correction.
+    #[serde(default = "default_one_f64")]
+    pub amount: f64,
+    #[serde(default = "default_one_f64")]
+    pub inhibition_samelayer: f64,
+    #[serde(default = "default_one_f64")]
+    pub inhibition_interlayer: f64,
+    #[serde(default = "default_gamma_same_f64")]
+    pub gamma_samelayer_rgb: [f64; 3],
+    #[serde(default = "default_gamma_r_gb_f64")]
+    pub gamma_interlayer_r_to_gb: [f64; 2],
+    #[serde(default = "default_gamma_g_rb_f64")]
+    pub gamma_interlayer_g_to_rb: [f64; 2],
+    #[serde(default = "default_gamma_b_rg_f64")]
+    pub gamma_interlayer_b_to_rg: [f64; 2],
+    #[serde(default = "default_20_f64")]
+    pub diffusion_size_um: f64,
+    #[serde(default = "default_200_f64")]
+    pub diffusion_tail_um: f64,
+    #[serde(default = "default_006_f64")]
+    pub diffusion_tail_weight: f64,
+}
+
+fn default_gamma_same_f64() -> [f64; 3] {
+    [0.341, 0.324, 0.273]
+}
+fn default_gamma_r_gb_f64() -> [f64; 2] {
+    [0.355, 0.305]
+}
+fn default_gamma_g_rb_f64() -> [f64; 2] {
+    [0.154, 0.358]
+}
+fn default_gamma_b_rg_f64() -> [f64; 2] {
+    [0.171, 0.225]
+}
+fn default_20_f64() -> f64 {
+    20.0
+}
+fn default_200_f64() -> f64 {
+    200.0
+}
+fn default_006_f64() -> f64 {
+    0.06
+}
+
+impl Default for DirCouplersParams {
+    fn default() -> Self {
+        Self {
+            active: true,
+            amount: 1.0,
+            inhibition_samelayer: 1.0,
+            inhibition_interlayer: 1.0,
+            gamma_samelayer_rgb: [0.341, 0.324, 0.273],
+            gamma_interlayer_r_to_gb: [0.355, 0.305],
+            gamma_interlayer_g_to_rb: [0.154, 0.358],
+            gamma_interlayer_b_to_rg: [0.171, 0.225],
+            diffusion_size_um: 20.0,
+            diffusion_tail_um: 200.0,
+            diffusion_tail_weight: 0.06,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GlareParams {
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default = "default_003")]
+    pub percent: f32,
+    #[serde(default = "default_07")]
+    pub roughness: f32,
+    #[serde(default = "default_half")]
+    pub blur: f32,
+}
+
+impl Default for GlareParams {
+    fn default() -> Self {
+        Self {
+            active: true,
+            percent: 0.03,
+            roughness: 0.7,
+            blur: 0.5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilmRenderingParams {
+    #[serde(default = "default_one")]
+    pub density_curve_gamma: f32,
+    /// Development time (minutes) for B&W development-time families —
+    /// forward-port of upstream dev's `chemistry.development_time`. Selects
+    /// the nearest entry of the profile's family; `None` picks the
+    /// floor-middle entry. Ignored by colour profiles.
+    #[serde(default)]
+    pub development_time: Option<f64>,
+    #[serde(default)]
+    pub grain: GrainParams,
+    #[serde(default)]
+    pub halation: HalationParams,
+    #[serde(default)]
+    pub dir_couplers: DirCouplersParams,
+    /// The engine does not use this field, because only a print gets glare.
+    /// It stays here so that old parameter files continue to load.
+    #[serde(default)]
+    pub glare: GlareParams,
+}
+
+impl Default for FilmRenderingParams {
+    fn default() -> Self {
+        Self {
+            density_curve_gamma: 1.0,
+            development_time: None,
+            grain: GrainParams::default(),
+            halation: HalationParams::default(),
+            dir_couplers: DirCouplersParams::default(),
+            glare: GlareParams::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrintRenderingParams {
+    #[serde(default = "default_one")]
+    pub density_curve_gamma: f32,
+    /// Development time (minutes) for B&W print stocks (e.g. kodak_2302) —
+    /// same semantics as `FilmRenderingParams::development_time`.
+    #[serde(default)]
+    pub development_time: Option<f64>,
+    #[serde(default)]
+    pub glare: GlareParams,
+    #[serde(default)]
+    pub density_curves_morph: PrintCurvesMorphParams,
+}
+
+impl Default for PrintRenderingParams {
+    fn default() -> Self {
+        Self {
+            density_curve_gamma: 1.0,
+            development_time: None,
+            glare: GlareParams::default(),
+            density_curves_morph: PrintCurvesMorphParams::default(),
+        }
+    }
+}
+
+/// User-facing controls for the s023 print density-curve morph (see
+/// `crate::print_morph`). Kept in f64 — the morph is a parity-sensitive f64
+/// computation. `active` defaults to `false`, matching upstream 0.3.4 — but
+/// note that (also matching upstream) the print develop always evaluates the
+/// profile's fitted `density_curves_model` when one is present; `active` only
+/// enables the coupled-gamma morphing of that model.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrintCurvesMorphParams {
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default = "default_one_f64")]
+    pub gamma_factor: f64,
+    #[serde(default = "default_one_f64")]
+    pub gamma_factor_fast: f64,
+    #[serde(default = "default_one_f64")]
+    pub gamma_factor_slow: f64,
+    #[serde(default = "default_one_f64")]
+    pub gamma_factor_red: f64,
+    #[serde(default = "default_one_f64")]
+    pub gamma_factor_green: f64,
+    #[serde(default = "default_one_f64")]
+    pub gamma_factor_blue: f64,
+    #[serde(default)]
+    pub developer_exhaustion: f64,
+}
+
+impl Default for PrintCurvesMorphParams {
+    fn default() -> Self {
+        Self {
+            active: false,
+            gamma_factor: 1.0,
+            gamma_factor_fast: 1.0,
+            gamma_factor_slow: 1.0,
+            gamma_factor_red: 1.0,
+            gamma_factor_green: 1.0,
+            gamma_factor_blue: 1.0,
+            developer_exhaustion: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IoParams {
+    #[serde(default = "default_prophoto")]
+    pub input_color_space: String,
+    #[serde(default)]
+    pub input_cctf_decoding: bool,
+    #[serde(default = "default_srgb")]
+    pub output_color_space: String,
+    /// Encode the output with the sRGB curve. This is the only curve that the
+    /// pipeline has, and it is not correct for Adobe RGB. For `Display P3` and
+    /// `Adobe RGB (1998)`, the caller must set this to `false` and encode the image.
+    #[serde(default = "default_true")]
+    pub output_cctf_encoding: bool,
+    #[serde(default)]
+    pub crop: bool,
+    #[serde(default = "default_crop_center")]
+    pub crop_center: [f32; 2],
+    #[serde(default = "default_crop_size")]
+    pub crop_size: [f32; 2],
+    #[serde(default = "default_one")]
+    pub upscale_factor: f32,
+    #[serde(default)]
+    pub scan_film: bool,
+    #[serde(default)]
+    pub output_gamut_compress: OutputGamutCompressParams,
+    #[serde(default)]
+    pub input_gamut_compress: InputGamutCompressParams,
+}
+
+impl Default for IoParams {
+    fn default() -> Self {
+        Self {
+            input_color_space: "ProPhoto RGB".into(),
+            input_cctf_decoding: false,
+            output_color_space: "sRGB".into(),
+            output_cctf_encoding: true,
+            crop: false,
+            crop_center: [0.5, 0.5],
+            crop_size: [0.1, 0.1],
+            upscale_factor: 1.0,
+            scan_film: false,
+            output_gamut_compress: OutputGamutCompressParams::default(),
+            input_gamut_compress: InputGamutCompressParams::default(),
+        }
+    }
+}
+
+/// Input gamut compression config — mirrors upstream `InputGamutCompressSpec`.
+/// Baked into the tc_lut at build time, so the per-pixel path stays
+/// compression-agnostic. `"xy"` (the default, matching upstream 0.3.4) applies
+/// the ACES-RGC-style radial compression toward the spectral locus;
+/// `algorithm = "off"` passes input chromaticities through unchanged.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InputGamutCompressParams {
+    #[serde(default)]
+    pub algorithm: InputGamutAlgorithm,
+    #[serde(default = "default_gamut_knee")]
+    pub knee: [f32; 3],
+}
+
+impl Default for InputGamutCompressParams {
+    fn default() -> Self {
+        Self {
+            algorithm: InputGamutAlgorithm::default(),
+            knee: [0.0, 1.0, 6.0],
+        }
+    }
+}
+
+/// Output gamut compression config — mirrors upstream `OutputGamutCompressSpec`.
+/// `"cam16ucs"` (the default, matching upstream 0.3.4) applies the CAM16-UCS
+/// chroma knee + one-sided lightness roll-off; `"off"` passes RGB through
+/// unchanged.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OutputGamutCompressParams {
+    #[serde(default)]
+    pub algorithm: OutputGamutAlgorithm,
+    #[serde(default = "default_gamut_knee")]
+    pub knee: [f32; 3],
+    #[serde(default = "default_gamut_lightness")]
+    pub lightness_compression: Option<[f32; 3]>,
+}
+
+impl Default for OutputGamutCompressParams {
+    fn default() -> Self {
+        Self {
+            algorithm: OutputGamutAlgorithm::default(),
+            knee: [0.0, 1.0, 6.0],
+            lightness_compression: Some([0.7, 1.0, 2.2]),
+        }
+    }
+}
+
+fn default_gamut_knee() -> [f32; 3] {
+    [0.0, 1.0, 6.0]
+}
+fn default_gamut_lightness() -> Option<[f32; 3]> {
+    Some([0.7, 1.0, 2.2])
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsParams {
+    #[serde(default)]
+    pub rgb_to_raw_method: RgbToRawMethod,
+    #[serde(default = "default_true")]
+    pub apply_hanatos2025_adaptation_window: bool,
+    #[serde(default)]
+    pub apply_hanatos2025_adaptation_surface: bool,
+    #[serde(default)]
+    pub spectral_gaussian_blur: f32,
+    #[serde(default)]
+    pub use_enlarger_lut: bool,
+    #[serde(default)]
+    pub use_scanner_lut: bool,
+    #[serde(default = "default_17")]
+    pub lut_resolution: u32,
+    #[serde(default)]
+    pub use_fast_stats: bool,
+    #[serde(default = "default_640")]
+    pub preview_max_size: u32,
+    #[serde(default)]
+    pub preview_mode: bool,
+    #[serde(default = "default_true")]
+    pub neutral_print_filters_from_database: bool,
+    /// Use CAT16 (instead of CAT02) for the input RGB→tc chromatic adaptation
+    /// that feeds the Hanatos spectral upsampling. Default true matches
+    /// upstream 0.3.4 (`_rgb_to_tc_b` hard-codes CAT16); false restores the
+    /// CAT02 0.3.2 behavior.
+    #[serde(default = "default_true")]
+    pub use_cat16: bool,
+}
+
+impl Default for SettingsParams {
+    fn default() -> Self {
+        Self {
+            rgb_to_raw_method: RgbToRawMethod::default(),
+            apply_hanatos2025_adaptation_window: true,
+            apply_hanatos2025_adaptation_surface: false,
+            spectral_gaussian_blur: 0.0,
+            use_enlarger_lut: false,
+            use_scanner_lut: false,
+            lut_resolution: 17,
+            use_fast_stats: false,
+            preview_max_size: 640,
+            preview_mode: false,
+            neutral_print_filters_from_database: true,
+            use_cat16: true,
+        }
+    }
+}
+
+/// Top-level runtime parameters. Combines all sub-parameter groups.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RuntimeParams {
+    #[serde(default)]
+    pub camera: CameraParams,
+    #[serde(default)]
+    pub enlarger: EnlargerParams,
+    #[serde(default)]
+    pub scanner: ScannerParams,
+    #[serde(default)]
+    pub film_render: FilmRenderingParams,
+    #[serde(default)]
+    pub print_render: PrintRenderingParams,
+    #[serde(default)]
+    pub io: IoParams,
+    #[serde(default)]
+    pub settings: SettingsParams,
+}
+
+impl RuntimeParams {
+    /// Names of the parameters that the engine ignores and whose value is not the default.
+    ///
+    /// The engine accepts these parameters only so that old parameter files continue to load.
+    pub fn ignored_non_default_names(&self) -> Vec<&'static str> {
+        let default = Self::default();
+        [
+            (
+                "camera.filter_uv",
+                self.camera.filter_uv != default.camera.filter_uv,
+            ),
+            (
+                "camera.filter_ir",
+                self.camera.filter_ir != default.camera.filter_ir,
+            ),
+            (
+                "enlarger.lens_blur",
+                self.enlarger.lens_blur != default.enlarger.lens_blur,
+            ),
+            (
+                "film_render.glare",
+                self.film_render.glare != default.film_render.glare,
+            ),
+            (
+                "film_render.grain.sublayers_active",
+                self.film_render.grain.sublayers_active
+                    != default.film_render.grain.sublayers_active,
+            ),
+            (
+                "film_render.grain.agx_particle_scale_layers",
+                self.film_render.grain.agx_particle_scale_layers
+                    != default.film_render.grain.agx_particle_scale_layers,
+            ),
+            (
+                "film_render.grain.blur_dye_clouds_um",
+                self.film_render.grain.blur_dye_clouds_um
+                    != default.film_render.grain.blur_dye_clouds_um,
+            ),
+            (
+                "film_render.grain.micro_structure",
+                self.film_render.grain.micro_structure != default.film_render.grain.micro_structure,
+            ),
+            ("io.crop", self.io.crop != default.io.crop),
+            (
+                "io.crop_center",
+                self.io.crop_center != default.io.crop_center,
+            ),
+            ("io.crop_size", self.io.crop_size != default.io.crop_size),
+            (
+                "settings.apply_hanatos2025_adaptation_surface",
+                self.settings.apply_hanatos2025_adaptation_surface
+                    != default.settings.apply_hanatos2025_adaptation_surface,
+            ),
+            (
+                "settings.spectral_gaussian_blur",
+                self.settings.spectral_gaussian_blur != default.settings.spectral_gaussian_blur,
+            ),
+            (
+                "settings.use_fast_stats",
+                self.settings.use_fast_stats != default.settings.use_fast_stats,
+            ),
+            (
+                "settings.preview_max_size",
+                self.settings.preview_max_size != default.settings.preview_max_size,
+            ),
+            (
+                "settings.preview_mode",
+                self.settings.preview_mode != default.settings.preview_mode,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(name, is_changed)| is_changed.then_some(name))
+        .collect()
+    }
+
+    /// Log one warning if a parameter has a value that the engine ignores.
+    pub(crate) fn warn_about_ignored(&self) {
+        let ignored = self.ignored_non_default_names();
+        if !ignored.is_empty() {
+            tracing::warn!(parameters = ?ignored, "the engine ignores these parameters");
+        }
+    }
+}
+
+// Default value helpers
+fn default_half() -> f32 {
+    0.5
+}
+fn default_one() -> f32 {
+    1.0
+}
+fn default_true() -> bool {
+    true
+}
+fn default_35() -> f32 {
+    35.0
+}
+fn default_filter_uv() -> [f32; 3] {
+    [0.0, 410.0, 8.0]
+}
+fn default_filter_ir() -> [f32; 3] {
+    [0.0, 675.0, 15.0]
+}
+fn default_th_kg3() -> String {
+    "TH-KG3".into()
+}
+fn default_55() -> f32 {
+    55.0
+}
+fn default_65() -> f32 {
+    65.0
+}
+fn default_098() -> f32 {
+    0.98
+}
+fn default_001() -> f32 {
+    0.01
+}
+fn default_unsharp() -> [f32; 2] {
+    [0.7, 0.7]
+}
+fn default_065() -> f32 {
+    0.65
+}
+fn default_micro_structure() -> [f32; 2] {
+    [0.2, 30.0]
+}
+fn default_1i() -> u32 {
+    1
+}
+fn default_03() -> f32 {
+    0.3
+}
+fn default_4() -> f32 {
+    4.0
+}
+fn default_3i() -> u32 {
+    3
+}
+fn default_003() -> f32 {
+    0.03
+}
+fn default_07() -> f32 {
+    0.7
+}
+fn default_prophoto() -> String {
+    "ProPhoto RGB".into()
+}
+fn default_srgb() -> String {
+    "sRGB".into()
+}
+fn default_crop_center() -> [f32; 2] {
+    [0.5, 0.5]
+}
+fn default_crop_size() -> [f32; 2] {
+    [0.1, 0.1]
+}
+fn default_17() -> u32 {
+    17
+}
+fn default_640() -> u32 {
+    640
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_changed_ignored_parameters_are_listed() {
+        assert!(
+            RuntimeParams::default()
+                .ignored_non_default_names()
+                .is_empty()
+        );
+
+        let changed: RuntimeParams =
+            serde_json::from_str(r#"{"settings":{"preview_mode":true}}"#).unwrap();
+        assert_eq!(
+            changed.ignored_non_default_names(),
+            ["settings.preview_mode"]
+        );
+    }
+
+    /// Load each name through `field_json`, and compare it with the enum. Then make sure
+    /// that the error for an unknown name shows this name and each permitted name.
+    fn assert_names_load<T: PartialEq + std::fmt::Debug + std::fmt::Display>(
+        names: &[&str],
+        all: &[T],
+        field_json: impl Fn(&str) -> String,
+        read: impl Fn(&RuntimeParams) -> T,
+    ) {
+        let loaded: Vec<T> = names
+            .iter()
+            .map(|name| read(&serde_json::from_str(&field_json(name)).unwrap()))
+            .collect();
+        assert_eq!(loaded, all);
+        let displayed: Vec<String> = all.iter().map(ToString::to_string).collect();
+        assert_eq!(displayed, names);
+
+        let error = serde_json::from_str::<RuntimeParams>(&field_json("bogus"))
+            .unwrap_err()
+            .to_string();
+        for name in names.iter().chain(&["bogus"]) {
+            assert!(error.contains(&format!("`{name}`")), "{name}: {error}");
+        }
+        // The error lists all variants, so this finds a variant that `ALL` does not have.
+        assert_eq!(error.matches('`').count(), 2 * (names.len() + 1), "{error}");
+    }
+
+    #[test]
+    fn auto_exposure_methods_keep_their_json_names() {
+        assert_names_load(
+            &[
+                "average",
+                "median",
+                "center_weighted",
+                "partial",
+                "matrix",
+                "multi_zone",
+                "highlight_weighted",
+            ],
+            &AutoExposureMethod::ALL,
+            |name| format!(r#"{{"camera":{{"auto_exposure_method":"{name}"}}}}"#),
+            |params| params.camera.auto_exposure_method,
+        );
+    }
+
+    #[test]
+    fn rgb_to_raw_methods_keep_their_json_names() {
+        assert_names_load(
+            &["hanatos2025", "arctic2026alpha02", "mallett2019"],
+            &RgbToRawMethod::ALL,
+            |name| format!(r#"{{"settings":{{"rgb_to_raw_method":"{name}"}}}}"#),
+            |params| params.settings.rgb_to_raw_method,
+        );
+    }
+
+    #[test]
+    fn diffusion_filter_families_keep_their_json_names() {
+        assert_names_load(
+            &["black_pro_mist", "glimmerglass", "pro_mist", "cinebloom"],
+            &DiffusionFilterFamily::ALL,
+            |name| format!(r#"{{"camera":{{"diffusion_filter":{{"filter_family":"{name}"}}}}}}"#),
+            |params| params.camera.diffusion_filter.filter_family,
+        );
+    }
+
+    #[test]
+    fn input_gamut_algorithms_keep_their_json_names() {
+        assert_names_load(
+            &["off", "xy"],
+            &InputGamutAlgorithm::ALL,
+            |name| format!(r#"{{"io":{{"input_gamut_compress":{{"algorithm":"{name}"}}}}}}"#),
+            |params| params.io.input_gamut_compress.algorithm,
+        );
+    }
+
+    #[test]
+    fn output_gamut_algorithms_keep_their_json_names() {
+        assert_names_load(
+            &["off", "oklch", "oklrab", "cam16ucs", "aces_rgc"],
+            &OutputGamutAlgorithm::ALL,
+            |name| format!(r#"{{"io":{{"output_gamut_compress":{{"algorithm":"{name}"}}}}}}"#),
+            |params| params.io.output_gamut_compress.algorithm,
+        );
+    }
+
+    /// An omitted field must have the same default as before the enums.
+    #[test]
+    fn omitted_settings_have_the_default_names() {
+        let json = r#"{"camera":{"diffusion_filter":{}},"settings":{},
+            "io":{"input_gamut_compress":{},"output_gamut_compress":{}}}"#;
+        let params: RuntimeParams = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            [
+                params.camera.auto_exposure_method.to_string(),
+                params.camera.diffusion_filter.filter_family.to_string(),
+                params.settings.rgb_to_raw_method.to_string(),
+                params.io.input_gamut_compress.algorithm.to_string(),
+                params.io.output_gamut_compress.algorithm.to_string(),
+            ],
+            [
+                "center_weighted",
+                "black_pro_mist",
+                "hanatos2025",
+                "xy",
+                "cam16ucs"
+            ]
+        );
+    }
+}

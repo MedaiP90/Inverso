@@ -1,12 +1,12 @@
 //! Access to the simulation engine.
 
 use inverso_core::image::LinearImage;
-use spektrafilm_core::data_source::EmbeddedSource;
-use spektrafilm_core::params::RuntimeParams;
-use spektrafilm_core::pipeline::Pipeline;
-use spektrafilm_core::profile::{Profile, load_profile_from};
-use spektrafilm_gpu::cpu_backend::CpuBackend;
-use spektrafilm_math::image::ImageBuf;
+use inverso_film_engine::backend::cpu_backend::CpuBackend;
+use inverso_film_engine::data_source::EmbeddedSource;
+use inverso_film_engine::math::image::ImageBuf;
+use inverso_film_engine::params::RuntimeParams;
+use inverso_film_engine::pipeline::Pipeline;
+use inverso_film_engine::profile::{Profile, load_profile_from};
 
 use crate::{Film, Paper, PrintError};
 
@@ -39,7 +39,7 @@ fn load_profile(stock: &str) -> Result<Profile, PrintError> {
     load_profile_from(&EmbeddedSource, stock).map_err(engine_error)
 }
 
-fn engine_error(error: spektrafilm_core::Error) -> PrintError {
+fn engine_error(error: inverso_film_engine::Error) -> PrintError {
     PrintError::Engine(Box::new(error))
 }
 

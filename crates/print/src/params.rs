@@ -1,7 +1,7 @@
 //! The parameters of the simulation engine. No other code sets them.
 
 use inverso_core::{OutputColorSpace, PrintSettings};
-use spektrafilm_core::params::RuntimeParams;
+use inverso_film_engine::params::RuntimeParams;
 
 use crate::{Effects, OutputPath, PrintError, PrintOutput};
 
