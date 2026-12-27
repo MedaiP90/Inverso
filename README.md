@@ -271,6 +271,7 @@ Exit codes: `0` all frames converted, `1` some frames failed or were cancelled (
 - The grain is random. It has the same strength on the GPU and on the CPU, but another pattern. Thus the same session can have a different grain pattern on another computer.
 - The exported files have no GPS position, so that a published photo does not show a private place.
 - The largest print has 100 megapixels after the crop.
+- Prints of CR3 files do not keep the description and the 35 mm focal length of the photo.
 - On Windows, the driver can stop a very slow GPU. Then the CPU makes the photo, and the app shows a message.
 
 ### Time and memory of a digital print

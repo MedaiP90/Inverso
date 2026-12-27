@@ -107,7 +107,7 @@ The CPU needs about 14 s for 24 MP (D-261). An export of 24 MP takes 17 to 20 s 
 | 4 | M13-04 | Export, CLI, and "Preview effects" use the GPU setting |
 | 5 | M12-12 | Credits, documentation, and `v1.2.0-beta.1` |
 | 6 | M13-05 | Less GPU memory, split submission, cancel during a GPU render |
-| 7 | M13-06 | Final release `v1.2.0` |
+| 7 | M13-06 | `v1.2.0-beta.2`, then the final release `v1.2.0` |
 
 ---
 
