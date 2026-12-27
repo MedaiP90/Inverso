@@ -1,31 +1,6 @@
-/// H-D (Hurter-Driffield) characteristic curve interpolation.
-///
-/// Maps log exposure → density for each CMY channel using the
-/// per-profile density curve tables.
+//! Minimum and maximum of the H-D (Hurter-Driffield) density curves.
+
 use std::ops::Sub;
-
-use crate::math::image::ImageBuf;
-use crate::math::interp;
-
-/// Interpolate density for a full image, in f64.
-///
-/// Port of Python `interpolate_exposure_to_density`.
-pub fn interpolate_exposure_to_density_f64(
-    log_raw: &ImageBuf,
-    density_curves: &[[f64; 3]],
-    log_exposure: &[f64],
-    gamma_factor: f64,
-) -> ImageBuf {
-    if (gamma_factor - 1.0).abs() < 1e-12 {
-        interp::fast_interp_image_f64(log_raw, log_exposure, density_curves)
-    } else {
-        let x_axes: Vec<[f64; 3]> = log_exposure
-            .iter()
-            .map(|&le| [le / gamma_factor, le / gamma_factor, le / gamma_factor])
-            .collect();
-        interp::fast_interp_image_perchannel_f64(log_raw, &x_axes, density_curves)
-    }
-}
 
 /// Normalize density curves by subtracting the per-channel minimum.
 pub fn normalize_density_curves<T>(curves: &[[T; 3]]) -> Vec<[T; 3]>

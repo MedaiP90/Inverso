@@ -9,7 +9,6 @@ use std::path::Path;
 use inverso_film_engine::backend::cpu_backend::CpuBackend;
 use inverso_film_engine::data_source::{DataSource, EmbeddedSource};
 use inverso_film_engine::math::image::ImageBuf;
-use inverso_film_engine::math::precision::{from_f32, to_f64};
 use inverso_film_engine::params::RuntimeParams;
 use inverso_film_engine::pipeline::Pipeline;
 use inverso_film_engine::profile::{Profile, load_profile_from};
@@ -37,7 +36,7 @@ fn max_difference(actual: &ImageBuf, expected: &ImageBuf) -> f64 {
         .data
         .iter()
         .zip(&expected.data)
-        .map(|(a, b)| (to_f64(*a) - to_f64(*b)).abs() * 255.0)
+        .map(|(a, b)| (f64::from(*a) - f64::from(*b)).abs() * 255.0)
         .map(|level| if level.is_nan() { f64::INFINITY } else { level })
         .fold(0.0, f64::max)
 }
@@ -51,7 +50,7 @@ fn read_image(file_name: &str) -> ImageBuf {
         .as_chunks()
         .0
         .iter()
-        .map(|value| from_f32(f32::from_le_bytes(*value)))
+        .map(|value| f32::from_le_bytes(*value))
         .collect();
     ImageBuf::from_data(WIDTH, HEIGHT, data)
 }
@@ -75,17 +74,13 @@ fn reference_params(film: &Profile, output_space: &str) -> RuntimeParams {
     let mut params = RuntimeParams::default();
     params.io.scan_film = film.info.target_print.is_none();
     params.io.input_color_space = "sRGB".into();
-    params.io.input_cctf_decoding = false;
     params.io.output_color_space = output_space.into();
     params.io.output_cctf_encoding = false;
-    params.camera.auto_exposure = false;
     params.camera.lens_blur_um = 0.0;
-    params.enlarger.lens_blur = 0.0;
     params.scanner.lens_blur = 0.0;
     params.scanner.unsharp_mask = [0.0, 0.0];
     params.film_render.grain.active = false;
     params.film_render.halation.active = false;
-    params.film_render.glare.active = false;
     params.print_render.glare.active = false;
     // A size of 0 also disables the exponential tail of the coupler blur.
     params.film_render.dir_couplers.diffusion_size_um = 0.0;

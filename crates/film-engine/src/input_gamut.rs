@@ -12,7 +12,7 @@ use crate::math::spectral::{self, CMF_X_F64, CMF_Y_F64, CMF_Z_F64, TcLut};
 
 use crate::Error;
 use crate::gamut_compression::reinhard_knee;
-use crate::params::{InputGamutAlgorithm, InputGamutCompressParams};
+use crate::params::InputGamutCompressParams;
 
 /// CIE 1931 2° visible spectral locus as a closed xy polygon, sampled at 5 nm
 /// from 380 to 700 nm (65 vertices + the first repeated). Mirrors upstream
@@ -82,22 +82,16 @@ fn compress_xy_radial(
     ]
 }
 
-/// Configured input gamut compressor. `build` makes it from the parameters;
-/// `is_active` reports whether a non-identity remap will be applied.
+/// Configured input gamut compressor.
 pub struct InputGamutCompress {
-    active: bool,
     knee: (f64, f64, f64),
     locus: Vec<[f64; 2]>,
 }
 
 impl InputGamutCompress {
-    /// Make the compressor for `algorithm`. The knee is validated as in upstream
+    /// Make the compressor. The knee is validated as in upstream
     /// `InputGamutCompressSpec.__post_init__`.
-    pub fn build(algorithm: InputGamutAlgorithm, knee: [f32; 3]) -> Result<Self, Error> {
-        let active = match algorithm {
-            InputGamutAlgorithm::Off => false,
-            InputGamutAlgorithm::Xy => true,
-        };
+    pub fn build(knee: [f32; 3]) -> Result<Self, Error> {
         let [threshold, limit, power] = knee;
         if !(0.0..1.0).contains(&threshold) {
             return Err(Error::InvalidGamutKnee {
@@ -116,18 +110,9 @@ impl InputGamutCompress {
             }
         }
         Ok(Self {
-            active,
             knee: (threshold as f64, limit as f64, power as f64),
-            locus: if active {
-                spectral_locus_xy()
-            } else {
-                Vec::new()
-            },
+            locus: spectral_locus_xy(),
         })
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.active
     }
 
     /// Bake the compression into a freshly resampled copy of `lut`. For each
@@ -135,11 +120,8 @@ impl InputGamutCompress {
     /// and bilinearly sample the original LUT there (clamp-to-edge boundary,
     /// matching `scipy.ndimage.map_coordinates(order=1, mode="nearest")`).
     /// `ref_xy` is the film reference illuminant chromaticity — the
-    /// compression's achromatic axis. Returns `lut` unchanged when inactive.
+    /// compression's achromatic axis.
     pub fn remap(&self, lut: &TcLut, ref_xy: [f64; 2]) -> TcLut {
-        if !self.active {
-            return lut.clone();
-        }
         let size = lut.size;
         let ch = lut.channels;
         let inv = 1.0 / (size as f64 - 1.0);
@@ -198,22 +180,19 @@ fn bilinear_sample(lut: &TcLut, ci: f64, cj: f64) -> [f64; 3] {
 }
 
 /// Bake the input gamut compression into `tc_lut`, around the white point of
-/// `illuminant`. Returns `tc_lut` unchanged if the compression is off.
+/// `illuminant`.
 ///
 /// # Errors
 ///
 /// Returns an error if the knee is not valid.
 pub(crate) fn compress_tc_lut(
-    tc_lut: TcLut,
+    tc_lut: &TcLut,
     params: &InputGamutCompressParams,
     illuminant: &[f32],
 ) -> Result<TcLut, Error> {
-    let input_gamut = InputGamutCompress::build(params.algorithm, params.knee)?;
-    if !input_gamut.is_active() {
-        return Ok(tc_lut);
-    }
+    let input_gamut = InputGamutCompress::build(params.knee)?;
     let (white_x, white_y) = spectral::illuminant_to_xy(illuminant);
-    Ok(input_gamut.remap(&tc_lut, [white_x, white_y]))
+    Ok(input_gamut.remap(tc_lut, [white_x, white_y]))
 }
 
 #[cfg(test)]
@@ -245,7 +224,7 @@ mod tests {
     /// mode="nearest")`.
     #[test]
     fn remap_matches_python_reference() {
-        let spec = InputGamutCompress::build(InputGamutAlgorithm::Xy, [0.0, 1.0, 6.0]).unwrap();
+        let spec = InputGamutCompress::build([0.0, 1.0, 6.0]).unwrap();
         let lut = synthetic_lut(64);
         let out = spec.remap(&lut, [0.3127, 0.3290]);
 
@@ -277,16 +256,6 @@ mod tests {
         );
     }
 
-    /// An inactive ("off") compressor returns the LUT unchanged.
-    #[test]
-    fn off_is_identity() {
-        let spec = InputGamutCompress::build(InputGamutAlgorithm::Off, [0.0, 1.0, 6.0]).unwrap();
-        assert!(!spec.is_active());
-        let lut = synthetic_lut(16);
-        let out = spec.remap(&lut, [0.3127, 0.3290]);
-        assert_eq!(out.data, lut.data);
-    }
-
     #[test]
     fn invalid_knee_gives_an_error_with_its_name_and_value() {
         for (knee, invalid_name, invalid_value) in [
@@ -294,7 +263,7 @@ mod tests {
             ([0.0, 0.0, 6.0], "limit", 0.0),
             ([0.0, 1.0, -2.0], "power", -2.0),
         ] {
-            let error = InputGamutCompress::build(InputGamutAlgorithm::Xy, knee)
+            let error = InputGamutCompress::build(knee)
                 .err()
                 .expect("the knee is invalid");
             assert!(

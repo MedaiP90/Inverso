@@ -1,7 +1,6 @@
 use crate::math::gemm::{Transpose, dgemm};
 use crate::math::image::ImageBuf;
 use crate::math::matrix::matrix_vector_product;
-use crate::math::precision::from_f64;
 use crate::math::spectral;
 use rayon::prelude::*;
 
@@ -49,8 +48,6 @@ fn spectral_to_proj_tiled(
     let n_wl = channel_density.len().min(illuminant.len()).min(proj.len());
     let has_base = !base_density.is_empty() && base_density.len() >= n_wl;
     let n_pix = density_cmy.pixel_count();
-    // Promote to f64 directly. A step through f32 (`to_f32(v) as f64`) loses
-    // precision when Scalar is f64.
     let density_f64: Vec<f64> = density_cmy.data.par_iter().map(|&v| v as f64).collect();
     let cd_flat = channel_density[..n_wl].as_flattened();
     let proj_flat = proj[..n_wl].as_flattened();
@@ -222,7 +219,7 @@ pub fn scan_spectral_cpu(density_cmy: &ImageBuf, scan: &SpectralScan<'_>) -> Ima
     rgb.data
         .par_iter_mut()
         .zip(rgb_flat.par_iter())
-        .for_each(|(dst, &src)| *dst = from_f64(src));
+        .for_each(|(dst, &src)| *dst = src as f32);
     rgb
 }
 
@@ -246,11 +243,7 @@ pub fn print_spectral_cpu(density_cmy: &ImageBuf, exposure: &PrintExposure<'_>) 
         exposure.sensitivity,
     );
 
-    // Apply normalization, add the constant preflash exposure, then
-    // log10(max(., 0) + 1e-10), in parallel. Preflash is a per-channel
-    // constant broadcast over every pixel (Python `raw += preflash`); adding
-    // it here — before the inner log10 — bakes it into LUT nodes when this
-    // path generates a print LUT, matching upstream `_film_cmy_to_print_log_raw`.
+    // Apply normalization, then log10(max(., 0) + 1e-10), in parallel.
     let mut output = ImageBuf::new(density_cmy.width, density_cmy.height);
     output
         .data
@@ -258,28 +251,9 @@ pub fn print_spectral_cpu(density_cmy: &ImageBuf, exposure: &PrintExposure<'_>) 
         .zip(raw_flat.par_chunks_exact(3))
         .for_each(|(dst, src)| {
             for c in 0..3 {
-                let v = src[c] * exposure.normalization_factor + exposure.preflash[c];
-                dst[c] = from_f64((v.max(0.0) + 1e-10).log10());
+                let v = src[c] * exposure.normalization_factor;
+                dst[c] = ((v.max(0.0) + 1e-10).log10()) as f32;
             }
         });
     output
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::math::precision::{srgb_decode, srgb_encode};
-
-    #[test]
-    fn test_srgb_roundtrip() {
-        for &v in &[0.0_f64, 0.001, 0.01, 0.1, 0.5, 0.9, 1.0] {
-            let s = from_f64(v);
-            let encoded = srgb_encode(s);
-            let decoded = srgb_decode(encoded);
-            assert!(
-                (s - decoded).abs() < from_f64(1e-5),
-                "roundtrip failed for {v}: got {decoded}"
-            );
-        }
-    }
 }

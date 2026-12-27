@@ -3,7 +3,6 @@
 
 use crate::math::image::ImageBuf;
 use crate::math::pchip3d::{PreparedPchip3d, pchip_interp};
-use crate::math::precision::from_f64;
 
 /// The CMY values that the table covers, for each channel.
 #[derive(Clone, Copy)]
@@ -36,9 +35,9 @@ pub(super) fn build_lut_grid(range: &LutRange) -> ImageBuf {
                 let x_b = min[2] + (max[2] - min[2]) * (k as f64) / step_inv;
                 let row = i * steps + j;
                 let base = (row * steps + k) * 3;
-                grid.data[base] = from_f64(x_r);
-                grid.data[base + 1] = from_f64(x_g);
-                grid.data[base + 2] = from_f64(x_b);
+                grid.data[base] = x_r as f32;
+                grid.data[base + 1] = x_g as f32;
+                grid.data[base + 2] = x_b as f32;
             }
         }
     }

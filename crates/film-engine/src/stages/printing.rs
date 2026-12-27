@@ -2,7 +2,6 @@ use crate::backend::{ComputeBackend, PrintExposure, SpectralDensity};
 use crate::math::exp10::exp10_inplace;
 use crate::math::image::ImageBuf;
 use crate::math::pchip3d::prepare_pchip_3d;
-use crate::math::precision::from_f64;
 use crate::model::density_curves::max_density;
 /// Printing stage: enlarge the film negative onto virtual paper.
 ///
@@ -12,7 +11,6 @@ use rayon::prelude::*;
 use crate::params::RuntimeParams;
 use crate::profile::Profile;
 use crate::stages::cmy_lut::{LutRange, apply_pchip_lut, build_lut_grid};
-use crate::stages::filming::pixel_size_um;
 
 /// What the printing stage needs, in addition to the film density and the backend.
 #[derive(Clone, Copy)]
@@ -24,11 +22,6 @@ pub struct PrintInputs<'a> {
     pub print_illuminant: &'a [f64],
     /// Calibrated factor that gives a gray card the correct exposure.
     pub exposure_factor: f64,
-    /// Constant exposure of the enlarger preflash. `[0; 3]` is off.
-    pub preflash: [f64; 3],
-    /// Exposure factor of the scanner correction for B&W and prints. 1.0 is
-    /// no correction.
-    pub exposure_correction: f64,
 }
 
 /// Run `print_spectral` on a `steps³` grid of CMY inputs that covers
@@ -41,9 +34,7 @@ fn print_spectral_via_lut(
     backend: &dyn ComputeBackend,
 ) -> ImageBuf {
     let lut_image = backend.print_spectral(&build_lut_grid(range), exposure);
-    // Convert Scalar storage to f64 — no-op cast in precision-f64 mode,
-    // a widening in f32 mode. The PCHIP slopes are computed in f64
-    // regardless to match Python's f64 LUT type.
+    // The PCHIP slopes are computed in f64 to match Python's f64 LUT type.
     let lut_f64: Vec<f64> = lut_image.data.iter().map(|&v| v as f64).collect();
     let prepared = prepare_pchip_3d(lut_f64, range.steps);
     apply_pchip_lut(cmy_film, &prepared, range, |raw| raw)
@@ -76,9 +67,8 @@ fn enlarger_lut_range(film: &Profile, params: &RuntimeParams) -> LutRange {
 ///
 /// Mirrors Python's `printing.expose` *exactly*, including the
 /// double-log roundtrip:
-///   log_raw_print = log10(max(raw_p * factor_midgray + preflash, 0) + 1e-10)
-///   raw           = 10^log_raw_print * print_exposure * bw_correction
-///   raw           = apply_diffusion_filter_um(raw, ...)   // no-op when inactive
+///   log_raw_print = log10(max(raw_p * factor_midgray, 0) + 1e-10)
+///   raw           = 10^log_raw_print * print_exposure
 ///   return         log10(max(raw, 0) + 1e-10)
 /// The +1e-10 floor is applied at *both* log10s — collapsing them to a
 /// single log10 of `max(raw_p * factor_midgray * print_exposure, 0) + 1e-10`
@@ -92,21 +82,12 @@ pub fn expose_calibrated(
     inputs: &PrintInputs<'_>,
     backend: &dyn ComputeBackend,
 ) -> ImageBuf {
-    let params = inputs.params;
     let mut raw = integrate_print_exposure(cmy_film, inputs, backend);
 
-    // With print_exposure=1 and no correction the operations still matter
+    // With print_exposure=1 the operations still matter
     // because of the floor-and-add roundtrip noise.
-    if params.enlarger.diffusion_filter.active {
-        // The filter operates on the *linear* print raw (Python:
-        // raw = 10^log_raw_print * print_exposure * bw; raw = diffusion(raw); log10).
-        scale_print_exposure(&mut raw, inputs, |linear| linear);
-        diffuse_print_exposure(&raw, params, backend)
-    } else {
-        // One pass does 10^x → ×exposure → log10.
-        scale_print_exposure(&mut raw, inputs, floor_log10);
-        raw
-    }
+    scale_print_exposure(&mut raw, inputs);
+    raw
 }
 
 /// `log10(max(value, 0) + 1e-10)`, as in Python.
@@ -137,7 +118,6 @@ fn integrate_print_exposure(
         illuminant: inputs.print_illuminant,
         sensitivity: &inputs.print.sensitivity_f64(),
         normalization_factor: inputs.exposure_factor,
-        preflash: inputs.preflash,
     };
     if params.settings.use_enlarger_lut {
         let range = enlarger_lut_range(film, params);
@@ -147,56 +127,28 @@ fn integrate_print_exposure(
     }
 }
 
-/// Calculate `convert(10^log_raw * print_exposure * correction)` for each value.
+/// Calculate `floor_log10(10^log_raw * print_exposure)` for each value.
 ///
 /// Calculate `10^x` for a chunk in an f64 buffer, then walk the buffer
 /// once for the other operations. `exp10_inplace` is much faster
 /// than `f64::powf` for each element.
-fn scale_print_exposure(
-    log_raw: &mut ImageBuf,
-    inputs: &PrintInputs<'_>,
-    convert: impl Fn(f64) -> f64 + Sync,
-) {
+fn scale_print_exposure(log_raw: &mut ImageBuf, inputs: &PrintInputs<'_>) {
     const BLOCK: usize = 1 << 16;
     let print_exposure = inputs.params.enlarger.print_exposure as f64;
-    // Python applies the correction as a second in-place multiply after
-    // print_exposure, so we keep the two multiplies separate (left-to-right)
-    // rather than pre-combining the scalars.
-    let correction = inputs.exposure_correction;
     log_raw.data.par_chunks_mut(BLOCK).for_each(|chunk| {
         let mut linear: Vec<f64> = chunk.iter().map(|&v| v as f64).collect();
         exp10_inplace(&mut linear);
         for (out, &raw) in chunk.iter_mut().zip(&linear) {
-            *out = from_f64(convert(raw * print_exposure * correction));
+            *out = floor_log10(raw * print_exposure) as f32;
         }
     });
 }
 
-/// Apply the diffusion filter of the enlarger to the linear exposure, then log10.
-fn diffuse_print_exposure(
-    linear: &ImageBuf,
-    params: &RuntimeParams,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
-    let pix_um = pixel_size_um(params.camera.film_format_mm, linear.width, linear.height);
-    let mut raw = crate::model::diffusion::apply_diffusion_filter(
-        linear,
-        &params.enlarger.diffusion_filter.to_model(),
-        pix_um as f64,
-        backend,
-    );
-    raw.data
-        .par_iter_mut()
-        .for_each(|v| *v = from_f64(floor_log10(*v as f64)));
-    raw
-}
-
 /// Select the print density curves and the gamma that goes with them.
 ///
-/// Mirrors Python `develop_print_morph`: when the profile carries a fitted
-/// `density_curves_model`, the print density curves always come from
-/// evaluating it (identity evaluation when the morph is inactive, the s023
-/// coupled-gamma morph when active), interpolated at gamma 1. Upstream
+/// Mirrors Python `develop_print_morph` with an inactive morph: when the
+/// profile carries a fitted `density_curves_model`, the print density curves
+/// always come from evaluating it, interpolated at gamma 1. Upstream
 /// 0.3.4 has no stored-curve print path at all; the fallback covers
 /// model-less custom profiles and evaluation errors. It uses the RAW
 /// (un-normalized) curves, with no nanmin subtraction.
@@ -206,12 +158,8 @@ pub(crate) fn print_density_curves(
     log_exposure: &[f64],
 ) -> (Vec<[f64; 3]>, f64) {
     if let Some(model) = print.data.density_curves_model.as_ref() {
-        match crate::print_morph::morph_density_curves(
-            log_exposure,
-            model,
-            &params.print_render.density_curves_morph,
-            print.is_positive(),
-        ) {
+        match crate::print_curves::evaluate_density_curves(log_exposure, model, print.is_positive())
+        {
             Ok(curves) => return (curves, 1.0),
             Err(e) => {
                 tracing::error!(error = %e, "print-curve model eval failed; using stored curves")
@@ -243,30 +191,4 @@ pub fn process_with_calibration(
 ) -> ImageBuf {
     let log_raw = expose_calibrated(cmy_film, inputs, backend);
     develop(&log_raw, inputs.print, inputs.params, backend)
-}
-
-pub(crate) fn compute_single_pixel_raw(
-    density_cmy: &[f64; 3],
-    channel_density: &[[f64; 3]],
-    base_density: &[f64],
-    has_base: bool,
-    n_wl: usize,
-    illuminant: &[f64],
-    sensitivity: &[[f64; 3]],
-) -> [f64; 3] {
-    let mut raw = [0.0f64; 3];
-    for wl in 0..n_wl {
-        let mut d = density_cmy[0] * channel_density[wl][0]
-            + density_cmy[1] * channel_density[wl][1]
-            + density_cmy[2] * channel_density[wl][2];
-        if has_base && wl < base_density.len() {
-            d += base_density[wl];
-        }
-        let t = 10.0f64.powf(-d) * illuminant[wl];
-        let light = if t.is_nan() { 0.0 } else { t };
-        for c in 0..3 {
-            raw[c] += light * sensitivity[wl][c];
-        }
-    }
-    raw
 }

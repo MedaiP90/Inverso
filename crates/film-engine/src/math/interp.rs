@@ -1,5 +1,4 @@
 use crate::math::image::ImageBuf;
-use crate::math::precision::{Scalar, from_f64};
 /// Fast 1D linear interpolation with binary search.
 ///
 /// Port of Python `fast_interp.py`. Supports both common x-axis (same for all channels)
@@ -35,28 +34,6 @@ pub fn interp_1d(x: &[f32], y: &[f32], xq: f32) -> f32 {
     y[i] + t * (y[i + 1] - y[i])
 }
 
-/// `numpy.interp` for one value: clamped piecewise-linear interpolation. `x`
-/// must be sorted and must not be empty.
-///
-/// This is not the f64 version of `interp_1d`. At a point of the table, it uses
-/// the segment before the point, so the last bit of a result can be different.
-pub fn interp_clamped(x: &[f64], y: &[f64], xq: f64) -> f64 {
-    let last = x.len() - 1;
-    if xq <= x[0] {
-        return y[0];
-    }
-    if xq >= x[last] {
-        return y[last];
-    }
-    for i in 1..x.len() {
-        if xq <= x[i] {
-            let t = (xq - x[i - 1]) / (x[i] - x[i - 1]);
-            return y[i - 1] + t * (y[i] - y[i - 1]);
-        }
-    }
-    y[last]
-}
-
 /// Fast image interpolation: for each pixel, look up each channel in a table
 /// with one x-axis for the three channels.
 ///
@@ -79,22 +56,22 @@ pub fn fast_interp_image_perchannel_f64(
     let k = x_axes.len();
     assert_eq!(y_vals.len(), k);
 
-    let xax: Vec<[Scalar; 3]> = x_axes
+    let xax: Vec<[f32; 3]> = x_axes
         .iter()
-        .map(|r| [from_f64(r[0]), from_f64(r[1]), from_f64(r[2])])
+        .map(|r| [r[0] as f32, r[1] as f32, r[2] as f32])
         .collect();
-    let ya: Vec<[Scalar; 3]> = y_vals
+    let ya: Vec<[f32; 3]> = y_vals
         .iter()
-        .map(|r| [from_f64(r[0]), from_f64(r[1]), from_f64(r[2])])
+        .map(|r| [r[0] as f32, r[1] as f32, r[2] as f32])
         .collect();
-    let per_chan_axes: [Vec<Scalar>; 3] = [
+    let per_chan_axes: [Vec<f32>; 3] = [
         xax.iter().map(|r| r[0]).collect(),
         xax.iter().map(|r| r[1]).collect(),
         xax.iter().map(|r| r[2]).collect(),
     ];
-    let inv_dx: Vec<[Scalar; 3]> = (0..k - 1)
+    let inv_dx: Vec<[f32; 3]> = (0..k - 1)
         .map(|i| {
-            let mut id = [Scalar::default(); 3];
+            let mut id = [0.0f32; 3];
             for c in 0..3 {
                 let dx = xax[i + 1][c] - xax[i][c];
                 id[c] = if dx != 0.0 { 1.0 / dx } else { 0.0 };
@@ -165,34 +142,14 @@ mod tests {
     }
 
     #[test]
-    fn interp_clamped_interpolates_and_clamps() {
-        let x = [0.0, 1.0, 3.0];
-        let y = [5.0, 15.0, 35.0];
-        let results = [-1.0, 0.5, 1.0, 2.0, 4.0].map(|xq| interp_clamped(&x, &y, xq));
-        assert_eq!(results, [5.0, 10.0, 15.0, 25.0, 35.0]);
-    }
-
-    #[test]
     fn test_fast_interp_image_f64() {
-        use crate::math::precision::from_f64;
         let x_axis = vec![0.0_f64, 0.5, 1.0];
         let y_vals = vec![[0.0_f64, 0.0, 0.0], [5.0, 10.0, 15.0], [10.0, 20.0, 30.0]];
-        let img = ImageBuf::from_data(
-            2,
-            1,
-            vec![
-                from_f64(0.25),
-                from_f64(0.25),
-                from_f64(0.25),
-                from_f64(0.75),
-                from_f64(0.75),
-                from_f64(0.75),
-            ],
-        );
+        let img = ImageBuf::from_data(2, 1, vec![0.25, 0.25, 0.25, 0.75, 0.75, 0.75]);
         let out = fast_interp_image_f64(&img, &x_axis, &y_vals);
         let p0 = out.get(0, 0);
-        assert!((p0[0] - from_f64(2.5)).abs() < from_f64(1e-4));
-        assert!((p0[1] - from_f64(5.0)).abs() < from_f64(1e-4));
-        assert!((p0[2] - from_f64(7.5)).abs() < from_f64(1e-4));
+        assert!((p0[0] - 2.5).abs() < 1e-4);
+        assert!((p0[1] - 5.0).abs() < 1e-4);
+        assert!((p0[2] - 7.5).abs() < 1e-4);
     }
 }

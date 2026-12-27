@@ -1,6 +1,6 @@
 /// Minimal NumPy `.npy` file loader.
 ///
-/// Supports float16 (`<f2`) and float64 (`<f8`) arrays in C order.
+/// Supports float16 (`<f2`) arrays in C order.
 use std::io::Read;
 
 use half::f16;
@@ -68,26 +68,6 @@ pub fn load_npy_f32<R: Read>(mut reader: R) -> Result<(Vec<usize>, Vec<f32>), Er
             values
                 .iter()
                 .map(|bytes| f16::from_le_bytes(*bytes).to_f32())
-                .collect()
-        }
-        "<f4" => {
-            // float32, little-endian
-            let mut raw = vec![0u8; total_elements * 4];
-            reader.read_exact(&mut raw)?;
-            let (values, _) = raw.as_chunks();
-            values
-                .iter()
-                .map(|bytes| f32::from_le_bytes(*bytes))
-                .collect()
-        }
-        "<f8" => {
-            // float64, little-endian
-            let mut raw = vec![0u8; total_elements * 8];
-            reader.read_exact(&mut raw)?;
-            let (values, _) = raw.as_chunks();
-            values
-                .iter()
-                .map(|bytes| f64::from_le_bytes(*bytes) as f32)
                 .collect()
         }
         other => return Err(invalid_npy(format!("unsupported dtype: {other}"))),

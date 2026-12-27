@@ -1,15 +1,14 @@
 mod cmy_lut;
-mod debug_compare;
-pub mod filming;
-mod metering;
-pub mod printing;
-pub mod scanning;
+pub mod metering;
+
+pub(crate) mod filming;
+pub(crate) mod printing;
+pub(crate) mod scanning;
 
 #[cfg(test)]
 mod integration_tests {
     use crate::data_source::EmbeddedSource;
     use crate::math::image::ImageBuf;
-    use crate::math::precision::{Scalar, from_f64};
     use crate::math::spectral::MID_GRAY;
     use crate::params::RuntimeParams;
     use crate::pipeline::Pipeline;
@@ -24,10 +23,9 @@ mod integration_tests {
         params.film_render.grain.active = false;
         params.film_render.halation.active = false;
         params.film_render.dir_couplers.active = false;
-        params.camera.auto_exposure = false;
 
         let backend = crate::backend::cpu_backend::CpuBackend;
-        let img = ImageBuf::from_data(8, 8, vec![from_f64(MID_GRAY); 8 * 8 * 3]);
+        let img = ImageBuf::from_data(8, 8, vec![MID_GRAY as f32; 8 * 8 * 3]);
 
         let pipeline = Pipeline::new_with_source(film, print, params, &EmbeddedSource).unwrap();
         let result = pipeline.process(img, &backend);
@@ -37,14 +35,13 @@ mod integration_tests {
         let px = result.get(4, 4);
         for (c, &value) in px.iter().enumerate() {
             assert!(
-                value >= from_f64(0.0) && value <= from_f64(1.0),
+                (0.0..=1.0).contains(&value),
                 "channel {c} out of range: {value}"
             );
         }
-        let mean: Scalar =
-            result.data.iter().copied().sum::<Scalar>() / result.data.len() as Scalar;
-        assert!(mean > from_f64(0.01), "output near-black: mean={mean}");
-        assert!(mean < from_f64(0.99), "output near-white: mean={mean}");
+        let mean: f32 = result.data.iter().copied().sum::<f32>() / result.data.len() as f32;
+        assert!(mean > 0.01, "output near-black: mean={mean}");
+        assert!(mean < 0.99, "output near-white: mean={mean}");
     }
 
     #[test]
@@ -56,29 +53,21 @@ mod integration_tests {
         params.film_render.grain.active = false;
         params.film_render.halation.active = false;
         params.film_render.dir_couplers.active = false;
-        params.camera.auto_exposure = false;
         params.io.input_color_space = "sRGB".to_string();
 
         let backend = crate::backend::cpu_backend::CpuBackend;
-        let img = ImageBuf::from_data(8, 8, vec![from_f64(MID_GRAY); 8 * 8 * 3]);
+        let img = ImageBuf::from_data(8, 8, vec![MID_GRAY as f32; 8 * 8 * 3]);
 
         let pipeline = Pipeline::new_with_source(film, print, params, &EmbeddedSource);
         match pipeline {
             Ok(p) => {
                 let result = p.process(img, &backend);
-                let mean: Scalar =
-                    result.data.iter().copied().sum::<Scalar>() / result.data.len() as Scalar;
+                let mean: f32 = result.data.iter().copied().sum::<f32>() / result.data.len() as f32;
                 eprintln!("Spectral pipeline output mean: {mean}");
                 let px = result.get(4, 4);
                 eprintln!("Spectral pipeline pixel(4,4): {:?}", px);
-                assert!(
-                    mean > from_f64(0.01),
-                    "spectral output near-black: mean={mean}"
-                );
-                assert!(
-                    mean < from_f64(0.99),
-                    "spectral output near-white: mean={mean}"
-                );
+                assert!(mean > 0.01, "spectral output near-black: mean={mean}");
+                assert!(mean < 0.99, "spectral output near-white: mean={mean}");
             }
             Err(e) => {
                 eprintln!("Spectral LUT not available: {e} — skipping test");
@@ -97,9 +86,7 @@ mod integration_tests {
         let print = profile::load_profile_from(&EmbeddedSource, "kodak_portra_endura").unwrap();
 
         let mut params = RuntimeParams::default();
-        params.camera.auto_exposure = false;
         params.io.input_color_space = "sRGB".to_string();
-        params.io.input_cctf_decoding = false;
         params.io.output_cctf_encoding = false;
         params.film_render.grain.active = false;
         params.film_render.halation.active = false;
@@ -111,15 +98,12 @@ mod integration_tests {
         let pipeline =
             Pipeline::new_with_source(film, print, params, &EmbeddedSource).expect("spectral LUT");
 
-        // The f32 Scalar chain carries ~1e-4 of accumulated rounding against
-        // the f64 Python reference; the f64 build tracks it tightly.
-        #[cfg(feature = "precision-f64")]
-        const TOL: f64 = 1e-6;
-        #[cfg(not(feature = "precision-f64"))]
+        // The f32 chain carries ~1e-4 of accumulated rounding against
+        // the f64 Python reference.
         const TOL: f64 = 3e-3;
 
         // 1×1 midgray.
-        let img = ImageBuf::from_data(1, 1, vec![from_f64(MID_GRAY); 3]);
+        let img = ImageBuf::from_data(1, 1, vec![MID_GRAY as f32; 3]);
         let out = pipeline.process(img, &backend);
         let want = [
             0.17518024973220059,
@@ -138,7 +122,7 @@ mod integration_tests {
         // 4×4 deterministic gradient (same integer formula on both sides).
         let (w, h) = (4u32, 4u32);
         let data: Vec<_> = (0..w * h * 3)
-            .map(|i| from_f64(0.05 + 0.5 * ((i * 37) % 256) as f64 / 255.0))
+            .map(|i| (0.05 + 0.5 * ((i * 37) % 256) as f64 / 255.0) as f32)
             .collect();
         let img = ImageBuf::from_data(w, h, data);
         let out = pipeline.process(img, &backend);
@@ -188,17 +172,15 @@ mod integration_tests {
         params.film_render.grain.active = false;
         params.film_render.halation.active = false;
         params.film_render.dir_couplers.active = false;
-        params.camera.auto_exposure = false;
 
         let backend = crate::backend::cpu_backend::CpuBackend;
-        let img = ImageBuf::from_data(4, 4, vec![from_f64(MID_GRAY); 4 * 4 * 3]);
+        let img = ImageBuf::from_data(4, 4, vec![MID_GRAY as f32; 4 * 4 * 3]);
 
         let pipeline = Pipeline::new_with_source(film, print, params, &EmbeddedSource).unwrap();
         let result = pipeline.process(img, &backend);
-        let mean: Scalar =
-            result.data.iter().copied().sum::<Scalar>() / result.data.len() as Scalar;
-        assert!(mean > from_f64(0.01), "film scan near-black: mean={mean}");
-        assert!(mean < from_f64(0.99), "film scan near-white: mean={mean}");
+        let mean: f32 = result.data.iter().copied().sum::<f32>() / result.data.len() as f32;
+        assert!(mean > 0.01, "film scan near-black: mean={mean}");
+        assert!(mean < 0.99, "film scan near-white: mean={mean}");
     }
 
     #[test]
@@ -208,54 +190,41 @@ mod integration_tests {
 
         let mut params = RuntimeParams::default();
         params.io.scan_film = true;
-        params.camera.auto_exposure = false;
 
         let backend = crate::backend::cpu_backend::CpuBackend;
         let mut data = Vec::with_capacity(64 * 64 * 3);
         for y in 0..64 {
             for x in 0..64 {
-                data.push(from_f64(x as f64 / 63.0));
-                data.push(from_f64(y as f64 / 63.0));
-                data.push(from_f64(((x + y) as f64 / 126.0).powf(1.2)));
+                data.push((x as f64 / 63.0) as f32);
+                data.push((y as f64 / 63.0) as f32);
+                data.push((((x + y) as f64 / 126.0).powf(1.2)) as f32);
             }
         }
         let img = ImageBuf::from_data(64, 64, data);
 
-        let pipeline = Pipeline::new_with_source(film, print, params.clone(), &EmbeddedSource)
-            .unwrap()
-            .with_params(params)
-            .unwrap();
-        assert_eq!(
-            pipeline
-                .params()
-                .film_render
-                .dir_couplers
-                .gamma_samelayer_rgb,
-            [0.12, 0.08, 0.06],
-            "GUI-style with_params must preserve positive-film DIR parameters"
-        );
+        let pipeline = Pipeline::new_with_source(film, print, params, &EmbeddedSource).unwrap();
         let result = pipeline.process(img, &backend);
         let mut clipped_low = 0usize;
         let mut clipped_high = 0usize;
         for c in 0..3 {
             let values = result.data.iter().skip(c).step_by(3);
-            let (mut min, mut max, mut sum) = (Scalar::INFINITY, Scalar::NEG_INFINITY, 0.0);
+            let (mut min, mut max, mut sum) = (f32::INFINITY, f32::NEG_INFINITY, 0.0);
             let mut n = 0usize;
             for &v in values {
                 min = min.min(v);
                 max = max.max(v);
                 sum += v;
-                if v <= from_f64(0.0) {
+                if v <= 0.0 {
                     clipped_low += 1;
                 }
-                if v >= from_f64(1.0) {
+                if v >= 1.0 {
                     clipped_high += 1;
                 }
                 n += 1;
             }
-            let mean = sum / n as Scalar;
+            let mean = sum / n as f32;
             assert!(
-                mean > from_f64(0.2) && mean < from_f64(0.8),
+                mean > 0.2 && mean < 0.8,
                 "slide scan channel {c} mean is implausible: {mean} (min={min}, max={max})"
             );
         }
@@ -271,7 +240,6 @@ mod integration_tests {
     }
 
     /// Render a dark image on the CPU, without grain and halation.
-    /// `glare_active` sets the film glare and the print glare.
     fn render_dark_image(
         film_name: &str,
         print_name: &str,
@@ -283,13 +251,11 @@ mod integration_tests {
 
         let mut params = RuntimeParams::default();
         params.io.scan_film = scan_film;
-        params.camera.auto_exposure = false;
         params.film_render.grain.active = false;
         params.film_render.halation.active = false;
-        params.film_render.glare.active = glare_active;
         params.print_render.glare.active = glare_active;
 
-        let img = ImageBuf::from_data(8, 8, vec![from_f64(0.001); 8 * 8 * 3]);
+        let img = ImageBuf::from_data(8, 8, vec![0.001; 8 * 8 * 3]);
         Pipeline::new_with_source(film, print, params, &EmbeddedSource)
             .unwrap()
             .process(img, &crate::backend::cpu_backend::CpuBackend)
@@ -301,10 +267,6 @@ mod integration_tests {
             let film = "kodak_ektachrome_100";
             render_dark_image(film, film, true, glare_active)
         };
-        assert!(
-            RuntimeParams::default().film_render.glare.active,
-            "film glare must be on by default, or this test checks nothing"
-        );
         assert_eq!(render(true).data, render(false).data);
     }
 

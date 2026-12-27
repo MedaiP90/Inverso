@@ -10,24 +10,12 @@ use crate::Error;
 use crate::data_source::DataSource;
 
 const SPECTRA_LUT_PATH: &str = "luts/spectral_upsampling/irradiance_xy_tc.npy";
-const ARCTIC2026ALPHA02_LUT_PATH: &str =
-    "luts/spectral_upsampling/arctic2026alpha02/reflectance_xy_tc.npy";
 
 /// Load the Hanatos2025 spectra LUT from a data source.
 ///
 /// Shape: (size, size, 81) — maps tc coordinates → 81-wavelength spectra.
 pub fn load_spectra_lut_from(source: &dyn DataSource) -> Result<SpectraLut, Error> {
     load_square_lut(source, SPECTRA_LUT_PATH)
-}
-
-/// Load the arctic2026alpha02 effective-reflectance LUT from a data source.
-///
-/// Shape: (size, size, 81). The table is a D65-recovered unit-bright
-/// reflectance surface in triangular coordinates. At render time we relight it
-/// by the film reference illuminant before integrating against film
-/// sensitivity.
-pub fn load_arctic2026alpha02_lut_from(source: &dyn DataSource) -> Result<SpectraLut, Error> {
-    load_square_lut(source, ARCTIC2026ALPHA02_LUT_PATH)
 }
 
 /// Load a table with the shape (N, N, 81).
@@ -116,21 +104,6 @@ fn integrate_spectra(
         channels,
         data,
     }
-}
-
-/// Build a TC→film-raw LUT from an effective-reflectance surface by relighting
-/// each reflectance with the film/reference illuminant first:
-///
-/// `raw[i,j,c] = sum_wl reflectance[i,j,wl] * illuminant[wl] * sensitivity[wl,c]`
-pub fn compute_reflectance_tc_lut(
-    reflectance_lut: &SpectraLut,
-    sensitivity: &[[f64; 3]],
-    illuminant: &[f64],
-) -> TcLut {
-    let sensitivity = &sensitivity[..sensitivity.len().min(illuminant.len())];
-    integrate_spectra(reflectance_lut, sensitivity, |spectrum, wl| {
-        spectrum[wl] as f64 * illuminant[wl]
-    })
 }
 
 /// Compute the TC LUT with spectral bandpass window (erf4 model).
@@ -239,18 +212,12 @@ pub fn compute_tc_lut_with_window(
     }
 }
 
-/// Public re-export: pairwise sum for f64 spectra/wavelength reductions.
-/// See `pairwise_sum_f64` doc below.
-pub fn pairwise_sum_f64_pub(xs: &[f64]) -> f64 {
-    pairwise_sum_f64(xs)
-}
-
 /// Pairwise (recursive-halving) f64 summation. Matches numpy's
 /// `np.add.reduce` reduction pattern, which is what `np.sum` uses for
 /// 1-D arrays. For 81 elements this is recursive halving; the result
 /// differs from a naive left-to-right sum by 1-2 ULPs but matches numpy
 /// bit-for-bit.
-fn pairwise_sum_f64(xs: &[f64]) -> f64 {
+pub(crate) fn pairwise_sum_f64(xs: &[f64]) -> f64 {
     match xs.len() {
         0 => 0.0,
         1 => xs[0],
@@ -319,11 +286,11 @@ mod tests {
 
     #[test]
     fn table_with_a_wrong_shape_gives_an_error_with_the_shape() {
-        let header = "{'descr': '<f8', 'fortran_order': False, 'shape': (1, 2, 81), }";
+        let header = "{'descr': '<f2', 'fortran_order': False, 'shape': (1, 2, 81), }";
         let mut bytes = b"\x93NUMPY\x01\x00".to_vec();
         bytes.extend((header.len() as u16).to_le_bytes());
         bytes.extend(header.as_bytes());
-        bytes.extend(vec![0u8; 2 * 81 * size_of::<f64>()]);
+        bytes.extend(vec![0u8; 2 * 81 * size_of::<half::f16>()]);
 
         let error = load_error(&bytes);
 

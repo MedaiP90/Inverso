@@ -1,17 +1,12 @@
 use crate::backend::ComputeBackend;
 use crate::math::colorspace::ColorSpace;
 use crate::math::image::ImageBuf;
-use crate::math::matrix::matrix_vector_product;
-use crate::math::precision::{Scalar, from_f32, from_f64};
 use crate::math::spectral::TcLut;
-use crate::math::timing::{print_stage_timing, stage_timings_enabled};
 /// Filming stage: expose the digital image onto virtual film.
 ///
 /// Full Hanatos2025 path: RGB → XYZ → xy chromaticity → tc coordinates →
 /// 2D LUT lookup (spectra × sensitivity) → per-channel film raw exposure.
 use rayon::prelude::*;
-use std::borrow::Cow;
-use std::time::Instant;
 
 use crate::model::couplers::DensityCorrection;
 use crate::model::density_curves::{max_density, normalize_density_curves};
@@ -19,25 +14,9 @@ use crate::model::density_curves::{max_density, normalize_density_curves};
 use crate::params::{FilmRenderingParams, RuntimeParams};
 use crate::profile::Profile;
 
-pub use super::metering::{measure_autoexposure_ev, metering_matrix};
-
 /// Compute pixel size in micrometers from film format and image dimensions.
 pub fn pixel_size_um(film_format_mm: f32, width: u32, height: u32) -> f32 {
     film_format_mm * 1000.0 / width.max(height) as f32
-}
-
-/// Per-pixel `raw = m · rgb` for the Mallett2019 path (f64 matmul, rayon-parallel).
-fn apply_mallett_matrix(image: &ImageBuf, m: &[[f64; 3]; 3]) -> ImageBuf {
-    image.mapped_pixels(|rgb| matrix_vector_product(m, rgb))
-}
-
-/// Multiply all values by `factor`. Makes no copy if `factor` is exactly 1.
-fn scale_exposure(image: Cow<'_, ImageBuf>, factor: Scalar) -> Cow<'_, ImageBuf> {
-    if factor == 1.0 {
-        return image;
-    }
-    let scaled = image.data.par_iter().map(|v| v * factor).collect();
-    Cow::Owned(ImageBuf::from_data(image.width, image.height, scaled))
 }
 
 /// What the film exposure needs, in addition to the image and the backend.
@@ -45,90 +24,33 @@ fn scale_exposure(image: Cow<'_, ImageBuf>, factor: Scalar) -> Cow<'_, ImageBuf>
 pub struct ExposeInputs<'a> {
     pub params: &'a RuntimeParams,
     /// Table of the Hanatos2025 upsampler.
-    pub tc_lut: Option<&'a TcLut>,
-    /// Matrix of the Mallett2019 upsampler. It has priority over `tc_lut`.
-    pub mallett_core: Option<&'a [[f64; 3]; 3]>,
+    pub tc_lut: &'a TcLut,
     /// Light source of the Hanatos2025 upsampler.
     pub front_illuminant: &'a [f32],
     pub input_color_space: ColorSpace,
-    /// Exposure factor of the scanner correction for B&W and slide film. 1.0 is
-    /// no correction.
-    pub exposure_correction: f64,
 }
 
-/// Expose: convert RGB to film raw exposure.
-///
-/// Dispatches on the configured upsampler: the Mallett2019 per-pixel matrix
-/// (when `mallett_core` is set), the full Hanatos2025 spectral path (when a
-/// TC LUT is provided), or a simplified RGB → log10 fallback.
+/// Expose: convert RGB to the log10 of the film raw exposure.
 pub fn expose(
     image: &ImageBuf,
     inputs: &ExposeInputs<'_>,
     backend: &dyn ComputeBackend,
 ) -> ImageBuf {
     let params = inputs.params;
-    let rgb = apply_camera_exposure(image, params, inputs.input_color_space);
-    let raw = upsample_to_raw(rgb, inputs, backend);
+    let raw = backend.hanatos2025_rgb_to_raw(
+        image,
+        inputs.tc_lut,
+        inputs.input_color_space,
+        inputs.front_illuminant,
+    );
     let mut raw = apply_optical_effects(raw, params, backend);
-
-    // B&W / slide scanner exposure correction (Python applies this last,
-    // before the log10). No-op at factor 1.0.
-    if inputs.exposure_correction != 1.0 {
-        let factor = from_f64(inputs.exposure_correction);
-        raw.data.par_iter_mut().for_each(|v| *v *= factor);
-    }
     to_log_exposure(&mut raw);
     raw
 }
 
-/// Apply the auto-exposure and the exposure compensation of the camera.
-fn apply_camera_exposure<'a>(
-    image: &'a ImageBuf,
-    params: &RuntimeParams,
-    input_color_space: ColorSpace,
-) -> Cow<'a, ImageBuf> {
-    let camera = &params.camera;
-    let mut rgb = Cow::Borrowed(image);
-    if camera.auto_exposure {
-        let auto_exposure_ev = measure_autoexposure_ev(
-            image,
-            &metering_matrix(input_color_space),
-            camera.auto_exposure_method,
-        );
-        rgb = scale_exposure(rgb, from_f32(2.0f32.powf(auto_exposure_ev)));
-    }
-    scale_exposure(rgb, from_f32(2.0f32.powf(camera.exposure_compensation_ev)))
-}
-
-/// Convert RGB to film raw exposure with the configured upsampler.
-fn upsample_to_raw(
-    rgb: Cow<'_, ImageBuf>,
-    inputs: &ExposeInputs<'_>,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
-    if let Some(core) = inputs.mallett_core {
-        // Mallett2019: per-pixel `raw = (core · M_cs) · rgb`, a single 3×3
-        // matrix folding the input-colour-space → linear-sRGB conversion.
-        let matrix = crate::mallett::film_matrix(core, inputs.input_color_space);
-        apply_mallett_matrix(&rgb, &matrix)
-    } else if let Some(lut) = inputs.tc_lut {
-        // Full Hanatos2025 spectral upsampling with CAT02 adaptation.
-        backend.hanatos2025_rgb_to_raw(
-            &rgb,
-            lut,
-            inputs.input_color_space,
-            inputs.front_illuminant,
-            inputs.params.settings.use_cat16,
-        )
-    } else {
-        // Simplified fallback: treat RGB values as proportional to raw exposure
-        rgb.into_owned()
-    }
-}
-
 /// Apply the effects of the camera lens and of the film base on the linear exposure.
 ///
-/// Order mirrors Python filming: boost → diffusion → lens_blur → halation.
+/// Order mirrors Python filming: boost → lens_blur → halation.
 fn apply_optical_effects(
     mut raw: ImageBuf,
     params: &RuntimeParams,
@@ -146,14 +68,6 @@ fn apply_optical_effects(
             halation.boost_ev as f64,
             halation.boost_range as f64,
             halation.protect_ev as f64,
-        );
-    }
-    if camera.diffusion_filter.active {
-        raw = crate::model::diffusion::apply_diffusion_filter(
-            &raw,
-            &camera.diffusion_filter.to_model(),
-            pix_um as f64,
-            backend,
         );
     }
     if camera.lens_blur_um > 0.0 {
@@ -175,8 +89,8 @@ fn apply_optical_effects(
 /// after the floor-at-zero shifts every value by a constant in
 /// log-space and is *not* the same as `log10(max(raw, 1e-10))`.
 fn to_log_exposure(raw: &mut ImageBuf) {
-    let zero = from_f64(0.0);
-    let eps = from_f64(1e-10);
+    let zero = 0.0;
+    let eps = 1e-10;
     raw.data.par_iter_mut().for_each(|v| {
         *v = ((*v).max(zero) + eps).log10();
     });
@@ -189,22 +103,18 @@ pub fn develop(
     params: &RuntimeParams,
     backend: &dyn ComputeBackend,
 ) -> ImageBuf {
-    let stage_timings = stage_timings_enabled();
     let pix_um = pixel_size_um(params.camera.film_format_mm, log_raw.width, log_raw.height);
     // f64 chain for Python parity — curves are f64 in the profile JSON.
     // Filming.develop uses NORMALIZED curves (Python `develop` subtracts nanmin).
     let norm_curves = normalize_density_curves(&film.density_curves_f64());
-    let t = Instant::now();
     let mut density_cmy = backend.density_curve_interp(
         log_raw,
         &film.log_exposure_f64(),
         &norm_curves,
         params.film_render.density_curve_gamma as f64,
     );
-    print_stage_timing(stage_timings, "filming_develop.density_interp", t);
 
     if params.film_render.dir_couplers.active {
-        let t = Instant::now();
         density_cmy = apply_dir_couplers(
             &density_cmy,
             log_raw,
@@ -213,12 +123,10 @@ pub fn develop(
             pix_um,
             backend,
         );
-        print_stage_timing(stage_timings, "filming_develop.dir_couplers", t);
     }
 
     let grain = &params.film_render.grain;
     if grain.active {
-        let t = Instant::now();
         density_cmy = crate::model::grain::apply_grain_to_density(
             &density_cmy,
             pix_um,
@@ -226,7 +134,6 @@ pub fn develop(
             max_density(&norm_curves),
             backend,
         );
-        print_stage_timing(stage_timings, "filming_develop.grain", t);
     }
 
     density_cmy

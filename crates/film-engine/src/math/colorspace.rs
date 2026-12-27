@@ -7,13 +7,6 @@ use crate::math::matrix::{matrix_product, matrix_vector_product};
 
 /// sRGB → CIE XYZ (D65), assuming linear input.
 /// Matches Python colour-science 4-digit precision for exact parity.
-pub const SRGB_TO_XYZ: [[f32; 3]; 3] = [
-    [0.4124, 0.3576, 0.1805],
-    [0.2126, 0.7152, 0.0722],
-    [0.0193, 0.1192, 0.9505],
-];
-
-/// f64 variants for the calibration chain (Python parity).
 pub const SRGB_TO_XYZ_F64: [[f64; 3]; 3] = [
     [0.4124, 0.3576, 0.1805],
     [0.2126, 0.7152, 0.0722],
@@ -25,26 +18,6 @@ pub const PROPHOTO_TO_XYZ_F64: [[f64; 3]; 3] = [
     [0.7977, 0.1352, 0.0313],
     [0.2880, 0.7119, 0.0001],
     [0.0, 0.0, 0.8249],
-];
-pub const REC2020_TO_XYZ_F64: [[f64; 3]; 3] = [
-    [
-        0.63695804830129099,
-        0.14461690358620841,
-        0.16888097516417205,
-    ],
-    [
-        0.26270021201126692,
-        0.67799807151887115,
-        0.059301716469861938,
-    ],
-    [0.0, 0.028072693049087445, 1.0609850577107907],
-];
-// Bit-exact match with colour-science (Python `repr` decimals
-// round-trip to the same f64 bits in Rust's correctly-rounded parser).
-pub const ACES_TO_XYZ_F64: [[f64; 3]; 3] = [
-    [0.9525523959, 0.0, 9.36786e-05],
-    [0.3439664498, 0.7281660966, -0.0721325464],
-    [0.0, 0.0, 1.0088251844],
 ];
 
 /// f64 XYZ → RGB matrices (inverses of the *_TO_XYZ_F64 matrices),
@@ -62,87 +35,6 @@ pub const XYZ_TO_PROPHOTO_F64: [[f64; 3]; 3] = [
     [-0.5446, 1.5082, 0.0205],
     [0.0, 0.0, 1.2123],
 ];
-pub const XYZ_TO_REC2020_F64: [[f64; 3]; 3] = [
-    [
-        1.7166511879712687,
-        -0.35567078377639255,
-        -0.25336628137365996,
-    ],
-    [
-        -0.66668435183248886,
-        1.6164812366349386,
-        0.015768545813911142,
-    ],
-    [
-        0.017639857445310794,
-        -0.042770613257808537,
-        0.94210312123547413,
-    ],
-];
-pub const XYZ_TO_ACES_F64: [[f64; 3]; 3] = [
-    [1.0498110175, 0.0, -9.74845e-05],
-    [-0.4959030231, 1.3733130458, 0.0982400361],
-    [0.0, 0.0, 0.9912520182],
-];
-
-/// CIE XYZ (D65) → sRGB linear.
-/// Exact inverse of the 4-digit SRGB_TO_XYZ above.
-pub const XYZ_TO_SRGB: [[f32; 3]; 3] = [
-    [3.2406255, -1.5372080, -0.4986286],
-    [-0.9689307, 1.8757561, 0.0415175],
-    [0.0557101, -0.2040211, 1.0569959],
-];
-
-/// ProPhoto RGB → CIE XYZ (D50).
-pub const PROPHOTO_TO_XYZ: [[f32; 3]; 3] = [
-    [0.7976749, 0.1351917, 0.0313534],
-    [0.2880402, 0.7118741, 0.0000857],
-    [0.0000000, 0.0000000, 0.8252100],
-];
-
-/// CIE XYZ (D50) → ProPhoto RGB.
-pub const XYZ_TO_PROPHOTO: [[f32; 3]; 3] = [
-    [1.3459433, -0.2556075, -0.0511118],
-    [-0.5445989, 1.5081673, 0.0205351],
-    [0.0000000, 0.0000000, 1.2118128],
-];
-
-/// Rec. 2020 → CIE XYZ (D65).
-pub const REC2020_TO_XYZ: [[f32; 3]; 3] = [
-    [0.6369580, 0.1446169, 0.1688810],
-    [0.2627002, 0.6779981, 0.0593017],
-    [0.0000000, 0.0280727, 1.0609851],
-];
-
-/// CIE XYZ (D65) → Rec. 2020.
-pub const XYZ_TO_REC2020: [[f32; 3]; 3] = [
-    [1.7166512, -0.3556708, -0.2533663],
-    [-0.6666844, 1.6164812, 0.0157685],
-    [0.0176399, -0.0427706, 0.9421031],
-];
-
-/// ACES AP0 (ACES2065-1) → CIE XYZ (D60-ish, ACES white).
-pub const ACES_TO_XYZ: [[f32; 3]; 3] = [
-    [0.9525524, 0.0000000, 0.0000937],
-    [0.3439664, 0.7281661, -0.0721325],
-    [0.0000000, 0.0000000, 1.0088252],
-];
-
-/// CIE XYZ → ACES AP0.
-pub const XYZ_TO_ACES: [[f32; 3]; 3] = [
-    [1.0498110, 0.0000000, -0.0000974],
-    [-0.4959030, 1.3733131, 0.0982400],
-    [0.0000000, 0.0000000, 0.9912520],
-];
-
-/// CIE D50 white point (XYZ, Y=1).
-pub const D50_XYZ: [f32; 3] = [0.96422, 1.0, 0.82521];
-/// CIE D55 white point (XYZ, Y=1).
-pub const D55_XYZ: [f32; 3] = [0.95682, 1.0, 0.92149];
-/// CIE D65 white point (XYZ, Y=1).
-/// Derived from xy=(0.3127, 0.3290): X=0.3127/0.3290, Z=(1-0.3127-0.3290)/0.3290
-pub const D65_XYZ: [f32; 3] = [0.95047, 1.0, 1.08883];
-
 /// Convert xy chromaticity to XYZ (Y=1) in f64.
 pub fn xy_to_xyz_f64(x: f64, y: f64) -> [f64; 3] {
     if y <= 0.0 {
@@ -260,8 +152,6 @@ pub enum ColorSpace {
     DisplayP3,
     AdobeRgb,
     ProPhotoRgb,
-    Rec2020,
-    Aces2065_1,
 }
 
 /// Find a color space by its name in colour-science.
@@ -276,8 +166,6 @@ pub fn find_color_space(name: &str) -> Result<ColorSpace, Error> {
         "Display P3" => Ok(ColorSpace::DisplayP3),
         "Adobe RGB (1998)" => Ok(ColorSpace::AdobeRgb),
         "ProPhoto RGB" => Ok(ColorSpace::ProPhotoRgb),
-        "Rec. 2020" | "Rec2020" | "ITU-R BT.2020" => Ok(ColorSpace::Rec2020),
-        "ACES2065-1" => Ok(ColorSpace::Aces2065_1),
         _ => Err(Error::UnknownColorSpace {
             name: name.to_owned(),
         }),
@@ -292,8 +180,6 @@ impl ColorSpace {
             Self::DisplayP3 => DISPLAY_P3_TO_XYZ_F64,
             Self::AdobeRgb => ADOBE_RGB_TO_XYZ_F64,
             Self::ProPhotoRgb => PROPHOTO_TO_XYZ_F64,
-            Self::Rec2020 => REC2020_TO_XYZ_F64,
-            Self::Aces2065_1 => ACES_TO_XYZ_F64,
         }
     }
 
@@ -305,19 +191,14 @@ impl ColorSpace {
             Self::DisplayP3 => XYZ_TO_DISPLAY_P3_F64,
             Self::AdobeRgb => XYZ_TO_ADOBE_RGB_F64,
             Self::ProPhotoRgb => XYZ_TO_PROPHOTO_F64,
-            Self::Rec2020 => XYZ_TO_REC2020_F64,
-            Self::Aces2065_1 => XYZ_TO_ACES_F64,
         }
     }
 
     /// Native white point as XYZ at Y=1, from the xy values of colour-science.
     pub fn white_xyz(self) -> [f64; 3] {
         match self {
-            Self::Srgb | Self::DisplayP3 | Self::AdobeRgb | Self::Rec2020 => {
-                xy_to_xyz_f64(0.3127, 0.329)
-            }
+            Self::Srgb | Self::DisplayP3 | Self::AdobeRgb => xy_to_xyz_f64(0.3127, 0.329),
             Self::ProPhotoRgb => xy_to_xyz_f64(0.3457, 0.3585),
-            Self::Aces2065_1 => xy_to_xyz_f64(0.32168, 0.33767),
         }
     }
 }
@@ -325,18 +206,8 @@ impl ColorSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::precision::{from_f64, srgb_decode, srgb_encode};
 
-    const COLOR_SPACE_NAMES: [&str; 8] = [
-        "sRGB",
-        "Display P3",
-        "Adobe RGB (1998)",
-        "ProPhoto RGB",
-        "Rec. 2020",
-        "Rec2020",
-        "ITU-R BT.2020",
-        "ACES2065-1",
-    ];
+    const COLOR_SPACE_NAMES: [&str; 4] = ["sRGB", "Display P3", "Adobe RGB (1998)", "ProPhoto RGB"];
     /// The stored matrices are rounded: to 4 decimals for sRGB and ProPhoto RGB,
     /// and to 5 decimals for Adobe RGB. So their products are not exact. The
     /// largest error is 2.7e-4, for the white of ProPhoto RGB.
@@ -421,21 +292,9 @@ mod tests {
     }
 
     #[test]
-    fn test_srgb_roundtrip() {
-        for &v in &[0.0_f64, 0.001, 0.01, 0.1, 0.18, 0.5, 0.9, 1.0] {
-            let s = from_f64(v);
-            let encoded = srgb_encode(s);
-            let decoded = srgb_decode(encoded);
-            assert!(
-                (s - decoded).abs() < from_f64(1e-5),
-                "roundtrip failed for {v}: encoded={encoded}, decoded={decoded}"
-            );
-        }
-    }
-
-    #[test]
     fn test_identity_adaptation() {
-        let m = chromatic_adaptation_matrix_f64(D65_XYZ.map(f64::from), D65_XYZ.map(f64::from));
+        let d65 = ColorSpace::Srgb.white_xyz();
+        let m = chromatic_adaptation_matrix_f64(d65, d65);
         for (i, row) in m.iter().enumerate() {
             for (j, value) in row.iter().enumerate() {
                 let expected = if i == j { 1.0 } else { 0.0 };

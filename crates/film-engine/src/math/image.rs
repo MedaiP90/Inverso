@@ -1,18 +1,15 @@
-use crate::math::precision::{Scalar, ZERO, from_f64};
 use rayon::prelude::*;
 
 /// Contiguous HxWx3 image buffer, row-major, channel-interleaved.
-///
-/// Pixel type is `Scalar` — f32 by default, f64 with `--features precision-f64`.
 #[derive(Clone)]
 pub struct ImageBuf {
     pub width: u32,
     pub height: u32,
-    pub data: Vec<Scalar>,
+    pub data: Vec<f32>,
 }
 
-fn convert_pixel(px: &[Scalar], convert: impl Fn([f64; 3]) -> [f64; 3]) -> [Scalar; 3] {
-    convert([px[0] as f64, px[1] as f64, px[2] as f64]).map(from_f64)
+fn convert_pixel(px: &[f32], convert: impl Fn([f64; 3]) -> [f64; 3]) -> [f32; 3] {
+    convert([px[0] as f64, px[1] as f64, px[2] as f64]).map(|value| value as f32)
 }
 
 impl ImageBuf {
@@ -20,11 +17,11 @@ impl ImageBuf {
         Self {
             width,
             height,
-            data: vec![ZERO; (width as usize) * (height as usize) * 3],
+            data: vec![0.0f32; (width as usize) * (height as usize) * 3],
         }
     }
 
-    pub fn from_data(width: u32, height: u32, data: Vec<Scalar>) -> Self {
+    pub fn from_data(width: u32, height: u32, data: Vec<f32>) -> Self {
         assert_eq!(data.len(), (width as usize) * (height as usize) * 3);
         Self {
             width,
@@ -43,30 +40,30 @@ impl ImageBuf {
     }
 
     #[inline]
-    pub fn get(&self, x: u32, y: u32) -> [Scalar; 3] {
+    pub fn get(&self, x: u32, y: u32) -> [f32; 3] {
         let i = self.idx(x, y, 0);
         [self.data[i], self.data[i + 1], self.data[i + 2]]
     }
 
     #[inline]
-    pub fn set(&mut self, x: u32, y: u32, rgb: [Scalar; 3]) {
+    pub fn set(&mut self, x: u32, y: u32, rgb: [f32; 3]) {
         let i = self.idx(x, y, 0);
         self.data[i] = rgb[0];
         self.data[i + 1] = rgb[1];
         self.data[i + 2] = rgb[2];
     }
 
-    pub fn pixels(&self) -> impl Iterator<Item = &[Scalar]> {
+    pub fn pixels(&self) -> impl Iterator<Item = &[f32]> {
         let (pixels, _) = self.data.as_chunks::<3>();
         pixels.iter().map(|pixel| pixel.as_slice())
     }
 
-    pub fn pixels_mut(&mut self) -> impl Iterator<Item = &mut [Scalar]> {
+    pub fn pixels_mut(&mut self) -> impl Iterator<Item = &mut [f32]> {
         let (pixels, _) = self.data.as_chunks_mut::<3>();
         pixels.iter_mut().map(|pixel| pixel.as_mut_slice())
     }
 
-    pub fn par_pixels_mut(&mut self) -> rayon::slice::ChunksExactMut<'_, Scalar> {
+    pub fn par_pixels_mut(&mut self) -> rayon::slice::ChunksExactMut<'_, f32> {
         self.data.par_chunks_exact_mut(3)
     }
 
@@ -86,16 +83,12 @@ impl ImageBuf {
             .for_each(|px| px.copy_from_slice(&convert_pixel(px, &convert)));
     }
 
-    pub fn rows(&self) -> impl Iterator<Item = &[Scalar]> {
-        self.data.chunks_exact((self.width as usize) * 3)
-    }
-
-    pub fn extract_channel(&self, c: usize) -> Vec<Scalar> {
+    pub fn extract_channel(&self, c: usize) -> Vec<f32> {
         assert!(c < 3);
         self.data.iter().skip(c).step_by(3).copied().collect()
     }
 
-    pub fn write_channel(&mut self, c: usize, chan: &[Scalar]) {
+    pub fn write_channel(&mut self, c: usize, chan: &[f32]) {
         assert!(c < 3);
         assert_eq!(chan.len(), self.pixel_count());
         for (i, &v) in chan.iter().enumerate() {
@@ -119,7 +112,6 @@ impl std::fmt::Debug for ImageBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::precision::from_f64;
 
     #[test]
     fn test_new_and_dimensions() {
@@ -133,55 +125,27 @@ mod tests {
     #[test]
     fn test_get_set_pixel() {
         let mut img = ImageBuf::new(2, 2);
-        img.set(1, 0, [from_f64(0.5), from_f64(0.6), from_f64(0.7)]);
+        img.set(1, 0, [0.5, 0.6, 0.7]);
         let px = img.get(1, 0);
-        assert_eq!(px, [from_f64(0.5), from_f64(0.6), from_f64(0.7)]);
+        assert_eq!(px, [0.5, 0.6, 0.7]);
     }
 
     #[test]
     fn test_pixels_iter() {
-        let img = ImageBuf::from_data(
-            2,
-            1,
-            vec![
-                from_f64(1.0),
-                from_f64(2.0),
-                from_f64(3.0),
-                from_f64(4.0),
-                from_f64(5.0),
-                from_f64(6.0),
-            ],
-        );
-        let pixels: Vec<&[Scalar]> = img.pixels().collect();
+        let img = ImageBuf::from_data(2, 1, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let pixels: Vec<&[f32]> = img.pixels().collect();
         assert_eq!(pixels.len(), 2);
-        assert_eq!(pixels[0], &[from_f64(1.0), from_f64(2.0), from_f64(3.0)]);
-        assert_eq!(pixels[1], &[from_f64(4.0), from_f64(5.0), from_f64(6.0)]);
+        assert_eq!(pixels[0], &[1.0, 2.0, 3.0]);
+        assert_eq!(pixels[1], &[4.0, 5.0, 6.0]);
     }
 
     #[test]
     fn test_extract_write_channel() {
-        let mut img = ImageBuf::from_data(
-            2,
-            1,
-            vec![
-                from_f64(1.0),
-                from_f64(2.0),
-                from_f64(3.0),
-                from_f64(4.0),
-                from_f64(5.0),
-                from_f64(6.0),
-            ],
-        );
+        let mut img = ImageBuf::from_data(2, 1, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
         let g = img.extract_channel(1);
-        assert_eq!(g, vec![from_f64(2.0), from_f64(5.0)]);
-        img.write_channel(1, &[from_f64(10.0), from_f64(20.0)]);
-        assert_eq!(
-            img.get(0, 0),
-            [from_f64(1.0), from_f64(10.0), from_f64(3.0)]
-        );
-        assert_eq!(
-            img.get(1, 0),
-            [from_f64(4.0), from_f64(20.0), from_f64(6.0)]
-        );
+        assert_eq!(g, vec![2.0, 5.0]);
+        img.write_channel(1, &[10.0, 20.0]);
+        assert_eq!(img.get(0, 0), [1.0, 10.0, 3.0]);
+        assert_eq!(img.get(1, 0), [4.0, 20.0, 6.0]);
     }
 }

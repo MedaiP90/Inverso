@@ -247,54 +247,6 @@ pub fn enlarger_filtered_illuminant_f64(
     Ok(filtered)
 }
 
-/// Spatially-constant raw 3-vector added to every print pixel's exposure
-/// *before* the inner `log10` — the enlarger preflash (a uniform low
-/// pre-exposure that lifts shadow density and lowers print contrast).
-///
-/// Port of Python `PrintingStage._compute_raw_preflash`: the film base
-/// density is lit by the preflash-filtered illuminant (the enlarger filters
-/// at neutral plus the preflash Y/M shifts), integrated against the print
-/// sensitivity, and scaled by `preflash_exposure`. Returns `[0; 3]` when
-/// preflash is off, so the runtime path stays inert by default.
-///
-/// # Errors
-///
-/// Returns an error if the enlarger light source is unknown.
-pub fn compute_preflash_raw(
-    enlarger: &crate::params::EnlargerParams,
-    c_neutral: f64,
-    m_neutral: f64,
-    y_neutral: f64,
-    base_density: &[f64],
-    print_sensitivity: &[[f64; 3]],
-) -> Result<[f64; 3], Error> {
-    if enlarger.preflash_exposure <= 0.0 {
-        return Ok([0.0; 3]);
-    }
-    let preflash_illuminant = enlarger_filtered_illuminant_f64(
-        &enlarger.illuminant,
-        c_neutral,
-        m_neutral + enlarger.preflash_m_filter_shift as f64,
-        y_neutral + enlarger.preflash_y_filter_shift as f64,
-    )?;
-    let n_wl = preflash_illuminant
-        .len()
-        .min(base_density.len())
-        .min(print_sensitivity.len());
-    let mut raw = [0.0f64; 3];
-    for wl in 0..n_wl {
-        // density_to_light: 10^(-base) * illuminant, NaN → 0 (base_density
-        // carries NaN at wavelengths with no data — see deser_nullable_vec).
-        let t = 10.0f64.powf(-base_density[wl]) * preflash_illuminant[wl];
-        let light = if t.is_nan() { 0.0 } else { t };
-        for c in 0..3 {
-            raw[c] += light * print_sensitivity[wl][c];
-        }
-    }
-    let e = enlarger.preflash_exposure as f64;
-    Ok([raw[0] * e, raw[1] * e, raw[2] * e])
-}
-
 /// f64 dichroic filter curves.
 fn dichroic_filters_f64() -> [[f64; 3]; N_WAVELENGTHS] {
     let edges = [516.0f64, 500.0, 610.0, 607.0];
@@ -314,24 +266,20 @@ fn dichroic_filters_f64() -> [[f64; 3]; N_WAVELENGTHS] {
     filters
 }
 
-/// Midgray sensor raw for the hanatos2025 upsampling path: `rgb_midgray·scale`
-/// pushed through the tc LUT. Always evaluated in sRGB (see
-/// `midgray_density_spectral_from_raw`); `scale` folds the EV compensation.
+/// Midgray sensor raw: `rgb_midgray` pushed through the tc LUT. Always evaluated
+/// in sRGB (see `midgray_density_spectral_from_raw`).
 pub fn midgray_raw_hanatos(
     tc_lut: &crate::math::spectral::TcLut,
     ref_illuminant: &[f32],
-    use_cat16: bool,
-    scale: f64,
 ) -> [f64; 3] {
     use crate::math::image::ImageBuf;
-    let gray = crate::math::precision::from_f64(spectral::MID_GRAY * scale);
+    let gray = spectral::MID_GRAY as f32;
     let img = ImageBuf::from_data(1, 1, vec![gray, gray, gray]);
     let raw = crate::math::spectral::hanatos2025_rgb_to_raw(
         &img,
         tc_lut,
         crate::math::colorspace::ColorSpace::Srgb,
         ref_illuminant,
-        use_cat16,
     );
     let p = raw.get(0, 0);
     [p[0] as f64, p[1] as f64, p[2] as f64]
@@ -343,8 +291,7 @@ pub fn midgray_raw_hanatos(
 ///   raw → log10(raw + 1e-10) → develop_simple (RAW curves, no normalization)
 ///   → compute_density_spectral (einsum + base_density).
 ///
-/// The raw is computed by the configured upsampler (`midgray_raw_hanatos` or
-/// the Mallett core matrix). Python's `_rgb_to_film_raw(rgb)` defaults to
+/// `midgray_raw_hanatos` computes the raw. Python's `_rgb_to_film_raw(rgb)` defaults to
 /// `color_space="sRGB"`, so midgray calibration is always done in sRGB
 /// regardless of the runtime input color space — otherwise the print exposure
 /// normalization would shift with the working space. Callers must honour that.
@@ -468,7 +415,7 @@ pub fn compute_exposure_factor(
         for wl in 0..n_wl {
             per_wl.push(light[wl] * print_sensitivity[wl][c]);
         }
-        raw[c] = crate::spectral_service::pairwise_sum_f64_pub(&per_wl);
+        raw[c] = crate::spectral_service::pairwise_sum_f64(&per_wl);
     }
 
     // Python: raw_midgray = np.fmax(raw_midgray, 1e-10)
@@ -477,60 +424,4 @@ pub fn compute_exposure_factor(
     let geomean = log_sum.exp();
 
     1.0 / geomean
-}
-
-#[cfg(test)]
-mod parity_tests {
-    use crate::data_source::EmbeddedSource;
-    use crate::pipeline::Pipeline;
-
-    /// Enlarger preflash regression guard. The constant preflash raw vector is
-    /// the film base density lit by the preflash-filtered illuminant, integrated
-    /// against the print sensitivity and scaled by `preflash_exposure` — Python
-    /// `PrintingStage._compute_raw_preflash`. Reference values were computed from
-    /// a faithful numpy transcription (`density_to_light` + `einsum`) on the real
-    /// kodak_portra_400 base density and kodak_portra_endura sensitivity, with the
-    /// baked TH-KG3 (C0 M65 Y55) default-filter illuminant and exposure 0.0625
-    /// (an f32-exact value, so the f32→f64 widening of `preflash_exposure` is
-    /// not part of the comparison).
-    #[test]
-    fn preflash_raw_matches_python_reference() {
-        let film = crate::profile::load_profile_from(&EmbeddedSource, "kodak_portra_400").unwrap();
-        let print =
-            crate::profile::load_profile_from(&EmbeddedSource, "kodak_portra_endura").unwrap();
-
-        let mut params = crate::params::RuntimeParams::default();
-        // Keep the neutral filters at the param defaults (C=0, M=65, Y=55) so the
-        // preflash illuminant is the baked TH-KG3 default-filter spectrum the
-        // reference used (no per-stock database override).
-        params.settings.neutral_print_filters_from_database = false;
-        params.enlarger.preflash_exposure = 0.0625;
-
-        let pipeline = Pipeline::new_with_source(film, print, params, &EmbeddedSource).unwrap();
-        let p = pipeline.preflash_raw();
-
-        let expect = [0.4567086334477163, 0.3959958805787103, 0.5172324967476551];
-        for c in 0..3 {
-            assert!(
-                (p[c] - expect[c]).abs() < 1e-12,
-                "channel {c}: {} vs {}",
-                p[c],
-                expect[c]
-            );
-        }
-    }
-
-    /// Preflash is inert by default — `preflash_exposure == 0` yields no exposure.
-    #[test]
-    fn preflash_off_is_zero() {
-        let film = crate::profile::load_profile_from(&EmbeddedSource, "kodak_portra_400").unwrap();
-        let print =
-            crate::profile::load_profile_from(&EmbeddedSource, "kodak_portra_endura").unwrap();
-
-        let params = crate::params::RuntimeParams::default();
-        assert_eq!(params.enlarger.preflash_exposure, 0.0);
-
-        let pipeline = Pipeline::new_with_source(film, print, params, &EmbeddedSource).unwrap();
-        assert_eq!(pipeline.preflash_raw(), [0.0; 3]);
-    }
 }

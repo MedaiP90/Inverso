@@ -5,11 +5,10 @@
 /// Without this lookup, Rust used hardcoded (0, 65, 55) which produced ~5% per-channel drift
 /// from Python on common film/paper/illuminant combinations.
 use std::collections::HashMap;
-use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::data_source::{DataSource, DirSource};
+use crate::data_source::DataSource;
 
 const DATABASE_PATH: &str = "filters/neutral_print_filters.json";
 
@@ -22,14 +21,8 @@ pub struct NeutralFilters {
 }
 
 impl NeutralFilters {
-    /// Load the JSON database from `<data_dir>/filters/neutral_print_filters.json`.
-    /// Returns an empty database if the file is missing — matches Python's behavior.
-    pub fn load(data_dir: &Path) -> Self {
-        Self::load_from(&DirSource::new(data_dir))
-    }
-
     /// Load the JSON database from a data source.
-    /// Returns an empty database if the file is missing or damaged, as `load` does.
+    /// Returns an empty database if the file is missing or damaged, as Python does.
     pub fn load_from(source: &dyn DataSource) -> Self {
         let db = source
             .read(DATABASE_PATH)
@@ -58,3 +51,18 @@ impl NeutralFilters {
 
 #[derive(Deserialize)]
 struct RawDb(FilterDb);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data_source::EmbeddedSource;
+
+    #[test]
+    fn embedded_database_has_the_filters_of_a_common_print() {
+        let filters = NeutralFilters::load_from(&EmbeddedSource);
+
+        let found = filters.lookup("kodak_portra_endura", "TH-KG3", "kodak_portra_400");
+
+        assert!(found.is_some());
+    }
+}

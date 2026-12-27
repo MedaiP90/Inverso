@@ -10,20 +10,13 @@ license = "GPL-3.0-only"
 repository.workspace = true
 publish = false
 
-[features]
-# 64-bit pixels, to compare the engine with the Python reference.
-precision-f64 = []
-
 [dependencies]
-byteorder.workspace = true
 half.workspace = true
-image.workspace = true
 libm.workspace = true
 rand.workspace = true
 rand_distr.workspace = true
 rand_mt.workspace = true
 rayon.workspace = true
-rustfft.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

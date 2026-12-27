@@ -1,19 +1,16 @@
-//! Output gamut compression — port of upstream spektrafilm's
-//! `utils/gamut_compression.compress_rgb` (oklch / oklrab / cam16ucs / aces_rgc).
+//! Output gamut compression — port of the `cam16ucs` method of upstream spektrafilm's
+//! `utils/gamut_compression.compress_rgb`.
 //!
 //! The scan produces linear RGB in the output color space. Colors
 //! outside the output cube would otherwise be hard-clipped to `[0, 1]` at
-//! encode. The `oklch` compressor instead reduces *perceptual chroma*
-//! smoothly: linear RGB → XYZ → OkLab → OkLch `(L, C, h)`, look up the
+//! encode. The compressor instead reduces *perceptual chroma*
+//! smoothly: linear RGB → XYZ → CAM16-UCS `(L, C, h)`, look up the
 //! max in-gamut chroma `C_max(L, h)` for the output cube, apply a Reinhard
-//! knee to `C / C_max`, and reconstruct — preserving OkLab hue and
+//! knee to `C / C_max`, and reconstruct — preserving hue and
 //! lightness. A one-sided lightness compression first rolls super-bright
 //! highlights (`L > white`) back into range.
 //!
-//! Ported (sRGB, Display P3, and Adobe RGB output): `oklch`, `oklrab`,
-//! upstream's default `cam16ucs` (full CIECAM16), and `aces_rgc` (per-channel).
-//! Upstream also has `jzazbz`, which is not ported. Gated behind
-//! `io.output_gamut_compress`.
+//! It supports sRGB, Display P3, and Adobe RGB output.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -21,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::math::colorspace::{self, CAT16, CAT16_INVERSE, ColorSpace};
 use crate::math::matrix::matrix_vector_product;
 
-use crate::params::{OutputGamutAlgorithm, OutputGamutCompressParams};
+use crate::params::OutputGamutCompressParams;
 
 // sRGB linear RGB ↔ XYZ (colour-science's rounded sRGB matrices, D65; no CAT
 // since the conversion uses the colourspace's own whitepoint).
@@ -39,72 +36,17 @@ const SRGB_XYZ_TO_RGB: [[f64; 3]; 3] = [
 // — matches colour's `_xy_to_xyz_unit_y(whitepoint)`. All cubes have this white.
 const D65_WHITE_XYZ: [f64; 3] = [0.3127 / 0.329, 1.0, (1.0 - 0.3127 - 0.329) / 0.329];
 
-// OkLab (Ottosson) matrices, exactly as colour-science stores them.
-const M1_XYZ_TO_LMS: [[f64; 3]; 3] = [
-    [0.8189330101, 0.3618667424, -0.1288597137],
-    [0.0329845436, 0.9293118715, 0.0361456387],
-    [0.0482003018, 0.2643662691, 0.633851707],
-];
-const M1_LMS_TO_XYZ: [[f64; 3]; 3] = [
-    [1.2270138511035211, -0.5577999806518222, 0.2812561489664678],
-    [-0.0405801784232806, 1.11225686961683, -0.07167667866560119],
-    [-0.0763812845057069, -0.4214819784180127, 1.5861632204407947],
-];
-const M2_LMS_TO_LAB: [[f64; 3]; 3] = [
-    [0.2104542553, 0.793617785, -0.0040720468],
-    [1.9779984951, -2.428592205, 0.4505937099],
-    [0.0259040371, 0.7827717662, -0.808675766],
-];
-const M2_LAB_TO_LMS: [[f64; 3]; 3] = [
-    [0.9999999984505196, 0.3963377921737678, 0.21580375806075877],
-    [
-        1.0000000088817607,
-        -0.10556134232365633,
-        -0.0638541747717059,
-    ],
-    [
-        1.0000000546724108,
-        -0.08948418209496574,
-        -1.2914855378640917,
-    ],
-];
-
-// C_max(L, h) table grid dims, matching `_OKLCH_CMAX_TABLE_N_*`. The L-axis
-// bounds and the bisection's chroma ceiling are per-space (see `build`).
+// C_max(L, h) table grid dims, matching `_OKLCH_CMAX_TABLE_N_*`.
 const N_L: usize = 64;
 const N_H: usize = 720;
 const N_BISECT: usize = 18;
-
-#[inline]
-fn xyz_to_oklab(xyz: [f64; 3]) -> [f64; 3] {
-    let lms = matrix_vector_product(&M1_XYZ_TO_LMS, xyz);
-    let lms_ = [lms[0].cbrt(), lms[1].cbrt(), lms[2].cbrt()];
-    matrix_vector_product(&M2_LMS_TO_LAB, lms_)
-}
-
-#[inline]
-fn oklab_to_xyz(lab: [f64; 3]) -> [f64; 3] {
-    let lms_ = matrix_vector_product(&M2_LAB_TO_LMS, lab);
-    let lms = [lms_[0].powi(3), lms_[1].powi(3), lms_[2].powi(3)];
-    matrix_vector_product(&M1_LMS_TO_XYZ, lms)
-}
-
-// Ottosson 2023 "Lr": a 1D monotonic remap of OkLab L so the lightness scale
-// tracks CIELAB L* more closely. Lr(0)=0, Lr(1)=1.
-const OKLRAB_K1: f64 = 0.206;
-const OKLRAB_K2: f64 = 0.03;
-const OKLRAB_K3: f64 = (1.0 + OKLRAB_K1) / (1.0 + OKLRAB_K2);
-
-#[inline]
-fn oklab_l_to_lr(l: f64) -> f64 {
-    let t = OKLRAB_K3 * l - OKLRAB_K1;
-    0.5 * (t + (t * t + 4.0 * OKLRAB_K2 * OKLRAB_K3 * l).sqrt())
-}
-
-#[inline]
-fn oklrab_lr_to_l(lr: f64) -> f64 {
-    (lr * (lr + OKLRAB_K1)) / (OKLRAB_K3 * (lr + OKLRAB_K2))
-}
+/// Lightness-axis bounds of the `C_max` table.
+const L_MIN: f64 = 1.0;
+const L_MAX: f64 = 110.0;
+/// Upper limit of the chroma search. It is above the chroma of all output cubes.
+const CHROMA_UPPER: f64 = 150.0;
+/// Number of the CAM16-UCS method in `gamut_compress.wgsl`.
+const CAM16UCS_GPU_MODE: u32 = 3;
 
 /// Smooth Reinhard knee on normalized distance: identity below `threshold`,
 /// asymptotic at `limit` above it. Matches the ACES RGC v1.3 reference.
@@ -142,7 +84,7 @@ impl Cube {
             ColorSpace::Srgb => Some(Self::Srgb),
             ColorSpace::DisplayP3 => Some(Self::DisplayP3),
             ColorSpace::AdobeRgb => Some(Self::AdobeRgb),
-            ColorSpace::ProPhotoRgb | ColorSpace::Rec2020 | ColorSpace::Aces2065_1 => None,
+            ColorSpace::ProPhotoRgb => None,
         }
     }
     /// Linear RGB → XYZ matrix.
@@ -163,192 +105,80 @@ impl Cube {
             Self::AdobeRgb => &colorspace::XYZ_TO_ADOBE_RGB_F64,
         }
     }
-}
-
-/// Perceptual space the chroma reduction runs in.
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-enum Space {
-    Oklch,
-    /// OkLab with the Ottosson Lr-rebased lightness on the L axis.
-    Oklrab,
-    Cam16ucs,
-}
-
-impl Space {
-    /// linear RGB of `cube` → perceptual reconstruction coords `[L, a, b]`.
+    /// Linear RGB → CAM16-UCS `[L, a, b]`.
     #[inline]
-    fn rgb_to_lab(self, cube: Cube, rgb: [f64; 3]) -> [f64; 3] {
-        let xyz = matrix_vector_product(cube.rgb_to_xyz(), rgb);
-        match self {
-            // oklrab shares OkLab coords; only the C_max lookup index differs.
-            Space::Oklch | Space::Oklrab => xyz_to_oklab(xyz),
-            Space::Cam16ucs => xyz_to_cam16ucs(xyz),
-        }
+    fn rgb_to_lab(self, rgb: [f64; 3]) -> [f64; 3] {
+        xyz_to_cam16ucs(matrix_vector_product(self.rgb_to_xyz(), rgb))
     }
-    /// perceptual reconstruction coords `[L, a, b]` → linear RGB of `cube`.
+    /// CAM16-UCS `[L, a, b]` → linear RGB.
     #[inline]
-    fn lab_to_rgb(self, cube: Cube, lab: [f64; 3]) -> [f64; 3] {
-        let xyz = match self {
-            Space::Oklch | Space::Oklrab => oklab_to_xyz(lab),
-            Space::Cam16ucs => cam16ucs_to_xyz(lab),
-        };
-        matrix_vector_product(cube.xyz_to_rgb(), xyz)
+    fn lab_to_rgb(self, lab: [f64; 3]) -> [f64; 3] {
+        matrix_vector_product(self.xyz_to_rgb(), cam16ucs_to_xyz(lab))
     }
-    /// Reconstruction lightness `L` → C_max-table lookup index. Identity except
-    /// oklrab, which indexes the table by Ottosson's rebased `Lr`.
-    #[inline]
-    fn lookup_lightness(self, l: f64) -> f64 {
-        match self {
-            Space::Oklrab => oklab_l_to_lr(l),
-            _ => l,
-        }
-    }
-    /// C_max-table lookup index → reconstruction lightness `L` (for the bake).
-    #[inline]
-    fn recon_lightness(self, lookup: f64) -> f64 {
-        match self {
-            Space::Oklrab => oklrab_lr_to_l(lookup),
-            _ => lookup,
-        }
-    }
-    /// `(l_min, l_max, chroma_upper)` — the C_max table's lightness-axis
-    /// bounds and the bisection's chroma ceiling. They depend only on the
-    /// space, and the ceiling is above the chroma of all output cubes.
-    fn table_geometry(self) -> (f64, f64, f64) {
-        match self {
-            Space::Oklch | Space::Oklrab => (0.02, 1.0, 0.5),
-            Space::Cam16ucs => (1.0, 110.0, 150.0),
-        }
-    }
-}
-
-/// Which algorithm the compressor runs.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Off,
-    /// ACES Reference Gamut Compression — per-channel knee in RGB, no table.
-    AcesRgc,
-    /// Perceptual chroma reduction against a `C_max(L, h)` table.
-    Perceptual(Space, Cube),
 }
 
 /// Pre-computed output gamut compressor for a fixed output color space.
 #[derive(Clone)]
 pub struct OutputGamutCompress {
-    kind: Kind,
+    /// The output cube. `None` for an output space that the compressor does not
+    /// support: the colors then pass through unchanged.
+    cube: Option<Cube>,
     knee: (f64, f64, f64),
     lightness: Option<(f64, f64, f64)>,
-    /// Perceptual lightness of the output white (1.0 for OkLab, ~100 for CAM16-UCS).
+    /// CAM16-UCS lightness of the output white (~100).
     l_white: f64,
-    /// Lightness-axis bounds of the `C_max` table grid.
-    l_min: f64,
-    l_max: f64,
-    /// `C_max(L, h)` table, row-major `[N_L][N_H]`. Empty for off/aces_rgc.
+    /// `C_max(L, h)` table, row-major `[N_L][N_H]`. Empty without a cube.
     /// Shared via the process-wide cache — the table depends only on the
-    /// perceptual space and the output cube (the knee/lightness params don't enter the bake),
-    /// and the ~105 ms bisection would otherwise re-run on every pipeline
-    /// rebuild (the GUI rebuilds the pipeline per slider change).
+    /// output cube, and the ~105 ms bisection would otherwise re-run on every
+    /// pipeline build.
     cmax: Arc<Vec<f64>>,
 }
 
 impl OutputGamutCompress {
-    /// No-op (identity) compressor.
-    pub fn identity() -> Self {
-        Self {
-            kind: Kind::Off,
-            knee: (0.0, 1.0, 1.0),
-            lightness: None,
-            l_white: 1.0,
-            l_min: 0.0,
-            l_max: 1.0,
-            cmax: Arc::new(Vec::new()),
-        }
-    }
-
     pub fn is_active(&self) -> bool {
-        self.kind != Kind::Off
+        self.cube.is_some()
     }
 
-    /// Build from params for the given output color space. `off` is a silent
-    /// identity. `oklch`/`oklrab`/`cam16ucs` build their `C_max` table for sRGB,
-    /// Display P3, and Adobe RGB output. For a different output space, they log an
-    /// error and fall back to identity (so colors pass through uncompressed
-    /// rather than silently appearing to be handled).
+    /// Build from params for the given output color space. For a space that is not
+    /// sRGB, Display P3, or Adobe RGB, log an error and let the colors pass through.
     pub fn build(params: &OutputGamutCompressParams, output_color_space: ColorSpace) -> Self {
-        let knee = (
-            params.knee[0] as f64,
-            params.knee[1] as f64,
-            params.knee[2] as f64,
-        );
-        let lightness = params
-            .lightness_compression
-            .map(|l| (l[0] as f64, l[1] as f64, l[2] as f64));
-        let space = match params.algorithm {
-            OutputGamutAlgorithm::Off => return Self::identity(),
-            // Per-channel in RGB (no perceptual space / table / lightness).
-            OutputGamutAlgorithm::AcesRgc => {
-                return Self {
-                    kind: Kind::AcesRgc,
-                    knee,
-                    ..Self::identity()
-                };
-            }
-            OutputGamutAlgorithm::Oklch => Space::Oklch,
-            OutputGamutAlgorithm::Oklrab => Space::Oklrab,
-            OutputGamutAlgorithm::Cam16ucs => Space::Cam16ucs,
-        };
-        let Some(cube) = Cube::of(output_color_space) else {
+        let cube = Cube::of(output_color_space);
+        if cube.is_none() {
             tracing::error!(
-                algorithm = %params.algorithm,
                 output = ?output_color_space,
                 "output gamut compression: only sRGB, Display P3, and Adobe RGB (1998) output are supported; disabling"
             );
-            return Self::identity();
-        };
-        // Perceptual white: OkLab white sits at L=1; CAM16-UCS Jp at the output
-        // white (~100 under the configured viewing conditions). The white is
-        // the exact D65 chromaticity (matching Python's `_output_cs_whitepoint_xyz`
-        // → `_xy_to_xyz_unit_y`), NOT the rounded sRGB matrix's column sums.
-        let l_white = match space {
-            // OkLab white sits at L=1, and Lr(1)=1, so both are 1.0.
-            Space::Oklch | Space::Oklrab => 1.0,
-            Space::Cam16ucs => xyz_to_cam16ucs(D65_WHITE_XYZ)[0],
-        };
-        let (l_min, l_max, _) = space.table_geometry();
-        let cmax = cmax_table_cached(space, cube);
+        }
+        let [threshold, limit, power] = params.knee.map(f64::from);
         Self {
-            kind: Kind::Perceptual(space, cube),
-            knee,
-            lightness,
-            l_white,
-            l_min,
-            l_max,
-            cmax,
+            cube,
+            knee: (threshold, limit, power),
+            lightness: params
+                .lightness_compression
+                .map(|l| (l[0] as f64, l[1] as f64, l[2] as f64)),
+            // The white is the exact D65 chromaticity (matching Python's
+            // `_output_cs_whitepoint_xyz` → `_xy_to_xyz_unit_y`), NOT the
+            // rounded sRGB matrix's column sums.
+            l_white: xyz_to_cam16ucs(D65_WHITE_XYZ)[0],
+            cmax: cube.map(cmax_table_cached).unwrap_or_default(),
         }
     }
 
     /// GPU-pass inputs for the active compressor (mode id matching
     /// `gamut_compress.wgsl`, knee/lightness coefficients, table geometry,
     /// the baked `C_max` table, and the matrices of the output space). `None`
-    /// when the compressor is off.
+    /// when the compressor does not support the output space.
     pub fn gpu_params(&self) -> Option<crate::backend::GamutGpuParams<'_>> {
-        let (mode, cube) = match self.kind {
-            Kind::Off => return None,
-            // This mode does not use the matrices.
-            Kind::AcesRgc => (0, Cube::Srgb),
-            Kind::Perceptual(Space::Oklch, cube) => (1, cube),
-            Kind::Perceptual(Space::Oklrab, cube) => (2, cube),
-            Kind::Perceptual(Space::Cam16ucs, cube) => (3, cube),
-        };
+        let cube = self.cube?;
         Some(crate::backend::GamutGpuParams {
-            mode,
+            mode: CAM16UCS_GPU_MODE,
             knee: [self.knee.0 as f32, self.knee.1 as f32, self.knee.2 as f32],
             lightness: self
                 .lightness
                 .map(|(t, l, p)| [t as f32, l as f32, p as f32]),
             l_white: self.l_white as f32,
-            l_min: self.l_min as f32,
-            l_max: self.l_max as f32,
+            l_min: L_MIN as f32,
+            l_max: L_MAX as f32,
             cmax: &self.cmax,
             n_l: N_L as u32,
             n_h: N_H as u32,
@@ -360,7 +190,7 @@ impl OutputGamutCompress {
     /// Bilinear `C_max(L, h)` lookup (L clamped, h wraps).
     #[inline]
     fn c_max_lookup(&self, l: f64, h: f64) -> f64 {
-        let l = l.clamp(self.l_min, self.l_max);
+        let l = l.clamp(L_MIN, L_MAX);
         let h_step = h_grid(1) - h_grid(0);
         let h_idx = (h - h_grid(0)) / h_step;
         let h_floor = h_idx.floor();
@@ -368,7 +198,7 @@ impl OutputGamutCompress {
         let h_hi = (h_lo + 1) % N_H;
         let h_frac = h_idx - h_floor;
 
-        let l_idx = (l - self.l_min) / (self.l_max - self.l_min) * ((N_L - 1) as f64);
+        let l_idx = (l - L_MIN) / (L_MAX - L_MIN) * ((N_L - 1) as f64);
         let l_lo = (l_idx.floor() as i64).clamp(0, (N_L - 2) as i64) as usize;
         let l_hi = l_lo + 1;
         let l_frac = l_idx - l_lo as f64;
@@ -387,12 +217,10 @@ impl OutputGamutCompress {
     /// Compress a single linear output-RGB pixel. Identity when inactive.
     #[inline]
     pub fn compress(&self, rgb: [f64; 3]) -> [f64; 3] {
-        let (space, cube) = match self.kind {
-            Kind::Off => return rgb,
-            Kind::AcesRgc => return self.compress_aces_rgc(rgb),
-            Kind::Perceptual(s, c) => (s, c),
+        let Some(cube) = self.cube else {
+            return rgb;
         };
-        let lab = space.rgb_to_lab(cube, rgb);
+        let lab = cube.rgb_to_lab(rgb);
         // One-sided lightness compression first (so C_max is looked up at the
         // corrected L), normalized by the perceptual white.
         let mut l = lab[0];
@@ -403,35 +231,16 @@ impl OutputGamutCompress {
         let b = lab[2];
         let c = a.hypot(b);
         let h = b.atan2(a);
-        // C_max is looked up at the lookup-lightness (Lr for oklrab); the
-        // reconstruction below keeps the reconstruction lightness `l`.
-        let c_max = self.c_max_lookup(space.lookup_lightness(l), h);
+        let c_max = self.c_max_lookup(l, h);
         let safe = c_max.max(1e-9);
         let d_comp = reinhard_knee(c / safe, self.knee.0, self.knee.1, self.knee.2);
         let c_new = d_comp * safe;
-        space.lab_to_rgb(cube, [l, c_new * h.cos(), c_new * h.sin()])
-    }
-
-    /// ACES Reference Gamut Compression v1.3: per-channel Reinhard knee on the
-    /// achromatic distance `d = (max - c)/max`. Mirrors `compress_rgb_aces_rgc`.
-    #[inline]
-    fn compress_aces_rgc(&self, rgb: [f64; 3]) -> [f64; 3] {
-        let ach = rgb[0].max(rgb[1]).max(rgb[2]);
-        if ach <= 1e-12 {
-            return rgb;
-        }
-        let mut out = [0.0f64; 3];
-        for c in 0..3 {
-            let d = (ach - rgb[c]) / ach;
-            let dc = reinhard_knee(d, self.knee.0, self.knee.1, self.knee.2);
-            out[c] = ach * (1.0 - dc);
-        }
-        out
+        cube.lab_to_rgb([l, c_new * h.cos(), c_new * h.sin()])
     }
 }
 
 // ─────────────────────────────────────────────────────────────────────────
-// CAM16-UCS (upstream's default `cam16ucs` method).
+// CAM16-UCS.
 //
 // Fixed viewing conditions: XYZ_w = output (D65) white, L_A = 64 cd/m²,
 // Y_b = 20, Average surround. Every viewing-condition-dependent quantity is
@@ -569,52 +378,45 @@ fn cam16_opponent_inverse(p1: f64, p2: f64, p3: f64, h: f64) -> (f64, f64) {
     }
 }
 
-type CmaxTables = HashMap<(Space, Cube), Arc<Vec<f64>>>;
+type CmaxTables = HashMap<Cube, Arc<Vec<f64>>>;
 
-/// Process-wide `C_max` table cache, keyed by perceptual space and output
-/// cube. The bake's other inputs come from `Space::table_geometry`, so these
-/// two identify the table. The build runs outside the lock — a racing
-/// double-build is harmless and cheaper than serializing on it.
-fn cmax_table_cached(space: Space, cube: Cube) -> Arc<Vec<f64>> {
+/// Process-wide `C_max` table cache, one table for each output cube. The build
+/// runs outside the lock — a racing double-build is harmless and cheaper than
+/// serializing on it.
+fn cmax_table_cached(cube: Cube) -> Arc<Vec<f64>> {
     static CACHE: OnceLock<Mutex<CmaxTables>> = OnceLock::new();
-    let key = (space, cube);
     let lock_cache = || {
         CACHE
             .get_or_init(|| Mutex::new(HashMap::new()))
             .lock()
             .expect("no thread panics while it holds the lock")
     };
-    if let Some(table) = lock_cache().get(&key) {
+    if let Some(table) = lock_cache().get(&cube) {
         return table.clone();
     }
-    let table = Arc::new(build_cmax_table(space, cube));
-    lock_cache().insert(key, table.clone());
+    let table = Arc::new(build_cmax_table(cube));
+    lock_cache().insert(cube, table.clone());
     table
 }
 
 /// Bisect the max in-gamut chroma at each `(L, h)` grid node for the given
-/// perceptual space and output cube, mirroring `_build_polar_perceptual_c_max_table`. Built
-/// once per pair (see `cmax_table_cached`).
-fn build_cmax_table(space: Space, cube: Cube) -> Vec<f64> {
+/// output cube, mirroring `_build_polar_perceptual_c_max_table`.
+fn build_cmax_table(cube: Cube) -> Vec<f64> {
     use rayon::prelude::*;
-    let (l_min, l_max, chroma_upper) = space.table_geometry();
     let mut table = vec![0.0f64; N_L * N_H];
     table
         .par_chunks_exact_mut(N_H)
         .enumerate()
         .for_each(|(i, row)| {
-            // Grid value is the lookup-lightness; map to reconstruction
-            // lightness (Lr→L for oklrab) before the gamut check.
-            let lookup_l = l_min + (l_max - l_min) * (i as f64) / ((N_L - 1) as f64);
-            let l = space.recon_lightness(lookup_l);
+            let l = L_MIN + (L_MAX - L_MIN) * (i as f64) / ((N_L - 1) as f64);
             for (j, out) in row.iter_mut().enumerate() {
                 let h = h_grid(j);
                 let (cos_h, sin_h) = (h.cos(), h.sin());
                 let mut lo = 0.0f64;
-                let mut hi = chroma_upper;
+                let mut hi = CHROMA_UPPER;
                 for _ in 0..N_BISECT {
                     let mid = (lo + hi) * 0.5;
-                    let rgb = space.lab_to_rgb(cube, [l, mid * cos_h, mid * sin_h]);
+                    let rgb = cube.lab_to_rgb([l, mid * cos_h, mid * sin_h]);
                     let in_gamut = rgb.iter().all(|&v| (-1e-6..=1.0 + 1e-6).contains(&v));
                     if in_gamut {
                         lo = mid;
@@ -632,153 +434,57 @@ fn build_cmax_table(space: Space, cube: Cube) -> Vec<f64> {
 mod tests {
     use super::*;
 
-    fn build_for(algorithm: OutputGamutAlgorithm) -> OutputGamutCompress {
-        let params = OutputGamutCompressParams {
-            algorithm,
-            knee: [0.0, 1.0, 6.0],
-            lightness_compression: Some([0.7, 1.0, 2.2]),
-        };
-        OutputGamutCompress::build(&params, ColorSpace::Srgb)
-    }
-
-    // Full cross-checks against upstream (tmp/gen_oklch_ref.py,
-    // tmp/gen_cam16_ref.py) confirmed bit-identical C_max tables and a
+    // Full cross-checks against upstream confirmed bit-identical C_max tables and a
     // per-pixel compress matching Python to ~1.6e-8 over 100+ in/out-of-gamut
-    // rows for both spaces, and the CAM16-UCS conversion matching colour to
+    // rows, and the CAM16-UCS conversion matching colour to
     // ~3e-15 (forward) with a ~4e-15 roundtrip. The reference rows below pin
     // that in CI without depending on the generated dumps.
 
-    fn check_reference(algo: OutputGamutAlgorithm, cases: &[([f64; 3], [f64; 3])]) {
-        let comp = build_for(algo);
+    /// Regression guard: cam16ucs reference rows from
+    /// `compress_rgb_cam16ucs_chroma` (same knee/lightness).
+    #[test]
+    fn cam16ucs_matches_python_reference() {
+        let params = OutputGamutCompressParams {
+            knee: [0.0, 1.0, 6.0],
+            lightness_compression: Some([0.7, 1.0, 2.2]),
+        };
+        let comp = OutputGamutCompress::build(&params, ColorSpace::Srgb);
+        let cases = [
+            (
+                [0.5, 0.4, 0.3],
+                [
+                    0.49974636928661886,
+                    0.39981273339722234,
+                    0.29983897633446865,
+                ],
+            ),
+            (
+                [2.0, 0.0, 0.0],
+                [0.9987900431158222, 0.32032525739267781, 0.25154805990152163],
+            ),
+            (
+                [0.0, 2.0, 2.0],
+                [
+                    0.46476658163581974,
+                    0.99783501836142674,
+                    0.99071804859295698,
+                ],
+            ),
+        ];
         for (rgb, want) in cases {
-            let got = comp.compress(*rgb);
+            let got = comp.compress(rgb);
             for c in 0..3 {
                 // 1e-6 bound: bit-faithful tables; the per-pixel chain agrees
                 // with Python to ~1.6e-8 at extreme out-of-gamut points
                 // (release-build FMA reordering), far below the threshold.
                 assert!(
                     (got[c] - want[c]).abs() < 1e-6,
-                    "{algo} rgb {rgb:?} ch {c}: got {} want {}",
+                    "rgb {rgb:?} ch {c}: got {} want {}",
                     got[c],
                     want[c]
                 );
             }
         }
-    }
-
-    /// Regression guard: oklch reference rows from `compress_rgb_oklch_chroma`
-    /// (knee (0,1,6), lightness (0.7,1,2.2)) — in-gamut, super-red, super-cyan.
-    #[test]
-    fn oklch_matches_python_reference() {
-        check_reference(
-            OutputGamutAlgorithm::Oklch,
-            &[
-                (
-                    [0.5, 0.4, 0.3],
-                    [0.49934573392726778, 0.3994604511652195, 0.29954075929970825],
-                ),
-                (
-                    [2.0, 0.0, 0.0],
-                    [0.9999165297352135, 0.32648626944154618, 0.2608847299103626],
-                ),
-                (
-                    [0.0, 2.0, 2.0],
-                    [0.50013028382005009, 1.0000925606064377, 0.98946014302066698],
-                ),
-            ],
-        );
-    }
-
-    /// Regression guard: cam16ucs reference rows from
-    /// `compress_rgb_cam16ucs_chroma` (same knee/lightness).
-    #[test]
-    fn cam16ucs_matches_python_reference() {
-        check_reference(
-            OutputGamutAlgorithm::Cam16ucs,
-            &[
-                (
-                    [0.5, 0.4, 0.3],
-                    [
-                        0.49974636928661886,
-                        0.39981273339722234,
-                        0.29983897633446865,
-                    ],
-                ),
-                (
-                    [2.0, 0.0, 0.0],
-                    [0.9987900431158222, 0.32032525739267781, 0.25154805990152163],
-                ),
-                (
-                    [0.0, 2.0, 2.0],
-                    [
-                        0.46476658163581974,
-                        0.99783501836142674,
-                        0.99071804859295698,
-                    ],
-                ),
-            ],
-        );
-    }
-
-    /// Regression guard: oklrab reference rows from `compress_rgb_oklrab_chroma`.
-    #[test]
-    fn oklrab_matches_python_reference() {
-        check_reference(
-            OutputGamutAlgorithm::Oklrab,
-            &[
-                (
-                    [0.5, 0.4, 0.3],
-                    [0.4993457339279313, 0.39946045116508211, 0.29954075929887197],
-                ),
-                (
-                    [2.0, 0.0, 0.0],
-                    [
-                        0.99981431200564952,
-                        0.32651963747538049,
-                        0.26092249322038208,
-                    ],
-                ),
-                (
-                    [0.0, 2.0, 2.0],
-                    [0.49984508410893458, 1.0001915827542378, 0.98955691468555185],
-                ),
-            ],
-        );
-    }
-
-    /// Regression guard: aces_rgc reference rows from `compress_rgb_aces_rgc`
-    /// (per-channel knee, no lightness/table).
-    #[test]
-    fn aces_rgc_matches_python_reference() {
-        check_reference(
-            OutputGamutAlgorithm::AcesRgc,
-            &[
-                (
-                    [0.5, 0.4, 0.3],
-                    [0.5, 0.40000106662684631, 0.30013620807161223],
-                ),
-                (
-                    [2.0, 0.0, 0.0],
-                    [2.0, 0.21820256371932145, 0.21820256371932145],
-                ),
-                (
-                    [1.2, -0.1, 0.4],
-                    [1.2, 0.092551484339614021, 0.41114161919196679],
-                ),
-            ],
-        );
-    }
-
-    /// `off` must be a true identity no-op.
-    #[test]
-    fn off_is_identity() {
-        let params = OutputGamutCompressParams {
-            algorithm: OutputGamutAlgorithm::Off,
-            ..Default::default()
-        };
-        let comp = OutputGamutCompress::build(&params, ColorSpace::Srgb);
-        assert!(!comp.is_active());
-        assert_eq!(comp.compress([1.7, 0.0, 0.3]), [1.7, 0.0, 0.3]);
     }
 
     /// Render sRGB first. Then each other space must get its own table, not
@@ -796,7 +502,7 @@ mod tests {
         ] {
             let cached = OutputGamutCompress::build(&params, color_space);
             let fresh = OutputGamutCompress {
-                cmax: Arc::new(build_cmax_table(Space::Cam16ucs, cube)),
+                cmax: Arc::new(build_cmax_table(cube)),
                 ..cached.clone()
             };
 
@@ -828,17 +534,11 @@ mod tests {
     }
 
     #[test]
-    fn compression_stays_off_for_unsupported_output_spaces() {
+    fn compression_stays_off_for_an_unsupported_output_space() {
         let params = OutputGamutCompressParams::default();
-        for color_space in [
-            ColorSpace::ProPhotoRgb,
-            ColorSpace::Rec2020,
-            ColorSpace::Aces2065_1,
-        ] {
-            assert!(
-                !OutputGamutCompress::build(&params, color_space).is_active(),
-                "{color_space:?}"
-            );
-        }
+
+        let compressor = OutputGamutCompress::build(&params, ColorSpace::ProPhotoRgb);
+
+        assert!(!compressor.is_active());
     }
 }

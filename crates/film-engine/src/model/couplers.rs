@@ -4,7 +4,6 @@
 use crate::backend::ComputeBackend;
 use crate::math::gaussian::{exponential_filter_channel, gaussian_blur_channel};
 use crate::math::image::ImageBuf;
-use crate::math::precision::from_f64;
 use rayon::prelude::*;
 
 use crate::model::density_curves::{max_density, normalize_density_curves};
@@ -95,7 +94,7 @@ pub fn compute_exposure_correction(
     let mut density_silver = density_cmy.clone();
 
     if positive {
-        let dmax = density_max.map(from_f64);
+        let dmax = density_max.map(|value| value as f32);
         density_silver.par_pixels_mut().for_each(|px| {
             for c in 0..3 {
                 px[c] = dmax[c] - px[c];
@@ -104,7 +103,7 @@ pub fn compute_exposure_correction(
     }
 
     // log_raw_correction = einsum('ijk, km->ijm', density_silver, couplers_matrix)
-    let cm = couplers_matrix.map(|row| row.map(from_f64));
+    let cm = couplers_matrix.map(|row| row.map(|value| value as f32));
     let mut correction = ImageBuf::new(log_raw.width, log_raw.height);
     correction
         .data
@@ -138,8 +137,8 @@ pub fn compute_exposure_correction(
 /// The tail kernel is EXPONENTIAL (3-Gaussian mixture), not another Gaussian.
 fn diffuse_inhibitor(inhibitor: &mut ImageBuf, diffusion: CouplerDiffusion) {
     let (width, height) = (inhibitor.width, inhibitor.height);
-    let tail_weight = from_f64(diffusion.tail_weight);
-    let core_weight = from_f64(1.0) - tail_weight;
+    let tail_weight = diffusion.tail_weight as f32;
+    let core_weight = 1.0 - tail_weight;
     for c in 0..3 {
         let channel = inhibitor.extract_channel(c);
         let core = gaussian_blur_channel(&channel, width, height, diffusion.size_px);

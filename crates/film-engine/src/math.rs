@@ -1,20 +1,17 @@
 pub mod colorspace;
-pub mod exp10;
-pub mod fft_conv;
 pub mod gaussian;
-pub mod gemm;
 pub mod image;
-pub mod interp;
-pub mod lut;
 pub mod matrix;
-pub mod npy;
-pub mod numpy_rng;
-pub mod pchip3d;
-pub mod precision;
 pub mod spectral;
-pub mod timing;
 
-pub use precision::Scalar;
+pub(crate) mod exp10;
+pub(crate) mod gemm;
+pub(crate) mod interp;
+pub(crate) mod lut;
+pub(crate) mod npy;
+pub(crate) mod numpy_rng;
+pub(crate) mod pchip3d;
+pub(crate) mod srgb;
 
 /// The reason why a function of this crate fails.
 #[derive(Debug, thiserror::Error)]

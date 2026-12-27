@@ -8,22 +8,20 @@
 )]
 
 pub mod backend;
-pub mod color_reference;
-pub mod data;
 pub mod data_source;
-pub mod enlarger;
-pub mod gamut_compression;
-pub mod input_gamut;
-pub mod mallett;
 pub mod math;
-pub mod model;
-pub mod neutral_filters;
 pub mod params;
 pub mod pipeline;
-pub mod print_morph;
 pub mod profile;
-pub mod spectral_service;
 pub mod stages;
+
+mod enlarger;
+mod gamut_compression;
+mod input_gamut;
+mod model;
+mod neutral_filters;
+mod print_curves;
+mod spectral_service;
 
 /// Name and version of the engine, for example "inverso-film-engine 1.0.0".
 ///
@@ -78,10 +76,4 @@ pub enum Error {
     UnsupportedDensityCurvesModel { model_type: String },
     #[error("invalid density_curves_model: {reason}")]
     InvalidDensityCurvesModel { reason: String },
-    #[error("{name} must be {permitted}, got {value}")]
-    InvalidPrintCurvesMorph {
-        name: &'static str,
-        permitted: &'static str,
-        value: f64,
-    },
 }

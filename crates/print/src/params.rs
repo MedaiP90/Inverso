@@ -32,7 +32,6 @@ pub(crate) fn runtime_params(
     params.io.output_color_space = engine_color_space(output.color_space)?.into();
     // The engine has only the sRGB curve, so the caller encodes the image.
     params.io.output_cctf_encoding = false;
-    params.camera.auto_exposure = false;
     params.camera.film_format_mm = output.film_long_side_mm;
     // A higher factor of the engine makes the print darker, as in a darkroom.
     params.enlarger.print_exposure = (-settings.print_exposure).exp2();

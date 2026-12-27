@@ -5,8 +5,7 @@ use inverso_core::{
     CHANNELS, CameraImage, Corrections, LinearImage, Matrix3, PrintSettings, downscale,
 };
 use inverso_film_engine::math::colorspace::{ColorSpace, chromatic_adaptation_matrix_cat16_f64};
-use inverso_film_engine::params::AutoExposureMethod;
-use inverso_film_engine::stages::filming::{measure_autoexposure_ev, metering_matrix};
+use inverso_film_engine::stages::metering::{measure_autoexposure_ev, metering_matrix};
 use rayon::prelude::*;
 
 use crate::simulation::engine_image;
@@ -71,7 +70,6 @@ pub fn auto_exposure(photo: &CameraImage) -> Result<f32, PrintError> {
     Ok(measure_autoexposure_ev(
         &engine_image(light)?,
         &metering_matrix(ColorSpace::ProPhotoRgb),
-        AutoExposureMethod::CenterWeighted,
     ))
 }
 

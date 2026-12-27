@@ -2,16 +2,13 @@
 
 use std::env;
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use inverso_film_engine::Error;
 use inverso_film_engine::backend::cpu_backend::CpuBackend;
-use inverso_film_engine::data_source::{DataSource, DirSource, EmbeddedSource};
+use inverso_film_engine::data_source::{DataSource, EmbeddedSource};
 use inverso_film_engine::math::image::ImageBuf;
-use inverso_film_engine::math::precision::from_f64;
-use inverso_film_engine::neutral_filters::NeutralFilters;
-use inverso_film_engine::params::{RgbToRawMethod, RuntimeParams};
+use inverso_film_engine::params::RuntimeParams;
 use inverso_film_engine::pipeline::Pipeline;
 use inverso_film_engine::profile::load_profile_from;
 
@@ -19,8 +16,20 @@ const FILM: &str = "kodak_portra_400";
 const PRINT: &str = "kodak_portra_endura";
 const IMAGE_SIZE: u32 = 16;
 
-fn dir_source() -> DirSource {
-    DirSource::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("data"))
+/// The stock of each profile file in the data folder, in alphabetical order.
+fn data_folder_stocks() -> Vec<String> {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/profiles");
+    let mut stocks: Vec<String> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    stocks.sort();
+    stocks
 }
 
 fn pipeline(source: &dyn DataSource, params: RuntimeParams) -> Result<Pipeline, Error> {
@@ -36,7 +45,7 @@ fn gradient() -> ImageBuf {
     for y in 0..IMAGE_SIZE {
         for x in 0..IMAGE_SIZE {
             let (red, green) = (f64::from(x) / size, f64::from(y) / size);
-            data.extend([red, green, 1.0 - red].map(from_f64));
+            data.extend([red, green, 1.0 - red].map(|value| value as f32));
         }
     }
     ImageBuf::from_data(IMAGE_SIZE, IMAGE_SIZE, data)
@@ -46,7 +55,6 @@ fn render(source: &dyn DataSource) -> ImageBuf {
     let mut params = RuntimeParams::default();
     // Random effects are not part of this comparison.
     params.film_render.grain.active = false;
-    params.film_render.glare.active = false;
     params.print_render.glare.active = false;
     pipeline(source, params)
         .unwrap()
@@ -78,32 +86,7 @@ fn render_does_not_depend_on_the_working_folder() {
 fn embedded_profiles_are_the_profiles_of_the_data_folder() {
     assert_eq!(
         EmbeddedSource.profile_stocks().unwrap(),
-        dir_source().profile_stocks().unwrap(),
+        data_folder_stocks(),
         "update the table of embedded files in data_source.rs"
-    );
-}
-
-#[test]
-fn embedded_neutral_filter_database_is_not_empty() {
-    let filters = NeutralFilters::load_from(&EmbeddedSource);
-
-    assert!(filters.lookup(PRINT, "TH-KG3", FILM).is_some());
-}
-
-#[test]
-fn arctic_upsampling_gives_a_clear_error_with_embedded_data() {
-    let mut params = RuntimeParams::default();
-    params.settings.rgb_to_raw_method = RgbToRawMethod::Arctic2026alpha02;
-
-    let error = pipeline(&EmbeddedSource, params).err().unwrap();
-
-    assert!(
-        matches!(
-            &error,
-            Error::ReadData { path, source }
-                if path.ends_with("arctic2026alpha02/reflectance_xy_tc.npy")
-                    && source.kind() == ErrorKind::NotFound
-        ),
-        "{error}"
     );
 }

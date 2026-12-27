@@ -41,3 +41,21 @@ when the colors of a print change. It does not follow the version of Inverso.
   files that the binary contains.
 - The tests read the data from the binary.
 - `NAME_AND_VERSION` is new.
+- Code that Inverso does not use is removed. The output did not change, bit for bit:
+  - the debug output and the stage timings;
+  - the Mallett and `arctic2026alpha02` upsampling. Only Hanatos2025 stays;
+  - the diffusion filters and the preflash of the enlarger;
+  - the active print curve morph. `print_curves.rs` calculates the normal print curves;
+  - the choice of the development time. The engine always uses the middle time of a film;
+  - the white and black correction of the scanner;
+  - all light meter modes, except the center-weighted mode, and the exposure settings of the
+    camera and the enlarger that Inverso replaces with its own;
+  - all output gamut methods, except CAM16-UCS, and the switches to turn off the gamut
+    compression, CAT16, the neutral filters, and the Hanatos adaptation window;
+  - the data sources, except the binary, and the profile fields that no code reads;
+  - the resize of the input image, `Pipeline::with_params`, and the JSON form of the parameters;
+  - the color spaces Rec. 2020 and ACES2065-1, and the light source D65;
+  - the `precision-f64` feature. Pixels are always `f32`, so the type `Scalar` does not exist.
+- Modules that no other crate needs are private.
+- The parameters of the GPU film chain and `pipeline/resident.rs` stay, although no backend uses
+  them now. The highlight boost and the lens blur also stay, for a future feature.

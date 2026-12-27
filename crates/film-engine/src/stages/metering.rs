@@ -1,14 +1,11 @@
-//! Auto-exposure: measures the luminance of the image with a metering pattern.
+//! Auto-exposure: measures the luminance of the image, with more weight in the center.
 //!
 //! Port of Python `spektrafilm/utils/autoexposure.py`.
 
 use crate::math::colorspace::ColorSpace;
 use crate::math::image::ImageBuf;
-use crate::math::precision::to_f32;
 use crate::math::spectral::MID_GRAY;
 use rayon::prelude::*;
-
-use crate::params::AutoExposureMethod;
 
 /// Longest edge of the image that the meter reads, in pixels.
 const MAX_PREVIEW_SIZE: usize = 256;
@@ -25,20 +22,13 @@ pub fn metering_matrix(color_space: ColorSpace) -> [[f32; 3]; 3] {
 ///
 /// Python downsamples the image to ≤ 256 px on the long edge using
 /// `skimage.transform.rescale(order=0)` (nearest neighbour) before
-/// measuring (`small_preview`), then meters luminance Y with one of
-/// several patterns. We mirror that — the downsample is what makes the
+/// measuring (`small_preview`), then meters luminance Y. We mirror that — the downsample is what makes the
 /// metered mean Python-parity-compatible; measuring on the full-res
 /// image gives a different pixel set and shifts the resulting EV by
 /// tenths of a stop.
-///
-/// `method` selects the metering pattern.
-pub fn measure_autoexposure_ev(
-    image: &ImageBuf,
-    rgb_to_xyz: &[[f32; 3]; 3],
-    method: AutoExposureMethod,
-) -> f32 {
+pub fn measure_autoexposure_ev(image: &ImageBuf, rgb_to_xyz: &[[f32; 3]; 3]) -> f32 {
     let grid = downsample_luminance(image, rgb_to_xyz);
-    let metered = meter_luminance(&grid, method);
+    let metered = grid.center_weighted();
     let exposure = (metered / MID_GRAY) as f32;
     if exposure <= 0.0 || exposure.is_infinite() {
         return 0.0;
@@ -47,27 +37,12 @@ pub fn measure_autoexposure_ev(
     tracing::info!(
         sw = grid.width,
         sh = grid.height,
-        method = %method,
         metered = metered,
         exposure_div_184 = exposure,
         ev = ev,
         "autoexposure"
     );
     ev
-}
-
-/// Meter the grid with the named pattern, returning the mean luminance the
-/// autoexposure should map to mid-grey (0.184).
-fn meter_luminance(grid: &LuminanceGrid, method: AutoExposureMethod) -> f64 {
-    match method {
-        AutoExposureMethod::Average => grid.average(),
-        AutoExposureMethod::Median => grid.median(),
-        AutoExposureMethod::CenterWeighted => grid.center_weighted(),
-        AutoExposureMethod::Partial => grid.partial(),
-        AutoExposureMethod::Matrix => grid.matrix(),
-        AutoExposureMethod::MultiZone => grid.multi_zone(),
-        AutoExposureMethod::HighlightWeighted => grid.highlight_weighted(),
-    }
 }
 
 /// Convert `image` to luminance, with at most `MAX_PREVIEW_SIZE` pixels on the long edge.
@@ -91,9 +66,9 @@ fn downsample_luminance(image: &ImageBuf, rgb_to_xyz: &[[f32; 3]; 3]) -> Luminan
             let row_offset = row * source_width * 3;
             columns.iter().map(move |column| {
                 let i = row_offset + column * 3;
-                (rgb_to_xyz[1][0] * to_f32(image.data[i])
-                    + rgb_to_xyz[1][1] * to_f32(image.data[i + 1])
-                    + rgb_to_xyz[1][2] * to_f32(image.data[i + 2])) as f64
+                (rgb_to_xyz[1][0] * image.data[i]
+                    + rgb_to_xyz[1][1] * image.data[i + 1]
+                    + rgb_to_xyz[1][2] * image.data[i + 2]) as f64
             })
         })
         .collect();
@@ -146,34 +121,6 @@ impl LuminanceGrid {
         })
     }
 
-    /// Mean of the pixels with a radius in `r_min..r_max`. `None` if there are none.
-    fn ring_mean(&self, r_min: f64, r_max: f64) -> Option<f64> {
-        let mut sum = 0.0;
-        let mut count = 0usize;
-        for (value, squared_radius) in self.values_with_squared_radius() {
-            if (r_min..r_max).contains(&squared_radius.sqrt()) {
-                sum += value;
-                count += 1;
-            }
-        }
-        (count > 0).then(|| sum / count as f64)
-    }
-
-    fn average(&self) -> f64 {
-        self.values.iter().sum::<f64>() / self.values.len() as f64
-    }
-
-    fn median(&self) -> f64 {
-        let mut sorted = self.values.clone();
-        sorted.sort_by(|a, b| a.total_cmp(b));
-        let n = sorted.len();
-        if n % 2 == 1 {
-            sorted[n / 2]
-        } else {
-            0.5 * (sorted[n / 2 - 1] + sorted[n / 2])
-        }
-    }
-
     /// Gaussian weight around the center.
     fn center_weighted(&self) -> f64 {
         const SIGMA: f64 = 0.2;
@@ -187,85 +134,11 @@ impl LuminanceGrid {
         }
         weighted / total
     }
-
-    /// Hard circular region, ~15% radius (Canon Partial).
-    fn partial(&self) -> f64 {
-        const RADIUS: f64 = 0.15;
-        self.ring_mean(0.0, RADIUS)
-            .unwrap_or_else(|| self.average())
-    }
-
-    /// 5×5 grid; each cell weighted by a raised-cosine of its distance
-    /// from centre so corner zones contribute less.
-    fn matrix(&self) -> f64 {
-        const CELLS: usize = 5;
-        const CENTER: f64 = (CELLS - 1) as f64 / 2.0;
-        let cell_height = self.height / CELLS;
-        let cell_width = self.width / CELLS;
-        if cell_height == 0 || cell_width == 0 {
-            return 0.0;
-        }
-        let mut means = Vec::with_capacity(CELLS * CELLS);
-        let mut weights = Vec::with_capacity(CELLS * CELLS);
-        for row in 0..CELLS {
-            for column in 0..CELLS {
-                let mut sum = 0.0;
-                for y in row * cell_height..(row + 1) * cell_height {
-                    for x in column * cell_width..(column + 1) * cell_width {
-                        sum += self.values[y * self.width + x];
-                    }
-                }
-                means.push(sum / (cell_height * cell_width) as f64);
-                let dy = (row as f64 - CENTER) / CENTER;
-                let dx = (column as f64 - CENTER) / CENTER;
-                let distance = (dx * dx + dy * dy).sqrt() / 2.0f64.sqrt();
-                weights.push(0.5 * (1.0 + (std::f64::consts::PI * distance).cos()));
-            }
-        }
-        let total: f64 = weights.iter().sum();
-        means.iter().zip(&weights).map(|(m, w)| m * w / total).sum()
-    }
-
-    /// Three concentric rings weighted 50/30/20.
-    fn multi_zone(&self) -> f64 {
-        const RINGS: [(f64, f64, f64); 3] =
-            [(0.00, 0.05, 0.50), (0.05, 0.25, 0.30), (0.25, 0.50, 0.20)];
-        let mut weighted_sum = 0.0;
-        let mut weight_total = 0.0;
-        for (r_min, r_max, weight) in RINGS {
-            if let Some(mean) = self.ring_mean(r_min, r_max) {
-                weighted_sum += weight * mean;
-                weight_total += weight;
-            }
-        }
-        if weight_total > 0.0 {
-            weighted_sum / weight_total
-        } else {
-            self.average()
-        }
-    }
-
-    /// Bias toward bright pixels (weight = Y²) to protect highlights.
-    fn highlight_weighted(&self) -> f64 {
-        let mut weighted = 0.0;
-        let mut total = 0.0;
-        for &value in &self.values {
-            let weight = value * value;
-            weighted += value * weight;
-            total += weight;
-        }
-        if total < 1e-12 {
-            self.average()
-        } else {
-            weighted / total
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::precision::from_f64;
 
     /// Deterministic synthetic image, mirrored bit-for-bit in the Python
     /// reference: a 300×200 gradient where each channel is
@@ -277,7 +150,7 @@ mod tests {
             for x in 0..w {
                 for c in 0..3 {
                     let v = ((x * 7 + y * 13 + c * 29) % 100) as f64 / 100.0;
-                    data.push(from_f64(v));
+                    data.push(v as f32);
                 }
             }
         }
@@ -288,31 +161,21 @@ mod tests {
         }
     }
 
-    /// Every metering pattern matches the upstream `measure_autoexposure_ev`
-    /// (`spektrafilm/utils/autoexposure.py`) on the synthetic image, with the
-    /// sRGB RGB→XYZ matrix and `apply_cctf_decoding=False`. The reference is
-    /// metered on the ≤256 px `small_preview` downsample — the faithful
-    /// pipeline order (downsample, then meter), which makes our nearest-edge
-    /// mapping bit-exact with `skimage.transform.rescale(order=0)`.
+    /// The meter matches the upstream `measure_autoexposure_ev` with the pattern
+    /// `center_weighted` (`spektrafilm/utils/autoexposure.py`) on the synthetic
+    /// image, with the sRGB RGB→XYZ matrix and `apply_cctf_decoding=False`. The
+    /// reference is metered on the ≤256 px `small_preview` downsample — the
+    /// faithful pipeline order (downsample, then meter), which makes our
+    /// nearest-edge mapping bit-exact with `skimage.transform.rescale(order=0)`.
     #[test]
-    fn autoexposure_methods_match_python_reference() {
-        let img = synthetic_image();
-        let rgb_to_xyz = metering_matrix(ColorSpace::Srgb);
-        let cases = [
-            (AutoExposureMethod::Average, -1.427705567203),
-            (AutoExposureMethod::Median, -1.308011314552),
-            (AutoExposureMethod::CenterWeighted, -1.427664142652),
-            (AutoExposureMethod::Partial, -1.425832251352),
-            (AutoExposureMethod::Matrix, -1.427803049578),
-            (AutoExposureMethod::MultiZone, -1.439398829551),
-            (AutoExposureMethod::HighlightWeighted, -1.783882472180),
-        ];
-        for (method, expected) in cases {
-            let ev = measure_autoexposure_ev(&img, &rgb_to_xyz, method);
-            assert!(
-                (ev as f64 - expected).abs() < 1e-5,
-                "method {method}: got {ev}, expected {expected}",
-            );
-        }
+    fn autoexposure_matches_python_reference() {
+        const EXPECTED_EV: f64 = -1.427664142652;
+
+        let ev = measure_autoexposure_ev(&synthetic_image(), &metering_matrix(ColorSpace::Srgb));
+
+        assert!(
+            (ev as f64 - EXPECTED_EV).abs() < 1e-5,
+            "got {ev}, expected {EXPECTED_EV}"
+        );
     }
 }

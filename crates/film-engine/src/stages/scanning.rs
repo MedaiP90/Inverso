@@ -4,15 +4,14 @@ use crate::math::exp10::exp10;
 use crate::math::image::ImageBuf;
 use crate::math::matrix::{matrix_product, matrix_vector_product};
 use crate::math::pchip3d::prepare_pchip_3d;
-use crate::math::precision::{from_f64, srgb_encode};
 use crate::math::spectral;
+use crate::math::srgb::srgb_encode;
 use crate::model::density_curves::max_density;
 /// Scanning stage: convert print/film density back to RGB.
 ///
 /// Dispatches the spectral integration to the GPU backend when available.
 use rayon::prelude::*;
 
-use crate::color_reference::{ColorReference, scan_normalization, shared_wavelengths};
 use crate::gamut_compression::OutputGamutCompress;
 use crate::params::{GlareParams, RuntimeParams};
 use crate::profile::Profile;
@@ -64,7 +63,6 @@ fn scan_spectral_via_lut(
     density_cmy: &ImageBuf,
     scan: &SpectralScan<'_>,
     range: &LutRange,
-    color_ref: &ColorReference,
 ) -> ImageBuf {
     // log_xyz LUT — same function Python LUTs.
     let lut_log_xyz = crate::backend::cpu_backend::scan_log_xyz_cpu(
@@ -77,18 +75,9 @@ fn scan_spectral_via_lut(
     let prepared = prepare_pchip_3d(lut_log_xyz, range.steps);
     apply_pchip_lut(density_cmy, &prepared, range, |log_xyz| {
         // Post-LUT: 10^log_xyz → CAT → xyz_to_rgb, mirroring Python's
-        // `_density_to_rgb` AFTER the LUT call. bw_correction and
-        // glare run after this returns (RGB space).
-        let mut xyz = [exp10(log_xyz[0]), exp10(log_xyz[1]), exp10(log_xyz[2])];
-        // B&W/slide luminance remap on the pre-CAT scan XYZ (Python's
-        // black_white_xyz_correction). Scalar scale from the Y channel;
-        // no-op when color_ref has no remap.
-        let scale = color_ref.xyz_scale(xyz[1]);
-        if scale != 1.0 {
-            xyz[0] *= scale;
-            xyz[1] *= scale;
-            xyz[2] *= scale;
-        }
+        // `_density_to_rgb` AFTER the LUT call. Glare runs after this
+        // returns (RGB space).
+        let xyz = [exp10(log_xyz[0]), exp10(log_xyz[1]), exp10(log_xyz[2])];
         matrix_vector_product(scan.xyz_to_rgb, matrix_vector_product(scan.cat, xyz))
     })
 }
@@ -99,7 +88,6 @@ pub struct ScanInputs<'a> {
     /// The scanned film or print.
     pub profile: &'a Profile,
     pub params: &'a RuntimeParams,
-    pub color_ref: &'a ColorReference,
     pub gamut: &'a OutputGamutCompress,
     /// Viewing light source of `profile`. It must have full f64 precision:
     /// f32 values cause a drift of ~5e-6 after the sum over 81 wavelengths.
@@ -157,6 +145,24 @@ pub fn scan(
     rgb
 }
 
+/// XYZ-luminance normalization (`sum illuminant·CMF_Y`) over the shared
+/// wavelength range — the denominator `scan_log_xyz_cpu` divides by.
+fn scan_normalization(illuminant: &[f64], channel_density: &[[f64; 3]]) -> f64 {
+    let n_wl = shared_wavelengths(illuminant, channel_density);
+    (0..n_wl)
+        .map(|i| illuminant[i] * spectral::CMF_Y_F64[i])
+        .sum()
+}
+
+/// Number of wavelengths that the light source, the density, and the color matching
+/// functions all have.
+fn shared_wavelengths(illuminant: &[f64], channel_density: &[[f64; 3]]) -> usize {
+    illuminant
+        .len()
+        .min(channel_density.len())
+        .min(spectral::N_WAVELENGTHS)
+}
+
 /// White point of the viewing light source, from the first `n_wl` wavelengths.
 ///
 /// Compute it at runtime (matches Python's
@@ -180,34 +186,15 @@ fn viewing_white(illuminant: &[f64], n_wl: usize, normalization: f64) -> [f64; 3
 }
 
 /// Spectral integration of the density, directly or with a table.
-///
-/// The faithful B&W/slide luminance remap (color_ref.has_remap) applies
-/// per-pixel on the scan XYZ inside scan_spectral_via_lut — so route
-/// through the LUT path when it's active (the LUT result matches the
-/// direct spectral path to sub-LSB, and only this path exposes the
-/// pre-CAT XYZ hook). Otherwise honour use_scanner_lut.
-///
-/// The remap is the full white/black correction. For the combos where no
-/// remap is built we apply nothing: scan_film+negative because upstream
-/// Python explicitly skips it (`black_white_xyz_correction`: "do not
-/// correct negative film scans"), and a positive print paper because
-/// upstream crashes there (its printing exposure correction returns None)
-/// — unsupported, and unrepresentable with the shipped profiles anyway.
 fn density_to_rgb(
     density_cmy: &ImageBuf,
     spectral_scan: &SpectralScan<'_>,
     inputs: &ScanInputs<'_>,
     backend: &dyn ComputeBackend,
 ) -> ImageBuf {
-    let ScanInputs {
-        profile,
-        params,
-        color_ref,
-        ..
-    } = *inputs;
-    if color_ref.has_remap() || params.settings.use_scanner_lut {
-        let range = scanner_lut_range(profile, params);
-        scan_spectral_via_lut(density_cmy, spectral_scan, &range, color_ref)
+    if inputs.params.settings.use_scanner_lut {
+        let range = scanner_lut_range(inputs.profile, inputs.params);
+        scan_spectral_via_lut(density_cmy, spectral_scan, &range)
     } else {
         backend.scan_spectral(density_cmy, spectral_scan)
     }
@@ -230,7 +217,8 @@ fn add_viewing_glare(
     // Two-step: M_base @ M_cat @ illu_xyz — same order as the
     // per-pixel scan path so the glare offset stays consistent.
     let adapted = matrix_vector_product(spectral_scan.cat, illuminant_xyz);
-    let glare_rgb_offset = matrix_vector_product(spectral_scan.xyz_to_rgb, adapted).map(from_f64);
+    let glare_rgb_offset =
+        matrix_vector_product(spectral_scan.xyz_to_rgb, adapted).map(|value| value as f32);
     let glare_amount = crate::model::glare::compute_random_glare_amount(
         rgb.width,
         rgb.height,
@@ -263,12 +251,12 @@ fn compress_gamut(rgb: &mut ImageBuf, gamut: &OutputGamutCompress) {
 /// ~1e-5 before encoding. We replicate it so the scan-stage output
 /// stays near Python.
 fn encode_and_clip(rgb: &mut ImageBuf, output_color_space: ColorSpace, encode: bool) {
-    let zero = from_f64(0.0);
-    let one = from_f64(1.0);
+    let zero = 0.0;
+    let one = 1.0;
     if encode {
         let matrix = rgb_to_rgb_identity_matrix(output_color_space);
         rgb.map_pixels(|px| {
-            let encoded = |v| srgb_encode(from_f64(v).clamp(zero, one)) as f64;
+            let encoded = |v| srgb_encode((v as f32).clamp(zero, one)) as f64;
             matrix_vector_product(&matrix, px).map(encoded)
         });
     } else {

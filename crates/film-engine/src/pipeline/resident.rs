@@ -2,8 +2,8 @@
 //! chain to the backend in one call.
 
 use crate::backend::{
-    ComputeBackend, DiffusionGpuPlan, DirCouplersGpuParams, FilmChainParams, FrontPass,
-    GlareGpuParams, GrainGpuParams, HalationGpuParams, HighlightBoostGpuParams, UnsharpGpuParams,
+    ComputeBackend, DirCouplersGpuParams, FilmChainParams, FrontPass, GlareGpuParams,
+    GrainGpuParams, HalationGpuParams, HighlightBoostGpuParams, UnsharpGpuParams,
 };
 use crate::math::image::ImageBuf;
 use crate::math::matrix::{matrix_product, matrix_vector_product};
@@ -11,8 +11,7 @@ use crate::model::couplers::{PreparedDirCouplers, prepare_dir_couplers};
 use crate::model::density_curves::{max_density, normalize_density_curves};
 
 use super::Pipeline;
-use crate::color_reference::ColorReference;
-use crate::params::{DiffusionFilterParams, FilmRenderingParams, GrainParams, HalationParams};
+use crate::params::{FilmRenderingParams, GrainParams, HalationParams};
 use crate::profile::Profile;
 use crate::stages;
 
@@ -29,7 +28,6 @@ impl Pipeline {
         &self,
         image: &ImageBuf,
         backend: &dyn ComputeBackend,
-        color_ref: &ColorReference,
     ) -> Option<ImageBuf> {
         let params = &self.params;
         let film_render = &params.film_render;
@@ -54,23 +52,14 @@ impl Pipeline {
         } else {
             print_channel_density.len()
         });
-        // The CPU applies the correction as a further multiplication of the raw
-        // exposure. It is 1.0 except on a corrected print scan.
-        let print_exposure_scale =
-            params.enlarger.print_exposure as f64 * color_ref.printing_exposure_correction;
         let dir_couplers = film_render
             .dir_couplers
             .active
             .then(|| DirCouplerInputs::new(&self.film, film_render, pixel_size_um));
-        let enlarger_diffusion = if scan_film {
-            None
-        } else {
-            diffusion_plan(&params.enlarger.diffusion_filter, pixel_size_um, image)
-        };
 
         backend.try_run_film_chain(&FilmChainParams {
             image,
-            front: self.front_pass(self.exposure_scale(image, color_ref))?,
+            front: self.front_pass(),
             film_log_exposure: &film_log_exposure,
             film_density_curves_normalized: &film_curves,
             film_gamma: film_render.density_curve_gamma as f64,
@@ -78,17 +67,16 @@ impl Pipeline {
             film_base_density: &self.film.data.base_density,
             print_illuminant: &self.print_illuminant,
             print_sensitivity: &self.print.sensitivity_f64(),
-            print_normalization_factor: self.print_exposure_factor * print_exposure_scale,
+            print_normalization_factor: self.print_exposure_factor
+                * params.enlarger.print_exposure as f64,
             print_log_exposure: &print_log_exposure,
             print_density_curves: &print_curves,
             print_gamma,
             print_channel_density: &print_channel_density,
             print_base_density: &self.print.data.base_density,
-            preflash: self.preflash_raw,
             viewing_illuminant: &scan_light.illuminant,
             scan_normalization: scan_light.normalization,
             scan_xyz_to_rgb: &scan_light.xyz_to_rgb,
-            bw_xyz_remap: color_ref.xyz_remap(),
             scan_film,
             halation: halation_params(&film_render.halation, pixel_size_um),
             dir_couplers: dir_couplers
@@ -103,54 +91,19 @@ impl Pipeline {
             scanner_lens_blur_px: (params.scanner.lens_blur > 0.0)
                 .then_some(params.scanner.lens_blur),
             highlight_boost: highlight_boost_params(&film_render.halation),
-            diffusion: diffusion_plan(&params.camera.diffusion_filter, pixel_size_um, image),
-            enlarger_diffusion,
-            print_exposure_scale,
             output_cctf_encoding: params.io.output_cctf_encoding,
         })
     }
 
-    /// Auto-exposure × manual compensation × filming correction of the scanner.
-    ///
-    /// The metering stays on the CPU (about 30 ms at 6 MP). Its result is one number.
-    fn exposure_scale(&self, image: &ImageBuf, color_ref: &ColorReference) -> f64 {
-        let camera = &self.params.camera;
-        let mut scale = 1.0f64;
-        if camera.auto_exposure {
-            let auto_exposure_ev = stages::filming::measure_autoexposure_ev(
-                image,
-                &stages::filming::metering_matrix(self.input_color_space),
-                camera.auto_exposure_method,
-            );
-            scale *= 2.0f64.powf(auto_exposure_ev as f64);
-        }
-        if camera.exposure_compensation_ev != 0.0 {
-            scale *= 2.0f64.powf(camera.exposure_compensation_ev as f64);
-        }
-        scale * color_ref.filming_exposure_correction
-    }
-
-    /// Build the RGB to film exposure pass of the active upsampler.
-    ///
-    /// The two upsamplers are homogeneous in the input RGB. Thus the matrix can
-    /// hold `exposure_scale`, and the chain needs no separate scale pass.
-    fn front_pass(&self, exposure_scale: f64) -> Option<FrontPass<'_>> {
-        if let Some(tc_lut) = self.tc_lut.as_ref() {
-            let rgb_to_adapted_xyz = crate::math::spectral::build_rgb_to_adapted_xyz(
+    /// Build the RGB to film exposure pass.
+    fn front_pass(&self) -> FrontPass<'_> {
+        FrontPass {
+            tc_lut: &self.tc_lut,
+            rgb_to_adapted_xyz: crate::math::spectral::build_rgb_to_adapted_xyz(
                 self.input_color_space,
                 self.front_illuminant.spd,
-                self.params.settings.use_cat16,
-            );
-            return Some(FrontPass::Hanatos2025 {
-                tc_lut,
-                rgb_to_adapted_xyz: fold_exposure(rgb_to_adapted_xyz, exposure_scale),
-            });
+            ),
         }
-        let core = self.mallett_core.as_ref()?;
-        let matrix = crate::mallett::film_matrix(core, self.input_color_space);
-        Some(FrontPass::Mallett2019 {
-            matrix: fold_exposure(matrix, exposure_scale),
-        })
     }
 
     /// Prepare the viewing light of the scanner for `wavelength_count` samples.
@@ -267,15 +220,6 @@ fn narrow(values: [f64; 3]) -> [f32; 3] {
     values.map(|v| v as f32)
 }
 
-/// Multiply `matrix` by `exposure_scale`, unless the scale has no effect.
-fn fold_exposure(matrix: [[f64; 3]; 3], exposure_scale: f64) -> [[f64; 3]; 3] {
-    if (exposure_scale - 1.0).abs() > 1e-9 {
-        matrix.map(|row| row.map(|v| v * exposure_scale))
-    } else {
-        matrix
-    }
-}
-
 /// Mirrors `apply_halation_um`, with the widths converted from µm to pixels.
 fn halation_params(halation: &HalationParams, pixel_size_um: f32) -> Option<HalationGpuParams> {
     if !halation.active {
@@ -346,21 +290,4 @@ fn grain_params(grain: &GrainParams, film: &Profile, pixel_size_um: f32) -> Opti
 fn unsharp_params(unsharp_mask: [f32; 2]) -> Option<UnsharpGpuParams> {
     let [sigma_px, amount] = unsharp_mask;
     (sigma_px > 0.0 && amount > 0.0).then_some(UnsharpGpuParams { sigma_px, amount })
-}
-
-/// Plan a diffusion filter for the size of `image`. `None` when it has no effect.
-fn diffusion_plan(
-    filter: &DiffusionFilterParams,
-    pixel_size_um: f32,
-    image: &ImageBuf,
-) -> Option<DiffusionGpuPlan> {
-    if !filter.active {
-        return None;
-    }
-    crate::model::diffusion::diffusion_gpu_plan(
-        &filter.to_model(),
-        pixel_size_um as f64,
-        image.width,
-        image.height,
-    )
 }

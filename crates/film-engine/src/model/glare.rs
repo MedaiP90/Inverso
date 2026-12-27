@@ -3,7 +3,6 @@
 
 use crate::math::gaussian;
 use crate::math::image::ImageBuf;
-use crate::math::precision::{Scalar, from_f64};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use rand_distr::{Distribution, LogNormal};
@@ -33,10 +32,10 @@ pub fn compute_random_glare_amount(
     roughness: f32,
     blur: f32,
     seed: u64,
-) -> Vec<Scalar> {
+) -> Vec<f32> {
     let n_pixels = (width as usize) * (height as usize);
     if percent <= 0.0 {
-        return vec![Scalar::default(); n_pixels];
+        return vec![0.0f32; n_pixels];
     }
     let (mu, sigma) = glare_distribution(percent, roughness);
     let dist = LogNormal::new(mu, sigma).unwrap_or_else(|_| {
@@ -44,8 +43,8 @@ pub fn compute_random_glare_amount(
     });
     let mut rng = StdRng::seed_from_u64(seed);
 
-    let mut glare: Vec<Scalar> = (0..n_pixels)
-        .map(|_| from_f64(dist.sample(&mut rng)))
+    let mut glare: Vec<f32> = (0..n_pixels)
+        .map(|_| dist.sample(&mut rng) as f32)
         .collect();
 
     if blur > 0.0 {
@@ -53,7 +52,7 @@ pub fn compute_random_glare_amount(
     }
 
     // Divide by 100 (CC-style fraction).
-    let inv100 = from_f64(1.0 / 100.0);
+    let inv100 = (1.0 / 100.0) as f32;
     for v in &mut glare {
         *v *= inv100;
     }
@@ -68,12 +67,8 @@ pub fn compute_random_glare_amount(
 ///   `M * (xyz + g * illu) = M*xyz + g * (M*illu)`
 /// so applying glare in either space gives the same result.
 ///
-/// `glare_amount` must be `width*height` Scalar values from `compute_random_glare_amount`.
-pub fn add_glare_with_amount(
-    image: &mut ImageBuf,
-    glare_amount: &[Scalar],
-    space_offset: [Scalar; 3],
-) {
+/// `glare_amount` must be `width*height` f32 values from `compute_random_glare_amount`.
+pub fn add_glare_with_amount(image: &mut ImageBuf, glare_amount: &[f32], space_offset: [f32; 3]) {
     debug_assert_eq!(glare_amount.len(), image.pixel_count());
     for (i, px) in image.pixels_mut().enumerate() {
         let g = glare_amount[i];

@@ -1,17 +1,15 @@
 //! Access to the data files of the engine: profiles, spectral tables, and filters.
 
 use std::borrow::Cow;
-use std::fs;
-use std::path::PathBuf;
 
 use crate::Error;
 
 const PROFILES_DIR: &str = "profiles";
 const PROFILE_EXTENSION: &str = ".json";
 
-/// Gives the content of the data files, from a folder or from memory.
+/// Gives the content of the data files.
 ///
-/// All paths are relative to the root of the data. They always use `/`, also on Windows.
+/// All paths are relative to the root of the data. They always use `/`.
 pub trait DataSource {
     /// Give the bytes of the file at `path`.
     ///
@@ -28,56 +26,6 @@ pub trait DataSource {
     ///
     /// Returns an error if the source cannot list its profiles.
     fn profile_stocks(&self) -> Result<Vec<String>, Error>;
-}
-
-/// Reads the data files from a folder.
-#[derive(Clone, Debug)]
-pub struct DirSource {
-    root: PathBuf,
-}
-
-impl DirSource {
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
-    }
-
-    fn full_path(&self, path: &str) -> PathBuf {
-        let mut full_path = self.root.clone();
-        // Windows does not accept `/` in paths that start with `\\?\`.
-        full_path.extend(path.split('/'));
-        full_path
-    }
-}
-
-impl DataSource for DirSource {
-    fn read(&self, path: &str) -> Result<Cow<'_, [u8]>, Error> {
-        let full_path = self.full_path(path);
-        match fs::read(&full_path) {
-            Ok(bytes) => Ok(Cow::Owned(bytes)),
-            Err(source) => Err(Error::ReadData {
-                path: full_path.display().to_string(),
-                source,
-            }),
-        }
-    }
-
-    fn profile_stocks(&self) -> Result<Vec<String>, Error> {
-        let profiles_dir = self.full_path(PROFILES_DIR);
-        let entries = fs::read_dir(&profiles_dir).map_err(|source| Error::ReadData {
-            path: profiles_dir.display().to_string(),
-            source,
-        })?;
-        let mut stocks: Vec<String> = entries
-            .flatten()
-            .filter_map(|entry| {
-                let file_name = entry.file_name();
-                let stock = file_name.to_string_lossy();
-                stock.strip_suffix(PROFILE_EXTENSION).map(str::to_owned)
-            })
-            .collect();
-        stocks.sort();
-        Ok(stocks)
-    }
 }
 
 /// Give the path of a profile in a data source.
@@ -142,9 +90,6 @@ mod embedded {
 
     /// Reads the data files from the binary, so that the application needs no data folder.
     ///
-    /// The source does not contain the table of the `arctic2026alpha02` upsampling method,
-    /// because the table is large. That method gives an error with this source.
-    ///
     /// # License
     ///
     /// The film and paper profiles are the work of Andrea Volpato. Their license is
@@ -191,18 +136,6 @@ mod tests {
     use super::*;
 
     const MISSING_PATH: &str = "profiles/missing.json";
-
-    #[test]
-    fn dir_source_gives_the_full_path_of_a_missing_file() {
-        let source = DirSource::new("no_such_folder");
-
-        let error = source.read(MISSING_PATH).unwrap_err().to_string();
-
-        let full_path = PathBuf::from("no_such_folder")
-            .join("profiles")
-            .join("missing.json");
-        assert!(error.contains(&full_path.display().to_string()), "{error}");
-    }
 
     #[test]
     fn embedded_source_gives_the_path_of_a_missing_file() {

@@ -3,14 +3,10 @@ use crate::math::colorspace::{self, ColorSpace};
 use crate::math::image::ImageBuf;
 use crate::math::lut;
 use crate::math::matrix::{matrix_product, matrix_vector_product};
-use byteorder::{LittleEndian, ReadBytesExt};
 /// Spectral upsampling (Hanatos2025 method) and spectral constants.
 ///
 /// Wavelength grid: 380-780 nm at 5 nm intervals (81 samples).
-use std::io::Read;
-
 pub const WAVELENGTH_MIN: f32 = 380.0;
-pub const WAVELENGTH_MAX: f32 = 780.0;
 pub const WAVELENGTH_STEP: f32 = 5.0;
 pub const N_WAVELENGTHS: usize = 81;
 
@@ -322,19 +318,6 @@ pub const ILLUMINANT_D55: [f32; N_WAVELENGTHS] = [
     0.98933130, 0.91301847, 0.83669401, 0.72561205, 0.61451846, 0.74916008, 0.88380170, 0.85988119,
     0.83597232,
 ];
-pub const ILLUMINANT_D65: [f32; N_WAVELENGTHS] = [
-    0.57072795, 0.59740886, 0.62409091, 0.78458177, 0.94507378, 0.99492846, 1.04478429, 1.05589496,
-    1.06700563, 1.02846489, 0.98992529, 1.09374935, 1.19757455, 1.26690631, 1.33624949, 1.34084039,
-    1.34543129, 1.32857514, 1.31173041, 1.31779452, 1.32385862, 1.28324855, 1.24263848, 1.24573334,
-    1.24883962, 1.23997758, 1.23111554, 1.21391679, 1.19671803, 1.21326584, 1.22982506, 1.21107317,
-    1.19232127, 1.19026565, 1.18822144, 1.16511846, 1.14201549, 1.12108349, 1.10015149, 1.09703264,
-    1.09391380, 1.05335854, 1.01280329, 1.02034402, 1.02788475, 1.02555960, 1.02323560, 1.01238417,
-    1.00153274, 0.97635016, 0.95116871, 0.95351327, 0.95585783, 0.93488814, 0.91391845, 0.91499081,
-    0.91606316, 0.92784419, 0.93962522, 0.91682146, 0.89401769, 0.84512230, 0.79622805, 0.80700753,
-    0.81778702, 0.83343149, 0.84907710, 0.77630216, 0.70352722, 0.75081580, 0.79810438, 0.82780478,
-    0.85750517, 0.79187126, 0.72623849, 0.62817019, 0.53010303, 0.64651553, 0.76292802, 0.74338471,
-    0.72384139,
-];
 pub const ILLUMINANT_D50: [f32; N_WAVELENGTHS] = [
     0.28500907, 0.31632887, 0.34766031, 0.46076543, 0.57388219, 0.61580487, 0.65773919, 0.67822334,
     0.69871914, 0.68582343, 0.67292773, 0.77189179, 0.87086750, 0.94315561, 1.01544372, 1.03503170,
@@ -520,90 +503,6 @@ pub const ILLUMINANT_D55_F64: [f64; N_WAVELENGTHS] = [
     0.8598811871171415,
     0.8359723182853972,
 ];
-pub const ILLUMINANT_D65_F64: [f64; N_WAVELENGTHS] = [
-    0.5707279519739907,
-    0.5974088599028126,
-    0.6240909098471259,
-    0.784581772919553,
-    0.9450737780074718,
-    0.9949284642905997,
-    1.044784292589219,
-    1.0558949613064004,
-    1.0670056300235817,
-    1.028464891215129,
-    0.9899252944221679,
-    1.093749348804438,
-    1.1975745452021997,
-    1.2669063056935226,
-    1.3362494863397605,
-    1.3408403886157467,
-    1.3454312908917327,
-    1.3285751422366197,
-    1.3117304137364219,
-    1.317794515996493,
-    1.3238586182565644,
-    1.2832485473774433,
-    1.2426384764983223,
-    1.2457333384803924,
-    1.2488396206173782,
-    1.2399775804030368,
-    1.2311155401886955,
-    1.2139167868861207,
-    1.196718033583546,
-    1.2132658380559436,
-    1.2298250626832565,
-    1.211073168312189,
-    1.1923212739411213,
-    1.1902656460563512,
-    1.1882214383264968,
-    1.165118464932666,
-    1.1420154915388354,
-    1.1210834895944202,
-    1.100151487650005,
-    1.0970326433426123,
-    1.0939137990352197,
-    1.0533585448996927,
-    1.0128032907641653,
-    1.0203440190547963,
-    1.0278847473454273,
-    1.0255596038046542,
-    1.023235602279373,
-    1.0123841710787707,
-    1.0015327398781688,
-    0.9763501562742458,
-    0.9511687146858145,
-    0.9535132724899438,
-    0.955857830294073,
-    0.9348881418384369,
-    0.9139184533828008,
-    0.9149908059293558,
-    0.9160631584759108,
-    0.9278441902866253,
-    0.93962522209734,
-    0.9168214567622925,
-    0.8940176914272451,
-    0.8451222981570099,
-    0.7962280469022661,
-    0.8070075311269012,
-    0.8177870153515362,
-    0.8334314855701267,
-    0.8490770978042088,
-    0.7763021606058965,
-    0.7035272234075842,
-    0.7508158008812243,
-    0.7981043783548644,
-    0.8278047752433149,
-    0.8575051721317655,
-    0.7918712578020454,
-    0.726238485487817,
-    0.6281701891829027,
-    0.5301030348934798,
-    0.6465155260389825,
-    0.7629280171844853,
-    0.7433847060777811,
-    0.723841394971077,
-];
-
 /// Tungsten light source: the values of `standard_illuminant('T')` in Python.
 pub const ILLUMINANT_T: [f32; N_WAVELENGTHS] = narrow(&ILLUMINANT_T_F64);
 
@@ -809,7 +708,6 @@ pub fn find_illuminant(name: &str) -> Result<Illuminant, Error> {
     let (spd, spd_f64) = match name {
         "D50" => (&ILLUMINANT_D50, &ILLUMINANT_D50_F64),
         "D55" => (&ILLUMINANT_D55, &ILLUMINANT_D55_F64),
-        "D65" => (&ILLUMINANT_D65, &ILLUMINANT_D65_F64),
         "T" => (&ILLUMINANT_T, &ILLUMINANT_T_F64),
         "K75P" => (&ILLUMINANT_K75P, &ILLUMINANT_K75P_F64),
         _ => {
@@ -819,36 +717,6 @@ pub fn find_illuminant(name: &str) -> Result<Illuminant, Error> {
         }
     };
     Ok(Illuminant { spd, spd_f64 })
-}
-
-pub struct HanatosLut {
-    pub width: usize,
-    pub height: usize,
-    pub coeffs: Vec<[f32; 4]>,
-}
-
-impl HanatosLut {
-    pub fn load<R: Read>(mut reader: R) -> Result<Self, std::io::Error> {
-        let _h0 = reader.read_i32::<LittleEndian>()?;
-        let _h1 = reader.read_i32::<LittleEndian>()?;
-        let width = reader.read_i32::<LittleEndian>()? as usize;
-        let height = reader.read_i32::<LittleEndian>()? as usize;
-        let n_pixels = width * height;
-        let mut coeffs = Vec::with_capacity(n_pixels);
-        for _ in 0..n_pixels {
-            coeffs.push([
-                reader.read_f32::<LittleEndian>()?,
-                reader.read_f32::<LittleEndian>()?,
-                reader.read_f32::<LittleEndian>()?,
-                reader.read_f32::<LittleEndian>()?,
-            ]);
-        }
-        Ok(Self {
-            width,
-            height,
-            coeffs,
-        })
-    }
 }
 
 /// Pre-computed TC LUT: [size][size][channels], maps tc→per-channel film raw.
@@ -891,7 +759,6 @@ pub fn tc_to_xy(tx: f64, ty: f64) -> (f64, f64) {
 /// → `(x/y, 1, (1-x-y)/y)` chain, computed at full f64 precision.
 const D50_ILLUMINANT_XYZ_F64: [f64; 3] = [0.96419686124892201, 1.0, 0.82512259200404314];
 const D55_ILLUMINANT_XYZ_F64: [f64; 3] = [0.9567908993343901, 1.0, 0.92136745658606822];
-const D65_ILLUMINANT_XYZ_F64: [f64; 3] = [0.95042966940215057, 1.0, 1.0888005470297513];
 
 /// Compute the illuminant's xy chromaticity from its SPD (f64 precision).
 pub fn illuminant_to_xy(illuminant: &[f32]) -> (f64, f64) {
@@ -901,15 +768,12 @@ pub fn illuminant_to_xy(illuminant: &[f32]) -> (f64, f64) {
 
 /// f64 illuminant XYZ — matches Python's `_illuminant_to_xy` → xy_to_XYZ chain exactly.
 ///
-/// Uses pre-computed full-precision XYZ values for standard illuminants (D50/D55/D65),
+/// Uses pre-computed full-precision XYZ values for standard illuminants (D50/D55),
 /// or falls back to live SPD integration in f64.
 pub fn illuminant_xyz_f64(illuminant: &[f32]) -> [f64; 3] {
     if illuminant.len() == N_WAVELENGTHS {
         if (illuminant[0] - ILLUMINANT_D55[0]).abs() < 1e-6 {
             return D55_ILLUMINANT_XYZ_F64;
-        }
-        if (illuminant[0] - ILLUMINANT_D65[0]).abs() < 1e-6 {
-            return D65_ILLUMINANT_XYZ_F64;
         }
         if (illuminant[0] - ILLUMINANT_D50[0]).abs() < 1e-6 {
             return D50_ILLUMINANT_XYZ_F64;
@@ -954,45 +818,36 @@ pub fn xyz_to_xy_f64(xyz: [f64; 3]) -> (f64, f64) {
 }
 
 /// Chromatic adaptation from the white of `color_space` to the reference light source.
-fn input_adaptation(color_space: ColorSpace, ref_illuminant: &[f32], cat16: bool) -> [[f64; 3]; 3] {
+fn input_adaptation(color_space: ColorSpace, ref_illuminant: &[f32]) -> [[f64; 3]; 3] {
     let src_white = color_space.white_xyz();
     let dst_white = illuminant_xyz_f64(ref_illuminant);
-    if cat16 {
-        colorspace::chromatic_adaptation_matrix_cat16_f64(src_white, dst_white)
-    } else {
-        colorspace::chromatic_adaptation_matrix_f64(src_white, dst_white)
-    }
+    colorspace::chromatic_adaptation_matrix_cat16_f64(src_white, dst_white)
 }
 
 /// Build the combined `RGB → adapted-XYZ` matrix of the GPU front pass.
 ///
-/// `M = CAT02_adapt(src_white, dst_white) @ rgb_to_xyz`
+/// `M = CAT16_adapt(src_white, dst_white) @ rgb_to_xyz`
 ///
 /// The per-pixel work is then a single 3x3 matrix multiply, which lets a GPU
 /// shader compute the equivalent of `_rgb_to_tc_b` with no string lookups,
 /// no per-pixel matrix construction, and no chromatic-adaptation arithmetic.
-pub fn build_rgb_to_adapted_xyz(
-    color_space: ColorSpace,
-    ref_illuminant: &[f32],
-    cat16: bool,
-) -> [[f64; 3]; 3] {
-    let adapt = input_adaptation(color_space, ref_illuminant, cat16);
+pub fn build_rgb_to_adapted_xyz(color_space: ColorSpace, ref_illuminant: &[f32]) -> [[f64; 3]; 3] {
+    let adapt = input_adaptation(color_space, ref_illuminant);
     matrix_product(&adapt, &color_space.rgb_to_xyz())
 }
 
 /// Apply a 2D TC LUT to an image using bicubic interpolation.
 ///
-/// Full Hanatos2025 path with CAT02 adaptation:
-///   RGB → XYZ → CAT02 adapt → xy → tc → LUT → raw × brightness
+/// Full Hanatos2025 path with CAT16 adaptation:
+///   RGB → XYZ → CAT16 adapt → xy → tc → LUT → raw × brightness
 pub fn hanatos2025_rgb_to_raw(
     image: &ImageBuf,
     tc_lut: &TcLut,
     color_space: ColorSpace,
     ref_illuminant: &[f32],
-    cat16: bool,
 ) -> ImageBuf {
     let rgb_to_xyz = color_space.rgb_to_xyz();
-    let adapt = input_adaptation(color_space, ref_illuminant, cat16);
+    let adapt = input_adaptation(color_space, ref_illuminant);
     hanatos2025_rgb_to_raw_prepared(image, tc_lut, &rgb_to_xyz, &adapt)
 }
 
@@ -1060,9 +915,9 @@ mod tests {
     }
 
     #[test]
-    fn test_illuminant_to_xy_d65() {
-        let (x, y) = illuminant_to_xy(&ILLUMINANT_D65);
-        assert!((x - 0.3127).abs() < 0.01, "D65 x={x}");
-        assert!((y - 0.3290).abs() < 0.01, "D65 y={y}");
+    fn test_illuminant_to_xy_d50() {
+        let (x, y) = illuminant_to_xy(&ILLUMINANT_D50);
+        assert!((x - 0.3457).abs() < 0.01, "D50 x={x}");
+        assert!((y - 0.3585).abs() < 0.01, "D50 y={y}");
     }
 }

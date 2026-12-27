@@ -3,35 +3,17 @@
 /// Mirrors Python `profiles/io.py`. Profiles contain spectral sensitivity data,
 /// density curves, and metadata for each film stock and paper type.
 use serde::Deserialize;
-use std::path::Path;
 
 use crate::Error;
-use crate::data_source::{DataSource, DirSource, profile_path};
+use crate::data_source::{DataSource, profile_path};
 
 /// The print film for negative films that name no print stock (Double-X).
 const DEFAULT_PRINT_STOCK: &str = "kodak_2302";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Profile {
-    pub metadata: ProfileMetadata,
     pub info: ProfileInfo,
     pub data: ProfileData,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ProfileMetadata {
-    #[serde(default)]
-    pub version: String,
-    #[serde(default)]
-    pub copyright: String,
-    #[serde(default)]
-    pub created: String,
-    #[serde(default)]
-    pub license: String,
-    #[serde(default)]
-    pub citation: String,
-    #[serde(default)]
-    pub datasource: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -46,15 +28,9 @@ pub struct ProfileInfo {
     pub stage: String,
     #[serde(rename = "use", default = "default_still")]
     pub usage: String,
-    #[serde(default = "default_weak")]
-    pub antihalation: String,
     pub target_print: Option<String>,
     #[serde(default = "default_color")]
     pub channel_model: String,
-    #[serde(default = "default_status_m")]
-    pub densitometer: String,
-    #[serde(default = "default_log_sens")]
-    pub log_sensitivity_density_over_min: f64,
     #[serde(default = "default_d55")]
     pub reference_illuminant: String,
     #[serde(default = "default_d50")]
@@ -73,17 +49,8 @@ fn default_filming() -> String {
 fn default_still() -> String {
     "still".into()
 }
-fn default_weak() -> String {
-    "weak".into()
-}
 fn default_color() -> String {
     "color".into()
-}
-fn default_status_m() -> String {
-    "status_M".into()
-}
-fn default_log_sens() -> f64 {
-    0.2
 }
 fn default_d55() -> String {
     "D55".into()
@@ -94,14 +61,10 @@ fn default_d50() -> String {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProfileData {
-    #[serde(default)]
-    pub wavelengths: Vec<f64>,
     #[serde(default, deserialize_with = "deser_zero_matrix")]
     pub log_sensitivity: Vec<Vec<f64>>,
     #[serde(default, deserialize_with = "deser_zero_vec")]
     pub hanatos2025_adaptation_window_params: Vec<f64>,
-    #[serde(default, deserialize_with = "deser_zero_matrix")]
-    pub hanatos2025_adaptation_surface_params: Vec<Vec<f64>>,
     /// NaN-preserving: null values mean "no data at this wavelength"
     #[serde(default, deserialize_with = "deser_nullable_matrix")]
     pub channel_density: Vec<Vec<f64>>,
@@ -114,22 +77,15 @@ pub struct ProfileData {
         deserialize_with = "deser_base_density_rows"
     )]
     pub base_density_rows: Vec<Vec<f64>>,
-    /// Resolved base+fog spectrum (the selected development-time column of
-    /// `base_density_rows`). `load_profile` selects the default column;
-    /// `resolve_for_render` re-selects it from the chosen development time.
+    /// Base+fog spectrum of the middle development time, from `base_density_rows`.
     #[serde(skip)]
     pub base_density: Vec<f64>,
-    /// NaN-preserving
-    #[serde(default, deserialize_with = "deser_nullable_vec")]
-    pub midscale_neutral_density: Vec<f64>,
     #[serde(default)]
     pub log_exposure: Vec<f64>,
     #[serde(default, deserialize_with = "deser_zero_matrix")]
     pub density_curves: Vec<Vec<f64>>,
-    #[serde(default, deserialize_with = "deser_zero_tensor")]
-    pub density_curves_layers: Vec<Vec<Vec<f64>>>,
     /// Parametric fit of the density curves (sum-of-CDFs per channel), used by
-    /// the print-curve morph. Absent on older profiles. On B&W profiles the
+    /// the print curves. Absent on older profiles. On B&W profiles the
     /// first axis indexes development time instead of channels.
     #[serde(default)]
     pub density_curves_model: Option<DensityCurvesModel>,
@@ -210,26 +166,9 @@ where
 {
     read_matrix(deserializer, 0.0)
 }
-fn deser_zero_tensor<'de, D>(deserializer: D) -> Result<Vec<Vec<Vec<f64>>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let matrices: Option<Vec<Vec<Vec<Option<f64>>>>> = Deserialize::deserialize(deserializer)?;
-    Ok(matrices
-        .unwrap_or_default()
-        .into_iter()
-        .map(|rows| replace_nulls_in_rows(rows, 0.0))
-        .collect())
-}
 
 /// Null → NaN, for spectral data where null means "no measurement". The spectral
 /// calculations carry the NaN, as Python does.
-fn deser_nullable_vec<'de, D>(deserializer: D) -> Result<Vec<f64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    read_vec(deserializer, f64::NAN)
-}
 fn deser_nullable_matrix<'de, D>(deserializer: D) -> Result<Vec<Vec<f64>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -266,9 +205,6 @@ impl Profile {
     }
     pub fn is_positive(&self) -> bool {
         self.info.film_type == "positive"
-    }
-    pub fn is_paper(&self) -> bool {
-        self.info.support == "paper"
     }
     pub fn is_color(&self) -> bool {
         self.info.channel_model == "color"
@@ -403,18 +339,6 @@ pub fn list_profiles(source: &dyn DataSource) -> Result<Vec<ListedProfile>, Erro
         .collect())
 }
 
-/// Load a profile from a JSON file on disk.
-pub fn load_profile(path: &Path) -> Result<Profile, Error> {
-    let path_name = path.display().to_string();
-    match std::fs::read(path) {
-        Ok(bytes) => parse_profile(&bytes, path_name),
-        Err(e) => Err(Error::ReadData {
-            path: path_name,
-            source: e,
-        }),
-    }
-}
-
 /// Parse and check the JSON text of a profile. `path_name` is for the error message.
 fn parse_profile(json: &[u8], path_name: String) -> Result<Profile, Error> {
     let mut profile: Profile =
@@ -423,17 +347,9 @@ fn parse_profile(json: &[u8], path_name: String) -> Result<Profile, Error> {
             source,
         })?;
     validate_profile(&profile)?;
-    // Resolve the default base+fog column so the field is usable straight
-    // after load. `resolve_for_render` re-selects it for B&W development-time
-    // families when a specific time is requested.
-    let idx = development_time_index(&profile.data.development_time, None);
+    let idx = middle_time_index(&profile.data.development_time);
     profile.data.base_density = base_density_column(&profile.data.base_density_rows, idx);
     Ok(profile)
-}
-
-/// Load a profile by stock name from a data directory.
-pub fn load_profile_by_name(data_dir: &Path, stock: &str) -> Result<Profile, Error> {
-    load_profile_from(&DirSource::new(data_dir), stock)
 }
 
 /// Load a profile by stock name from a data source.
@@ -447,28 +363,10 @@ pub fn load_profile_from(source: &dyn DataSource, stock: &str) -> Result<Profile
     parse_profile(&bytes, path)
 }
 
-/// Index into a development-time family: nearest entry to `requested` by
-/// absolute difference, or the floor-middle entry when unset. Mirrors
-/// Python `select_development_time` (`None` → `(N-1)//2`, else nearest).
-/// Public so the GUI's picker resolves the selection identically.
-pub fn development_time_index(times: &[f64], requested: Option<f64>) -> usize {
-    if times.len() <= 1 {
-        return 0;
-    }
-    match requested {
-        Some(t) => times
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                (*a - t)
-                    .abs()
-                    .partial_cmp(&(*b - t).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-            .map(|(i, _)| i)
-            .unwrap_or(0),
-        None => (times.len() - 1) / 2,
-    }
+/// Index of the floor-middle entry of a development-time family. Mirrors Python
+/// `select_development_time` without a requested time.
+fn middle_time_index(times: &[f64]) -> usize {
+    times.len().saturating_sub(1) / 2
 }
 
 /// Extract one column of the per-wavelength base-density rows (clamping the
@@ -483,30 +381,27 @@ fn base_density_column(rows: &[Vec<f64>], idx: usize) -> Vec<f64> {
 }
 
 /// Resolve a profile for rendering: collapse a B&W development-time family
-/// to the requested time and broadcast the single channel onto the engine's
+/// to its middle time and broadcast the single channel onto the engine's
 /// 3-channel layout. Colour profiles pass through untouched.
 ///
-/// Mirrors upstream's `select_development_time` (nearest entry; default the
-/// floor-middle of the family) followed by its `n_channels == 1` semantics:
+/// Mirrors upstream's `select_development_time` followed by its `n_channels == 1` semantics:
 /// the engine runs the same per-channel math on identical replicated
 /// channels, while `channel_density` becomes `[dye, 0, 0]` so every spectral
 /// integration computes exactly the upstream single-channel
 /// `density · dye_spectrum` (the G/B lanes carry no spectral weight).
-pub fn resolve_for_render(mut profile: Profile, development_time: Option<f64>) -> Profile {
+pub fn resolve_for_render(mut profile: Profile) -> Profile {
     if !profile.is_bw() {
         return profile;
     }
-    let idx = development_time_index(&profile.data.development_time, development_time);
+    let idx = middle_time_index(&profile.data.development_time);
     let d = &mut profile.data;
 
-    // 1. Collapse the development-time family (columns of density_curves,
-    //    base_density, and rows of the curves model) to the chosen entry.
+    // 1. Collapse the development-time family (columns of density_curves and
+    //    rows of the curves model) to the chosen entry.
     for row in &mut d.density_curves {
         let i = idx.min(row.len().saturating_sub(1));
         *row = vec![row.get(i).copied().unwrap_or(0.0)];
     }
-    d.base_density = base_density_column(&d.base_density_rows, idx);
-    d.base_density_rows = d.base_density.iter().map(|&v| vec![v]).collect();
     if let Some(model) = &mut d.density_curves_model {
         let pick = |m: &[Vec<f64>]| -> Vec<Vec<f64>> {
             m.get(idx.min(m.len().saturating_sub(1)))
@@ -517,19 +412,6 @@ pub fn resolve_for_render(mut profile: Profile, development_time: Option<f64>) -
         model.centers = pick(&model.centers);
         model.amplitudes = pick(&model.amplitudes);
         model.sigmas = pick(&model.sigmas);
-    }
-    // Layers are n_le × n_layers × n_times on B&W families (upstream slices
-    // `[:, :, idx]`). Unconsumed by the runtime today, but collapse anyway so
-    // no future consumer reads the stale family.
-    for layer_row in &mut d.density_curves_layers {
-        for layer in layer_row.iter_mut() {
-            let i = idx.min(layer.len().saturating_sub(1));
-            *layer = vec![layer.get(i).copied().unwrap_or(0.0)];
-        }
-    }
-    if !d.development_time.is_empty() {
-        let i = idx.min(d.development_time.len() - 1);
-        d.development_time = vec![d.development_time[i]];
     }
 
     // 2. Broadcast the single channel to the 3-channel engine layout.
@@ -692,13 +574,10 @@ mod tests {
 
     #[test]
     fn missing_profile_gives_an_error_with_its_path() {
-        let error = load_profile_by_name(Path::new("no_such_folder"), "missing").unwrap_err();
+        let error = load_profile_from(&EmbeddedSource, "missing").unwrap_err();
 
-        let path = Path::new("no_such_folder")
-            .join("profiles")
-            .join("missing.json");
         assert!(
-            error.to_string().contains(&path.display().to_string()),
+            error.to_string().contains("profiles/missing.json"),
             "{error}"
         );
     }
@@ -717,23 +596,21 @@ mod tests {
         assert!(p.data.log_sensitivity.iter().all(|r| r.len() == 1));
         assert!(p.data.density_curves.iter().all(|r| r.len() == 5));
         assert!(p.data.base_density_rows.iter().all(|r| r.len() == 5));
-        // load_profile resolves the default (floor-middle) base column.
+        // The loader resolves the floor-middle base column.
         assert_eq!(p.data.base_density.len(), 81);
         // Whole-field nulls parse as empty.
-        assert!(p.data.midscale_neutral_density.is_empty());
         assert!(p.data.hanatos2025_adaptation_window_params.is_empty());
     }
 
-    /// Resolving collapses the family to the requested (nearest) time and
+    /// Resolving collapses the family to the middle time and
     /// broadcasts the single channel to the 3-channel engine layout with the
     /// `[dye, 0, 0]` spectral encoding.
     #[test]
-    fn resolve_bw_selects_time_and_broadcasts() {
+    fn resolve_bw_selects_middle_time_and_broadcasts() {
         let p = data_profile("kodak_doublex");
-        // 10.0 is nearest to 9.0 (index 3).
-        let want_curve: Vec<f64> = p.data.density_curves.iter().map(|r| r[3]).collect();
-        let r = resolve_for_render(p, Some(10.0));
-        assert_eq!(r.data.development_time, vec![9.0]);
+        // The middle of the five times is 6.5 minutes.
+        let want_curve: Vec<f64> = p.data.density_curves.iter().map(|r| r[2]).collect();
+        let r = resolve_for_render(p);
         assert!(
             r.data
                 .log_sensitivity
@@ -779,7 +656,7 @@ mod tests {
     fn resolve_is_identity_for_colour() {
         let p = data_profile("kodak_gold_200");
         let before = p.data.density_curves.clone();
-        let r = resolve_for_render(p, Some(5.0));
+        let r = resolve_for_render(p);
         assert!(!r.is_bw());
         assert_eq!(r.data.density_curves, before);
     }
@@ -790,7 +667,6 @@ mod tests {
         assert_eq!(profile.info.stock.as_deref(), Some("kodak_portra_400"));
         assert_eq!(profile.info.film_type, "negative");
         assert_eq!(profile.info.support, "film");
-        assert_eq!(profile.data.wavelengths.len(), 81);
         assert_eq!(profile.data.log_exposure.len(), 256);
         assert_eq!(profile.data.density_curves.len(), 256);
     }

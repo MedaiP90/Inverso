@@ -10,15 +10,6 @@ use crate::math::image::ImageBuf;
 pub trait ComputeBackend: Send + Sync {
     fn gaussian_blur(&self, img: &ImageBuf, sigma: f32) -> ImageBuf;
 
-    /// Blur `img` with each of `sigmas`, returning one image per sigma.
-    /// GPU backends fuse the work into a single command buffer (one upload,
-    /// one submit, one readback) — much cheaper than N independent
-    /// `gaussian_blur` calls when N > 1. Default implementation calls the
-    /// per-sigma kernel in a loop.
-    fn gaussian_blur_multi(&self, img: &ImageBuf, sigmas: &[f32]) -> Vec<ImageBuf> {
-        sigmas.iter().map(|&s| self.gaussian_blur(img, s)).collect()
-    }
-
     /// Spectral scanning: density CMY → RGB via spectral integration.
     /// GPU backends override this with a compute shader.
     fn scan_spectral(&self, density_cmy: &ImageBuf, scan: &SpectralScan<'_>) -> ImageBuf {
@@ -33,8 +24,8 @@ pub trait ComputeBackend: Send + Sync {
 
     /// Hanatos2025 RGB → film raw exposure (the per-pixel bicubic LUT lookup).
     ///
-    /// CPU implementation does the two-step CAT02 adaptation (RGB → native
-    /// XYZ, then CAT02 adapt) per pixel for bit-exact Python parity —
+    /// CPU implementation does the two-step CAT16 adaptation (RGB → native
+    /// XYZ, then CAT16 adapt) per pixel for bit-exact Python parity —
     /// fusing both matrices into a single matmul gives a different ULP than
     /// applying them sequentially. GPU backends override and may collapse
     /// the two into a single matrix per the precision budget for live preview.
@@ -44,22 +35,15 @@ pub trait ComputeBackend: Send + Sync {
         tc_lut: &crate::math::spectral::TcLut,
         color_space: crate::math::colorspace::ColorSpace,
         ref_illuminant: &[f32],
-        cat16: bool,
     ) -> ImageBuf {
-        crate::math::spectral::hanatos2025_rgb_to_raw(
-            image,
-            tc_lut,
-            color_space,
-            ref_illuminant,
-            cat16,
-        )
+        crate::math::spectral::hanatos2025_rgb_to_raw(image, tc_lut, color_space, ref_illuminant)
     }
 
     /// log_raw → density_cmy via per-channel curve interpolation.
     ///
     /// Called twice per render (filming.develop + printing.develop). GPU
     /// backends override with `density_curve_interp.wgsl`; CPU falls back to
-    /// the f64 reference (`interpolate_exposure_to_density_f64`).
+    /// the f64 reference (`fast_interp_image_f64`).
     fn density_curve_interp(
         &self,
         log_raw: &ImageBuf,
@@ -93,13 +77,6 @@ pub trait ComputeBackend: Send + Sync {
         false
     }
 
-    /// True for f32 GPU backends where effects may trade exactness for
-    /// speed (the diffusion filter uses a downsampled sum-of-Gaussians
-    /// instead of the exact FFT convolution). CPU keeps the exact path.
-    fn is_gpu(&self) -> bool {
-        false
-    }
-
     fn name(&self) -> &str;
 }
 
@@ -118,8 +95,6 @@ pub struct PrintExposure<'a> {
     pub illuminant: &'a [f64],
     pub sensitivity: &'a [[f64; 3]],
     pub normalization_factor: f64,
-    /// Constant exposure that is added before the log10. `[0; 3]` is off.
-    pub preflash: [f64; 3],
 }
 
 /// What `scan_spectral` needs, in addition to the density of the film or print.
@@ -146,7 +121,7 @@ pub struct SpectralScan<'a> {
 /// DIR couplers, …) doesn't churn every callsite.
 pub struct FilmChainParams<'a> {
     pub image: &'a ImageBuf,
-    /// RGB → film-raw front pass (the configured upsampler).
+    /// RGB → film-raw front pass (the spectral upsampler).
     pub front: FrontPass<'a>,
     pub film_log_exposure: &'a [f64],
     pub film_density_curves_normalized: &'a [[f64; 3]],
@@ -161,17 +136,9 @@ pub struct FilmChainParams<'a> {
     pub print_gamma: f64,
     pub print_channel_density: &'a [[f64; 3]],
     pub print_base_density: &'a [f64],
-    /// Constant enlarger preflash raw 3-vector, added to the print exposure
-    /// before the inner log10 (Python `_compute_raw_preflash`). `[0; 3]` off.
-    pub preflash: [f64; 3],
     pub viewing_illuminant: &'a [f64],
     pub scan_normalization: f64,
     pub scan_xyz_to_rgb: &'a [[f64; 3]; 3],
-    /// B&W/slide scanner luminance remap `(m, q)` applied per-pixel on the
-    /// scan XYZ (`clip(m·Y+q, 0, 1)/(Y+1e-10)`). `None` is identity. The
-    /// filming/printing exposure halves of the correction are folded by the
-    /// caller into `rgb_to_adapted_xyz` / `print_normalization_factor`.
-    pub bw_xyz_remap: Option<(f64, f64)>,
     /// Scan the developed film directly instead of printing onto paper.
     /// When true the print_spectral + print density-curve passes are
     /// skipped and scan_spectral runs on the film density buffer using the
@@ -205,7 +172,7 @@ pub struct FilmChainParams<'a> {
     /// from `scanner.unsharp_mask`.
     pub unsharp: Option<UnsharpGpuParams>,
     /// Optional camera lens Gaussian blur on the raw film exposure buffer,
-    /// after camera diffusion and before halation.
+    /// after the highlight boost and before halation.
     pub camera_lens_blur_px: Option<f32>,
     /// Optional scanner lens Gaussian blur on the final RGB buffer, after
     /// glare/gamut compression and before unsharp.
@@ -213,53 +180,18 @@ pub struct FilmChainParams<'a> {
     /// Optional highlight reconstruction on the raw film exposure buffer,
     /// immediately after the front pass and before optical scatter.
     pub highlight_boost: Option<HighlightBoostGpuParams>,
-    /// Optional camera lens diffusion filter — applied on the raw film
-    /// exposure buffer right after hanatos2025, before halation (matching
-    /// the CPU filming order). A downsampled sum-of-Gaussians; see
-    /// `DiffusionGpuPlan`.
-    pub diffusion: Option<DiffusionGpuPlan>,
-    /// Optional enlarger diffusion filter. Applied in the print stage on
-    /// linear print raw between print_spectral and print density curves.
-    pub enlarger_diffusion: Option<DiffusionGpuPlan>,
-    /// The print_exposure × B&W printing correction scalar. Used
-    /// when `enlarger_diffusion` is active, to preserve the CPU
-    /// print-stage ordering around preflash.
-    pub print_exposure_scale: f64,
     /// Whether the final output should be sRGB-encoded after clamping. Mirrors
     /// `RuntimeParams::io.output_cctf_encoding`.
     pub output_cctf_encoding: bool,
 }
 
-/// RGB → film-raw front pass of the GPU-resident chain. Both variants are
-/// homogeneous in the input RGB, so the caller folds the exposure scale
-/// (auto-exposure × EV compensation × B&W filming correction) into the
-/// matrix — no separate scale pass.
-pub enum FrontPass<'a> {
-    /// Hanatos2025 spectral upsampling: per-pixel chromaticity LUT lookup.
-    Hanatos2025 {
-        tc_lut: &'a crate::math::spectral::TcLut,
-        /// Combined input-RGB → CAT-adapted-XYZ matrix (row-major).
-        rgb_to_adapted_xyz: [[f64; 3]; 3],
-    },
-    /// Mallett2019 reflectance-basis upsampling: one rgb → raw 3×3 matmul
-    /// (`core · M_cs`, see `mallett.rs`).
-    Mallett2019 { matrix: [[f64; 3]; 3] },
-}
-
-/// Pre-computed plan for the GPU-resident diffusion filter. The per-channel
-/// PSF is decomposed into Gaussian components (3 per PSF sub-component) and
-/// the whole scattered field is computed on an image downsampled by `d` so
-/// the blur σ stay small. `sigmas`/`coeffs` are parallel: component `i`
-/// blurs the downsampled image at `sigmas[i]` (working-resolution px) and
-/// adds `coeffs[i]` (per-channel) into the accumulator.
-#[derive(Debug, Clone)]
-pub struct DiffusionGpuPlan {
-    pub d: u32,
-    pub small_w: u32,
-    pub small_h: u32,
-    pub p_s: f32,
-    pub sigmas: Vec<f32>,
-    pub coeffs: Vec<[f32; 3]>,
+/// RGB → film-raw front pass of the GPU-resident chain: Hanatos2025 spectral
+/// upsampling with one chromaticity LUT lookup per pixel. It is homogeneous in
+/// the input RGB, so the matrix can hold an exposure scale.
+pub struct FrontPass<'a> {
+    pub tc_lut: &'a crate::math::spectral::TcLut,
+    /// Combined input-RGB → CAT-adapted-XYZ matrix (row-major).
+    pub rgb_to_adapted_xyz: [[f64; 3]; 3],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -330,11 +262,11 @@ pub struct GamutGpuParams<'a> {
     /// Lightness-axis bounds of the `C_max` table grid.
     pub l_min: f32,
     pub l_max: f32,
-    /// `C_max(L, h)` table, row-major `[n_l][n_h]`. Empty for aces_rgc.
+    /// `C_max(L, h)` table, row-major `[n_l][n_h]`.
     pub cmax: &'a [f64],
     pub n_l: u32,
     pub n_h: u32,
-    /// Linear output RGB → XYZ, and its inverse. Not used by aces_rgc.
+    /// Linear output RGB → XYZ, and its inverse.
     pub rgb_to_xyz: &'a [[f64; 3]; 3],
     pub xyz_to_rgb: &'a [[f64; 3]; 3],
 }
