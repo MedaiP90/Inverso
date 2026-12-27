@@ -1,6 +1,7 @@
 //! Full render of a digital photo: film, paper, and encoded output image.
 
 use inverso_core::{CameraImage, LinearImage, OutputColorSpace, PrintSettings, downscale};
+use inverso_film_engine::film_chain::{FilmChain, FilmChainError};
 use inverso_film_engine::params::RuntimeParams;
 use rayon::prelude::*;
 
@@ -112,14 +113,44 @@ impl Printer {
     ///
     /// Returns an error if the image is too large for the engine.
     pub fn print(&self, photo: CameraImage, auto_exposure: f32) -> Result<LinearImage, PrintError> {
+        self.expose(self.light(photo, auto_exposure)?)
+    }
+
+    /// The same as [`Printer::print`], but on the GPU `chain`. If `chain` gives
+    /// no picture, the CPU makes it, and the second value tells why.
+    ///
+    /// The grain and the glare have the same strength as on the CPU, but another
+    /// pattern.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Printer::print`]. An error of `chain` is not an error of the
+    /// print.
+    pub fn print_on(
+        &self,
+        chain: &dyn FilmChain,
+        photo: CameraImage,
+        auto_exposure: f32,
+    ) -> Result<(LinearImage, Option<FilmChainError>), PrintError> {
+        let light = self.light(photo, auto_exposure)?;
+        let (picture, error) = self.simulation.run_on(chain, light)?;
+        Ok((self.finish(picture)?, error))
+    }
+
+    /// The light of `photo` on the film, in linear ProPhoto RGB.
+    fn light(&self, photo: CameraImage, auto_exposure: f32) -> Result<LinearImage, PrintError> {
         let matrix = input_matrix(photo.camera_to_xyz, &self.settings, auto_exposure);
-        self.expose(apply_input_matrix(photo.image, &matrix)?)
+        apply_input_matrix(photo.image, &matrix)
     }
 
     /// Prints `light`, linear ProPhoto RGB with no negative value, and returns
     /// the picture with encoded values.
     pub(crate) fn expose(&self, light: LinearImage) -> Result<LinearImage, PrintError> {
-        let picture = self.simulation.run(light)?;
+        self.finish(self.simulation.run(light)?)
+    }
+
+    /// Gives the linear `picture` its final size and its encoding.
+    fn finish(&self, picture: LinearImage) -> Result<LinearImage, PrintError> {
         encode(limit_size(picture, self.long_side), self.color_space)
     }
 }
@@ -181,6 +212,7 @@ pub(crate) mod tests {
     use inverso_core::color::{SRGB_TO_XYZ, srgb_decode};
 
     use super::*;
+    use crate::test_utils::FailingChain;
     use crate::{films, papers};
 
     /// Linear value of mid-gray in the engine.
@@ -490,6 +522,27 @@ pub(crate) mod tests {
         assert!(noise(&none) < 1e-4, "{}", noise(&none));
         let ratio = noise(&render(2.0)) / noise(&render(1.0));
         assert!((1.8..2.2).contains(&ratio), "{ratio}");
+    }
+
+    #[test]
+    fn a_chain_without_a_picture_gives_the_picture_of_the_cpu() {
+        let output = PrintOutput {
+            long_side: Some(16),
+            ..photo_part(32)
+        };
+        let printer = Printer::new(&on_film(NEGATIVE), &output).unwrap();
+        let photo = gray_photo(32, 16, MID_GRAY);
+        let expected = printer.print(photo.clone(), 0.5).unwrap();
+        for error in [
+            FilmChainError::TooLarge("fake".into()),
+            FilmChainError::Failed("fake".into()),
+        ] {
+            let chain = FailingChain(error.clone());
+
+            let print = printer.print_on(&chain, photo.clone(), 0.5).unwrap();
+
+            assert_eq!(print, (expected.clone(), Some(error)));
+        }
     }
 
     #[test]

@@ -90,14 +90,12 @@ pub fn run(
     let outcome = print_report(&report, indices.len(), &args.out, |index| {
         source_of(&roll, index)
     });
-    if let Some(notice) = &report.gpu_notice {
-        eprintln!("{}", notice.text());
-    }
     print_frames_to_check(&roll);
     Ok(outcome)
 }
 
-/// Tells the user which of the `total` files were written and which failed.
+/// Tells the user which of the `total` files were written, which failed, and
+/// whether the GPU failed.
 /// `source_of` gives the input file of an index in the report.
 pub fn print_report<'a>(
     report: &ExportReport,
@@ -119,6 +117,9 @@ pub fn print_report<'a>(
     }
     if report.cancelled {
         eprintln!("cancelled: the other frames were not converted");
+    }
+    if let Some(notice) = &report.gpu_notice {
+        eprintln!("{}", notice.text());
     }
     if report.failures.is_empty() && !report.cancelled {
         Outcome::Complete

@@ -10,9 +10,10 @@ use std::time::Instant;
 use inverso_core::test_utils::uniform_source;
 use inverso_core::{LinearImage, NormRect, OutputColorSpace, downscale};
 use inverso_engine::{
-    EngineError, ExportJob, ExportReport, ExportSettings, LutSize, PRINT_ENGINE, PrintPart,
-    PrintView, Progress, RenderSize, SessionEngine,
+    Backend, EngineError, ExportJob, ExportReport, ExportSettings, LutSize, PRINT_ENGINE,
+    PrintPart, PrintView, Progress, RenderSize, SessionEngine,
 };
+use inverso_gpu::test_utils::usable_gpu;
 use inverso_io::WhiteBalance;
 use inverso_print::{Effects, PrintOutput, Printer, auto_exposure};
 use inverso_project::{FilmFormat, Orientation, PrintSession, SessionPhoto};
@@ -715,6 +716,75 @@ fn small_print_and_export(
     (view.picture, export)
 }
 
+/// Without noise, the pixels of the GPU and the CPU agree.
+#[test]
+fn an_export_and_an_effects_preview_on_the_gpu_agree_with_the_cpu() {
+    let Some(gpu) = usable_gpu() else {
+        return;
+    };
+    let dir = test_dir("gpu-slide");
+    let path = dir.join("photo.tif");
+    write_bright_squares(&path);
+    let mut session = slide_session([path]);
+    session.settings.print.halation = 1.0;
+    let part = PrintPart {
+        x: 200,
+        y: 100,
+        width: 200,
+        height: 150,
+    };
+    let cpu = SessionEngine::default();
+    let gpu = cpu.clone().with_backend(Backend::Gpu(gpu));
+
+    let [expected, actual] = [(&cpu, "cpu"), (&gpu, "gpu")].map(|(engine, name)| {
+        let job = job(dir.join(name));
+        let report = engine
+            .export(&session, &[0], &job, |_| {}, &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(report.gpu_notice, None);
+        let preview = engine.effects_view(&session, 0, part, 1.0).unwrap();
+        assert_eq!(preview.gpu_notice, None);
+        [read_encoded(&report.written[0]), preview.picture]
+    });
+
+    for (expected, actual) in expected.iter().zip(&actual) {
+        let max = *differences(expected, actual).last().unwrap();
+        println!("largest difference: {max} of 255");
+        assert!(max <= 1.0, "{max}");
+    }
+}
+
+/// The grain has another pattern on the GPU. This also shows that the export uses
+/// the GPU.
+#[test]
+fn an_export_with_grain_on_the_gpu_has_the_strength_of_the_cpu() {
+    let Some(gpu) = usable_gpu() else {
+        return;
+    };
+    let dir = test_dir("gpu-grain");
+    let path = dir.join("photo.tif");
+    write_gray(&path, (600, 400));
+    let session = PrintSession::new(PRINT_ENGINE, vec![SessionPhoto::new(path)]);
+    let cpu = SessionEngine::default();
+    let gpu = cpu.clone().with_backend(Backend::Gpu(gpu));
+
+    let [expected, actual] = [(&cpu, "cpu"), (&gpu, "gpu")].map(|(engine, name)| {
+        let job = job(dir.join(name));
+        let report = engine
+            .export(&session, &[0], &job, |_| {}, &AtomicBool::new(false))
+            .unwrap();
+        read_encoded(&report.written[0])
+    });
+
+    assert_ne!(expected, actual, "the export did not use the GPU");
+    let ((mean, noise), (expected_mean, expected_noise)) =
+        (mean_and_noise(&actual), mean_and_noise(&expected));
+    let difference = (mean - expected_mean).abs() * 255.0;
+    assert!(difference < 0.5, "{difference}");
+    let ratio = noise / expected_noise;
+    assert!((0.95..1.05).contains(&ratio), "{ratio}");
+}
+
 #[test]
 fn a_small_print_has_the_grain_of_an_export_of_that_size() {
     let dir = test_dir("effects-small-grain");
@@ -780,9 +850,16 @@ fn time_of_a_part_with_effects() {
         [(x / 24) as u8, (y / 16) as u8, ((x + y) % 251) as u8]
     });
     let session = PrintSession::new(PRINT_ENGINE, vec![SessionPhoto::new(path)]);
-    let engine = SessionEngine::default();
+    let cpu = SessionEngine::default();
     // The photo is decoded before the first measurement.
-    view(&engine, &session);
+    view(&cpu, &session);
+    print_times(&cpu, &session, "CPU");
+    if let Some(gpu) = usable_gpu() {
+        print_times(&cpu.with_backend(Backend::Gpu(gpu)), &session, "GPU");
+    }
+}
+
+fn print_times(engine: &SessionEngine, session: &PrintSession, device: &str) {
     for (width, height) in [(1600, 1000), (2220, 1380), (3500, 2060)] {
         let part = PrintPart {
             x: 1000,
@@ -792,8 +869,8 @@ fn time_of_a_part_with_effects() {
         };
         for _ in 0..3 {
             let start = Instant::now();
-            engine.effects_view(&session, 0, part, 1.0).unwrap();
-            println!("{width} × {height}: {:.2?}", start.elapsed());
+            engine.effects_view(session, 0, part, 1.0).unwrap();
+            println!("{device}, {width} × {height}: {:.2?}", start.elapsed());
         }
     }
     let whole = PrintPart {
@@ -805,8 +882,11 @@ fn time_of_a_part_with_effects() {
     for long_side in [1600.0, 2220.0] {
         let start = Instant::now();
         let scale = long_side / 6000.0;
-        engine.effects_view(&session, 0, whole, scale).unwrap();
-        println!("full photo, {long_side} pixels: {:.2?}", start.elapsed());
+        engine.effects_view(session, 0, whole, scale).unwrap();
+        println!(
+            "{device}, full photo, {long_side} pixels: {:.2?}",
+            start.elapsed()
+        );
     }
 }
 

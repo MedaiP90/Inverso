@@ -13,11 +13,12 @@ use inverso_core::{
 };
 use inverso_io::{ExportOptions, WhiteBalance};
 use inverso_print::{
-    Film, LutCache, LutSize, PreviewLut, PrintError, PrintOutput, Printer, auto_exposure,
-    digital_matrix, input_matrix, simulation_text,
+    Film, FilmChain, LutCache, LutSize, PreviewLut, PrintError, PrintOutput, Printer,
+    auto_exposure, digital_matrix, input_matrix, simulation_text,
 };
 use inverso_project::{PhotoGeometry, PrintSession, SessionPhoto, SessionSettings};
 
+use crate::backend::{Backend, GpuNotice, print_photo};
 use crate::engine::{
     EngineOptions, ExportJob, ExportReport, Progress, Step, check_cancel, frame_format, run_frames,
 };
@@ -47,12 +48,27 @@ pub struct SessionEngine {
     measurements: PhotoMeasurements,
     luts: Arc<Mutex<LutCache>>,
     on_screen: Arc<Mutex<Option<PhotoOnScreen>>>,
-    /// Held during a render with all effects. All screens share it, so the
-    /// memory of only one such render is in use.
+    /// Held during "Preview effects", and during each print of an export on the
+    /// GPU. All clones share it, also on another backend, so the memory of only
+    /// one such render is in use.
     effects: Arc<Mutex<()>>,
+    /// Where the prints with all effects run. The CPU by default. All other
+    /// operations use the CPU.
+    backend: Backend,
 }
 
 impl SessionEngine {
+    /// The same engine on `backend`, with the same photos, exposures, and LUTs.
+    /// The operations that already run keep their backend.
+    #[must_use]
+    pub fn with_backend(self, backend: Backend) -> Self {
+        Self { backend, ..self }
+    }
+
+    pub fn backend(&self) -> &Backend {
+        &self.backend
+    }
+
     /// An engine for a screen that shows one photo. It shares the exposures and
     /// the LUTs with this engine. The decoded photo is its own, so its memory is
     /// free when the screen closes.
@@ -193,10 +209,13 @@ impl SessionEngine {
             image: source,
             camera_to_xyz: input.camera_to_xyz,
         };
-        let print = Printer::new(&settings.print, &output)?.print(source, auto_exposure)?;
+        let printer = Printer::new(&settings.print, &output)?;
+        let chain = self.backend.film_chain();
+        let (print, gpu_notice) = print_photo(chain, &printer, source, auto_exposure)?;
         Ok(EffectsView {
             part,
             picture: orient(print, mirror, quarter_turns),
+            gpu_notice,
         })
     }
 
@@ -323,6 +342,8 @@ impl SessionEngine {
             long_side: job.settings.long_side.map(|side| side.get() as usize),
             sources: session.photos.iter().map(|p| p.path.as_path()).collect(),
             measurements: &self.measurements,
+            chain: self.backend.film_chain(),
+            one_render: &self.effects,
             cancel,
         };
         let mut prints = Vec::with_capacity(photos.len());
@@ -348,7 +369,10 @@ impl SessionEngine {
                 break;
             }
             match photo_export.run(photo, &settings, &path) {
-                Ok(Outcome::Written) => report.written.push(path),
+                Ok(Outcome::Written(notice)) => {
+                    report.written.push(path);
+                    report.gpu_notice = report.gpu_notice.or(notice);
+                }
                 Ok(Outcome::Cancelled) => {
                     report.cancelled = true;
                     break;
@@ -540,9 +564,10 @@ fn photo_at(session: &PrintSession, index: usize) -> Result<&SessionPhoto, Engin
 }
 
 /// How the export of one photo ended without an error.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 enum Outcome {
-    Written,
+    /// With the reason if the GPU failed and the CPU made the print.
+    Written(Option<GpuNotice>),
     Cancelled,
 }
 
@@ -555,6 +580,10 @@ struct PhotoExport<'a> {
     /// another.
     sources: Vec<&'a Path>,
     measurements: &'a PhotoMeasurements,
+    /// The GPU, or `None` for the CPU.
+    chain: Option<&'a dyn FilmChain>,
+    /// Held during a print on the GPU.
+    one_render: &'a Mutex<()>,
     cancel: &'a AtomicBool,
 }
 
@@ -587,7 +616,7 @@ impl PhotoExport<'_> {
             image,
             camera_to_xyz,
         };
-        let print = printer.print(input, auto_exposure)?;
+        let (print, gpu_notice) = self.print(&printer, input, auto_exposure)?;
         if self.is_cancelled() {
             return Ok(Outcome::Cancelled);
         }
@@ -608,7 +637,26 @@ impl PhotoExport<'_> {
             seconds = %format_args!("{:.1}", start.elapsed().as_secs_f32()),
             "photo printed"
         );
-        Ok(Outcome::Written)
+        Ok(Outcome::Written(gpu_notice))
+    }
+
+    /// Prints `photo`. A print on the GPU waits for the end of "Preview effects",
+    /// because the memory of the GPU is small. After a change of the GPU setting,
+    /// the two can use different devices, so the lock of one device is not
+    /// sufficient.
+    fn print(
+        &self,
+        printer: &Printer,
+        photo: CameraImage,
+        auto_exposure: f32,
+    ) -> Result<(LinearImage, Option<GpuNotice>), PrintError> {
+        // The lock guards no data, so a poisoned lock is safe to use.
+        let _one_render = self.chain.map(|_| {
+            self.one_render
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        });
+        print_photo(self.chain, printer, photo, auto_exposure)
     }
 
     /// The picture of a crop. `film_part` is its long side as a part of the
@@ -686,9 +734,113 @@ fn output_paths(
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+    use std::time::Duration;
+
+    use inverso_core::color::SRGB_TO_XYZ;
     use inverso_core::test_utils::gradient_positive;
+    use inverso_print::FilmChainError;
+    use inverso_print::test_utils::FailingChain;
 
     use super::*;
+
+    fn photo_export<'a>(
+        measurements: &'a PhotoMeasurements,
+        chain: Option<&'a dyn FilmChain>,
+        one_render: &'a Mutex<()>,
+        cancel: &'a AtomicBool,
+    ) -> PhotoExport<'a> {
+        PhotoExport {
+            options: ExportOptions::default(),
+            long_side: None,
+            sources: Vec::new(),
+            measurements,
+            chain,
+            one_render,
+            cancel,
+        }
+    }
+
+    /// Exports one small photo on `chain`. Gives the bytes of the file and the
+    /// message about the GPU.
+    fn export_on(chain: Option<&dyn FilmChain>, name: &str) -> (Vec<u8>, Option<GpuNotice>) {
+        let dir = std::env::temp_dir().join(format!("inverso-engine-session-chain-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let options = ExportOptions::default();
+        let photo = dir.join("photo.tif");
+        inverso_io::export(&gradient_positive(24, 16), &options, None, &photo, &[]).unwrap();
+        let measurements = PhotoMeasurements::default();
+        let (one_render, cancel) = (Mutex::default(), AtomicBool::new(false));
+        let export = photo_export(&measurements, chain, &one_render, &cancel);
+        let print = dir.join("print.tif");
+        let settings = SessionSettings::default();
+
+        let outcome = export.run(&SessionPhoto::new(photo), &settings, &print);
+
+        let Outcome::Written(notice) = outcome.unwrap() else {
+            panic!("no cancel was set");
+        };
+        (fs::read(print).unwrap(), notice)
+    }
+
+    #[test]
+    fn a_gpu_failure_gives_the_cpu_print_and_a_message() {
+        let chain = FailingChain(FilmChainError::Failed("fake failure".into()));
+
+        let (print, notice) = export_on(Some(&chain), "failed");
+
+        assert_eq!(print, export_on(None, "failed-cpu").0);
+        let Some(GpuNotice::Error(text)) = notice else {
+            panic!("expected an error message, got {notice:?}");
+        };
+        assert!(text.contains("fake failure"), "{text}");
+    }
+
+    #[test]
+    fn a_photo_too_large_for_the_gpu_gives_the_cpu_print_without_a_message() {
+        let chain = FailingChain(FilmChainError::TooLarge("fake limit".into()));
+
+        let print = export_on(Some(&chain), "too-large");
+
+        assert_eq!(print, export_on(None, "too-large-cpu"));
+        assert_eq!(print.1, None);
+    }
+
+    #[test]
+    fn a_print_on_the_gpu_waits_for_the_effects_preview() {
+        let engine = SessionEngine::default();
+        // The lock must stay the same after a change of the GPU setting.
+        let changed = engine.clone().with_backend(Backend::Cpu);
+        let printer = Printer::new(&PrintSettings::default(), &PrintOutput::default()).unwrap();
+        let chain = FailingChain(FilmChainError::TooLarge("fake limit".into()));
+        let print = |chain| {
+            let photo = CameraImage {
+                image: gradient_positive(24, 16),
+                camera_to_xyz: SRGB_TO_XYZ,
+            };
+            let measurements = PhotoMeasurements::default();
+            let cancel = AtomicBool::new(false);
+            let export = photo_export(&measurements, chain, &changed.effects, &cancel);
+            export.print(&printer, photo, 0.0).unwrap();
+        };
+        let done = AtomicBool::new(false);
+        let preview = engine.effects.lock().unwrap();
+
+        // A print on the CPU does not wait, so this call returns.
+        print(None);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                print(Some(&chain));
+                done.store(true, Ordering::SeqCst);
+            });
+            thread::sleep(Duration::from_millis(200));
+            assert!(!done.load(Ordering::SeqCst), "the print did not wait");
+            drop(preview);
+        });
+
+        assert!(done.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn a_print_over_the_limit_is_refused() {
@@ -708,13 +860,9 @@ mod tests {
         let options = ExportOptions::default();
         let photo = dir.join("photo.tif");
         inverso_io::export(&gradient_positive(24, 16), &options, None, &photo, &[]).unwrap();
-        let export = PhotoExport {
-            options,
-            long_side: None,
-            sources: Vec::new(),
-            measurements: &PhotoMeasurements::default(),
-            cancel: &AtomicBool::new(true),
-        };
+        let measurements = PhotoMeasurements::default();
+        let (one_render, cancel) = (Mutex::default(), AtomicBool::new(true));
+        let export = photo_export(&measurements, None, &one_render, &cancel);
         let print = dir.join("print.tif");
 
         let outcome = export.run(

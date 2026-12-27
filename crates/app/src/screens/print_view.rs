@@ -18,7 +18,9 @@ use iced::widget::{
 };
 use iced::{Center, Element, Fill, Size, Task};
 use inverso_core::LinearImage;
-use inverso_engine::{LutSize, OutputColorSpace, PrintSettings, RenderSize, SessionEngine};
+use inverso_engine::{
+    Backend, LutSize, OutputColorSpace, PrintSettings, RenderSize, SessionEngine,
+};
 use inverso_project::{PhotoGeometry, PrintSession, SessionPhoto, SessionSettings};
 
 use self::crop::Aspect;
@@ -163,7 +165,6 @@ impl State {
         session: PrintSession,
         photo: usize,
         engine: &SessionEngine,
-        gpu: bool,
         wgpu_renderer: bool,
     ) -> (Self, Task<Message>) {
         let revision = next_revision();
@@ -193,7 +194,7 @@ impl State {
             rotation: String::new(),
             controls: print_controls::State::default(),
             can_paste: false,
-            gpu,
+            gpu: engine.backend().gpu().is_some(),
             wgpu_renderer,
             gpu_view_failure: Failure::default(),
         };
@@ -201,10 +202,11 @@ impl State {
         (state, task)
     }
 
-    /// Takes the result of the GPU setting: `true` if the app uses a GPU. The
-    /// next image uses it.
-    pub fn set_gpu(&mut self, gpu: bool) {
-        self.gpu = gpu;
+    /// Runs the next images and the next effects on `backend`. A render that
+    /// already runs keeps its backend.
+    pub fn set_backend(&mut self, backend: Backend) {
+        self.gpu = backend.gpu().is_some();
+        self.engine = std::mem::take(&mut self.engine).with_backend(backend);
     }
 
     /// Takes the window renderer: `true` for `wgpu`. The next image uses it.
@@ -310,10 +312,16 @@ impl State {
             }
             Message::PreviewEffects => Action::Run(self.preview_effects()),
             Message::EffectsRendered(request, result) => {
-                let error = self.effects.finish(request, result);
+                // The user must know about a GPU failure also when nobody needs
+                // the picture any more.
+                let notice = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|rendered| rendered.gpu_notice.clone());
+                let message = self.effects.finish(request, result).or(notice);
                 let task = self.start_effects();
-                match error {
-                    Some(error) => run_with_error(task, error),
+                match message {
+                    Some(message) => run_with_error(task, message),
                     None => Action::Run(task),
                 }
             }
@@ -519,6 +527,7 @@ impl State {
                 Ok(effects::Rendered {
                     part: view.part,
                     picture: image_handle(&view.picture),
+                    gpu_notice: view.gpu_notice.map(|notice| notice.text().to_owned()),
                 })
             },
             move |result| Message::EffectsRendered(request, result),
@@ -792,6 +801,13 @@ fn labels<'a>(
         ],
     };
     container(labels.spacing(6)).padding(8).into()
+}
+
+#[cfg(test)]
+impl State {
+    pub fn backend(&self) -> &Backend {
+        self.engine.backend()
+    }
 }
 
 /// Runs `task` and shows `error` in the banner.

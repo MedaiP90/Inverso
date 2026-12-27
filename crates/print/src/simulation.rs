@@ -2,6 +2,7 @@
 
 use inverso_core::image::LinearImage;
 use inverso_film_engine::data_source::EmbeddedSource;
+use inverso_film_engine::film_chain::{FilmChain, FilmChainError};
 use inverso_film_engine::math::image::ImageBuf;
 use inverso_film_engine::params::RuntimeParams;
 use inverso_film_engine::pipeline::Pipeline;
@@ -30,7 +31,22 @@ impl Simulation {
 
     /// Exposes `image` and returns the finished picture in linear light.
     pub(crate) fn run(&self, image: LinearImage) -> Result<LinearImage, PrintError> {
-        with_engine_image(image, |input| self.0.process(input))
+        linear_image(self.0.process(engine_image(image)?))
+    }
+
+    /// The same as [`Simulation::run`], but on `chain`. If `chain` gives no
+    /// picture, the CPU uses the same input, and the error is in the result.
+    pub(crate) fn run_on(
+        &self,
+        chain: &dyn FilmChain,
+        image: LinearImage,
+    ) -> Result<(LinearImage, Option<FilmChainError>), PrintError> {
+        let input = engine_image(image)?;
+        let (output, error) = match self.0.process_with(&input, chain) {
+            Ok(output) => (output, None),
+            Err(error) => (self.0.process(input), Some(error)),
+        };
+        Ok((linear_image(output)?, error))
     }
 }
 
@@ -42,18 +58,14 @@ fn engine_error(error: inverso_film_engine::Error) -> PrintError {
     PrintError::Engine(Box::new(error))
 }
 
-/// Runs `process` on `image` in the image type of the engine, and converts the
-/// result back. Both types have the same layout, so no pixel is copied.
-fn with_engine_image(
-    image: LinearImage,
-    process: impl FnOnce(ImageBuf) -> ImageBuf,
-) -> Result<LinearImage, PrintError> {
-    let output = process(engine_image(image)?);
-    let output = LinearImage::try_new(output.width as usize, output.height as usize, output.data)?;
-    Ok(output)
+/// Moves the pixels of `image` from the image type of the engine.
+fn linear_image(image: ImageBuf) -> Result<LinearImage, PrintError> {
+    let (width, height) = (image.width as usize, image.height as usize);
+    Ok(LinearImage::try_new(width, height, image.data)?)
 }
 
-/// Moves the pixels of `image` to the image type of the engine.
+/// Moves the pixels of `image` to the image type of the engine. Both types have
+/// the same layout, so no pixel is copied.
 pub(crate) fn engine_image(image: LinearImage) -> Result<ImageBuf, PrintError> {
     let (width, height) = (image.width(), image.height());
     let (Ok(engine_width), Ok(engine_height)) = (u32::try_from(width), u32::try_from(height))
@@ -76,7 +88,7 @@ mod tests {
         let data: Vec<f32> = (0..3 * 2 * 3).map(|value| value as f32).collect();
         let image = LinearImage::try_new(3, 2, data).unwrap();
 
-        let output = with_engine_image(image.clone(), |input| input).unwrap();
+        let output = linear_image(engine_image(image.clone()).unwrap()).unwrap();
 
         assert_eq!(output, image);
     }

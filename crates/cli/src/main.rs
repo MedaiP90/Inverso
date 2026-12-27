@@ -47,8 +47,7 @@ fn main() -> ExitCode {
         Command::Convert(args) => convert::run(*args, gpu_backend(cli.gpu), &bar, &CANCEL),
         // Frame detection runs on the CPU only, so it opens no GPU.
         Command::Detect(args) => detect::run(&args, &bar),
-        // The film simulation runs on the CPU only, so it opens no GPU.
-        Command::Print(args) => print::run(*args, &bar, &CANCEL),
+        Command::Print(args) => print::run(*args, || gpu_backend(cli.gpu), &bar, &CANCEL),
         Command::Defects(args) => defects::run(&args, gpu_backend(cli.gpu), &bar, &CANCEL),
     };
     bar.finish_and_clear();

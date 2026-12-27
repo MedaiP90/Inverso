@@ -397,6 +397,33 @@ fn gpu_selection_shows_its_message_and_drops_an_old_result() {
     assert_eq!(state.error(), Some("GPU failed"));
 }
 
+/// Skips itself without a usable GPU.
+#[test]
+fn a_new_gpu_setting_changes_the_session_engine_and_the_open_print_view() {
+    let (gpu, _) = Backend::select(GpuMode::Auto);
+    if gpu.gpu().is_none() {
+        return;
+    }
+    let project = session_project("gpu-setting");
+    let mut state = state_with_session(&project);
+    session_grid_update(&mut state, session_grid::Message::Opened(1));
+    let uses_gpu = |state: &State| {
+        let Screen::PrintView(view) = &state.screen else {
+            panic!("the print view is open");
+        };
+        [state.session_engine.backend(), view.backend()].map(|backend| backend.gpu().is_some())
+    };
+    assert_eq!(uses_gpu(&state), [false; 2]);
+
+    let _ = state.update(Message::GpuSelected(GpuMode::Auto, gpu, None));
+    assert_eq!(uses_gpu(&state), [true; 2]);
+
+    state.settings.gpu = GpuMode::Off;
+    let _ = state.update(Message::GpuSelected(GpuMode::Off, Backend::Cpu, None));
+    assert_eq!(uses_gpu(&state), [false; 2]);
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn message_for_hidden_screen_is_ignored() {
     let mut state = state();

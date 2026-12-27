@@ -12,7 +12,7 @@ fn session(photos: usize) -> PrintSession {
 
 fn open(photo: usize) -> State {
     let engine = SessionEngine::default();
-    State::open(session(3), photo, &engine, false, false).0
+    State::open(session(3), photo, &engine, false).0
 }
 
 /// The message for a finished render of `request`.
@@ -173,7 +173,7 @@ fn a_failed_step_of_a_drag_does_not_stop_the_next_one() {
 fn actual_pixels_need_the_full_resolution_only_without_a_gpu() {
     for gpu in [false, true] {
         let mut state = open(0);
-        state.set_gpu(gpu);
+        state.gpu = gpu;
         state.set_wgpu_renderer(gpu);
         finish_render(&mut state);
 
@@ -187,7 +187,7 @@ fn actual_pixels_need_the_full_resolution_only_without_a_gpu() {
 #[test]
 fn a_failure_of_the_gpu_view_renders_on_the_cpu() {
     let mut state = open(0);
-    state.set_gpu(true);
+    state.gpu = true;
     state.set_wgpu_renderer(true);
     finish_render(&mut state);
     assert!(state.uses_gpu_view());
@@ -427,7 +427,7 @@ const IMAGE_AREA: Size = Size::new(800.0, 600.0);
 fn open_with_effects() -> (State, effects::Request) {
     let mut state = open(0);
     // The GPU view needs no second image at 100%.
-    state.set_gpu(true);
+    state.gpu = true;
     state.set_wgpu_renderer(true);
     let _ = state.update(Message::ImageAreaResized(IMAGE_AREA));
     finish_render(&mut state);
@@ -446,6 +446,7 @@ fn effects_rendered(state: &mut State, request: effects::Request) {
     let rendered = effects::Rendered {
         part: request.part,
         picture: image::Handle::from_rgba(1, 1, vec![0; 4]),
+        gpu_notice: None,
     };
     let _ = state.update(Message::EffectsRendered(request, Ok(rendered)));
 }
@@ -571,6 +572,24 @@ fn a_failed_render_with_effects_shows_the_colors() {
 
     assert!(!state.effects.is_pending() && !state.effects.is_shown());
     assert!(state.shown.is_some());
+}
+
+#[test]
+fn a_gpu_failure_shows_the_effects_of_the_cpu_and_a_message() {
+    let (mut state, request) = open_with_effects();
+    let rendered = effects::Rendered {
+        part: request.part,
+        picture: image::Handle::from_rgba(1, 1, vec![0; 4]),
+        gpu_notice: Some("the GPU failed".into()),
+    };
+
+    let action = state.update(Message::EffectsRendered(request, Ok(rendered)));
+
+    assert!(state.effects.is_shown());
+    let Action::Run(task) = action else {
+        panic!("the message comes from a task");
+    };
+    assert_eq!(task.units(), 1);
 }
 
 #[test]

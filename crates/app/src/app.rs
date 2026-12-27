@@ -1483,7 +1483,6 @@ impl State {
             project.session.clone(),
             photo,
             &self.session_engine,
-            self.has_gpu(),
             self.wgpu_renderer,
         );
         let screen = Screen::PrintView(Box::new(screen));
@@ -1673,19 +1672,13 @@ impl State {
         if let Some(GpuNotice::Error(text)) = &notice {
             self.error = Some(text.clone());
         }
-        if let Screen::FrameView(screen) = &mut self.screen {
-            screen.set_backend(backend.clone());
+        self.session_engine = self.session_engine.clone().with_backend(backend.clone());
+        match &mut self.screen {
+            Screen::FrameView(screen) => screen.set_backend(backend.clone()),
+            Screen::PrintView(screen) => screen.set_backend(backend.clone()),
+            _ => {}
         }
         self.gpu = Some((backend, notice));
-        let has_gpu = self.has_gpu();
-        if let Screen::PrintView(screen) = &mut self.screen {
-            screen.set_gpu(has_gpu);
-        }
-    }
-
-    /// The GPU setting selected a GPU.
-    fn has_gpu(&self) -> bool {
-        matches!(&self.gpu, Some((Backend::Gpu(_), _)))
     }
 
     /// A new engine on the selected backend: the CPU until the selection

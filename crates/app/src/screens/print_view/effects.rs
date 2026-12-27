@@ -26,6 +26,8 @@ pub struct Rendered {
     /// The part that the picture shows, which can be larger than the request.
     pub part: PrintPart,
     pub picture: image::Handle,
+    /// Why the GPU failed, if the CPU made the picture for this reason.
+    pub gpu_notice: Option<String>,
 }
 
 /// The part on screen and the renders behind it.
@@ -89,7 +91,7 @@ impl EffectsPreview {
 
     /// The part on screen, for a layer over the print of `size` at `viewport`.
     pub fn view<'a, M: 'a>(&'a self, size: Size, viewport: Viewport) -> Option<Element<'a, M>> {
-        let Rendered { part, picture } = self.shown.as_ref()?;
+        let Rendered { part, picture, .. } = self.shown.as_ref()?;
         let area = Rectangle::new(
             Point::new(part.x as f32, part.y as f32),
             Size::new(part.width as f32, part.height as f32),

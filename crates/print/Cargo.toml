@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# Exposes a fake GPU for the tests of other crates.
+test-utils = []
+
 [dependencies]
 inverso-core = { path = "../core" }
 inverso-film-engine = { path = "../film-engine" }

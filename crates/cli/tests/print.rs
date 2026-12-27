@@ -62,6 +62,31 @@ fn list_films_shows_each_film_with_its_papers() {
     assert!(list.contains("scan of the film, no paper"));
 }
 
+/// Prints one photo with the `--gpu` value `mode` and returns the log.
+fn log_of_print(mode: &str) -> String {
+    let (dir, photos) = test_dir(&format!("gpu-{mode}"));
+    write_photo(&photos.join("a.png"), PNG);
+    let output = print_command()
+        .arg(&photos)
+        .args(["--film", "kodak_portra_400", "--gpu", mode, "--out"])
+        .arg(dir.join("out"))
+        .assert()
+        .success();
+    String::from_utf8_lossy(&output.get_output().stderr).into_owned()
+}
+
+#[test]
+fn gpu_off_opens_no_gpu() {
+    let log = log_of_print("off");
+    assert!(!log.contains("GPU"), "{log}");
+}
+
+#[test]
+fn gpu_auto_looks_for_a_gpu() {
+    let log = log_of_print("auto");
+    assert!(log.contains("GPU"), "{log}");
+}
+
 #[test]
 fn folder_of_png_and_jpeg_photos_is_printed() {
     let (dir, photos) = test_dir("folder");

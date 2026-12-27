@@ -7,8 +7,8 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, bail};
 use indicatif::ProgressBar;
 use inverso_engine::{
-    ExportJob, Film, OutputPath, PRINT_ENGINE, PrintSettings, Progress, SessionEngine, films,
-    has_photo_extension, papers,
+    Backend, ExportJob, Film, OutputPath, PRINT_ENGINE, PrintSettings, Progress, SessionEngine,
+    films, has_photo_extension, papers,
 };
 use inverso_project::{PrintSession, SessionPhoto, SessionSettings};
 
@@ -18,8 +18,14 @@ use crate::convert::{
 };
 
 /// Runs the `print` command. `bar` shows the progress, `cancel` stops it
-/// after the present step of the photo that is in work.
-pub fn run(args: PrintArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow::Result<Outcome> {
+/// after the present step of the photo that is in work. `select_backend` opens
+/// the GPU, so it runs only when there is something to print.
+pub fn run(
+    args: PrintArgs,
+    select_backend: impl FnOnce() -> Backend,
+    bar: &ProgressBar,
+    cancel: &AtomicBool,
+) -> anyhow::Result<Outcome> {
     if args.list_films {
         io::stdout()
             .write_all(film_list().as_bytes())
@@ -66,7 +72,8 @@ pub fn run(args: PrintArgs, bar: &ProgressBar, cancel: &AtomicBool) -> anyhow::R
     bar.set_message("printing");
     bar.set_length(total as u64);
     let show = |progress: Progress| bar.set_position(progress.done as u64);
-    let report = SessionEngine::default().export(&session, &selected, &job, show, cancel)?;
+    let engine = SessionEngine::default().with_backend(select_backend());
+    let report = engine.export(&session, &selected, &job, show, cancel)?;
     bar.finish_and_clear();
     Ok(print_report(&report, total, &job.folder, |index| {
         &session.photos[index].path

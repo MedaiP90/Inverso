@@ -1,7 +1,7 @@
 //! Film and paper simulation for digital photos.
 //!
-//! This is the only crate that uses the simulation engine. No public item
-//! shows a type of the engine, so the engine can be replaced.
+//! The public items show no type of the simulation engine, so the engine can be
+//! replaced. The only exception is the interface to a GPU, [`FilmChain`].
 
 mod catalog;
 mod input;
@@ -9,11 +9,14 @@ mod lut;
 mod params;
 mod render;
 mod simulation;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod test_utils;
 
 pub use catalog::{
     Film, FilmGroup, OutputPath, Paper, PaperLabel, SuggestedSet, films, papers, suggested_sets,
 };
 pub use input::{auto_exposure, digital_matrix, input_matrix};
+pub use inverso_film_engine::film_chain::{FilmChain, FilmChainError};
 pub use lut::{LutCache, LutSize, PreviewLut};
 pub use render::{Effects, PrintOutput, Printer, simulation_text};
 

@@ -119,6 +119,8 @@ pub struct Summary {
     /// Name and error text of each failed image.
     failures: Vec<(String, String)>,
     cancelled: bool,
+    /// Why the GPU failed, if the CPU did its work.
+    gpu_notice: Option<String>,
     /// The error that stopped the export before any image.
     error: Option<String>,
 }
@@ -804,6 +806,9 @@ impl State {
         if let Some(error) = &summary.error {
             body = body.push(text(error).color(AMBER));
         }
+        if let Some(notice) = &summary.gpu_notice {
+            body = body.push(text(notice).color(AMBER));
+        }
         if !summary.failures.is_empty() {
             let failures = summary.failures.iter();
             let failures = failures.map(|(name, error)| image_line(name.clone(), error.clone()));
@@ -923,12 +928,14 @@ impl Summary {
                     .map(|failure| (source.label(failure.index), error_text(failure.error)))
                     .collect(),
                 cancelled: report.cancelled,
+                gpu_notice: report.gpu_notice.map(|notice| notice.text().to_owned()),
                 error: None,
             },
             Err(error) => Self {
                 written: 0,
                 failures: Vec::new(),
                 cancelled: matches!(error, EngineError::Cancelled),
+                gpu_notice: None,
                 error: Some(error_text(error)),
             },
         }
@@ -1133,6 +1140,7 @@ mod tests {
             written: 1,
             failures: vec![("Frame 2".into(), "bad".into())],
             cancelled: true,
+            gpu_notice: None,
             error: None,
         };
         let _ = state.update(Message::Event(Event::Done(summary.clone())));

@@ -510,7 +510,27 @@ Plan: [inverso-film-engine-plan.md](inverso-film-engine-plan.md). Order: M13-01 
 - [x] [M13-01 Film engine in the repository](prompts/m13-film-engine/01-copy-engine.md) — `crates/film-engine` has the CPU engine and the film data, without wgpu and unsafe code. On Linux, 300 renders (22 films, 4 papers for Portra 400, all effects and colors only, 3 color spaces, 2 film sizes) are identical bit for bit before and after. The GPU tests of the fork did not move: M13-03 needs them. Dev builds compile the crate with full optimization. Open: a CI run on Windows and macOS. The CPU path on macOS changed, because it does not use Accelerate any more.
 - [x] [M13-02 Remove the unused engine code](prompts/m13-film-engine/02-remove-unused-code.md) — `crates/film-engine` has 9,616 lines of Rust, before 15,274. 659 output hashes (all films and papers, all effects and colors only, 3 color spaces, previews, auto exposure) are identical before and after, on Linux. `rustfft` and `byteorder` are not direct dependencies now. The `precision-f64` feature is removed. M13-03 can make a private module public again if the GPU chain needs it.
 - [x] [M13-03 GPU film chain in `inverso-gpu`](prompts/m13-film-engine/03-gpu-film-chain.md) — `GpuContext` implements the trait `FilmChain` of `inverso-film-engine`; `Pipeline::process_with` runs only that chain and returns its error (`TooLarge` or `Failed`). No operation uses it yet (M13-04). `ComputeBackend`, `CpuBackend`, and `density_curve_gamma` are removed; 753 output hashes are identical before and after, on Linux. Limits in D-270. Times and peak GPU memory on the GTX 1650 Max-Q with all default effects: 6 MP 0.3 s and 0.5 GB, 24 MP 1.4 s and 1.9 GB, 45 MP 3.4 s and 3.7 GB. The shaders compile on the first use (0.2 s). Differences from the fork: the grain shader draws the number of particles from a Poisson distribution, because the fork gave a wrong brightness with few particles (up to 4.5 of 255 with strong grain on a slide); all blurs use the filters of the CPU; sharpening needs one image buffer less. For M13-05: 66 MP gives no error on 4 GB, but takes 18 s, because the driver uses the main memory. The shared error scopes of the roll frames and the dust detection can still mix when both run at the same time, as before.
-- [ ] [M13-04 GPU for export, CLI, and "Preview effects"](prompts/m13-film-engine/04-connect-gpu.md)
+- [x] [M13-04 GPU for export, CLI, and "Preview effects"](prompts/m13-film-engine/04-connect-gpu.md) — `Printer::print_on` prints on a `FilmChain`; if the chain gives no picture, the CPU uses the same input, so there is no second decode. `SessionEngine::with_backend` keeps the photos, the LUTs, and the exposures. A photo that is too large gives a log message only (D-266); a failure gives the notice of the rolls: in the banner for "Preview effects", in the summary of the export dialog, and after the list of files in the CLI. The summary of the dialog now also shows this notice for rolls, because it did not before. An export on the GPU and "Preview effects" use one lock, also after a change of the setting, when each can have its own device. On the CPU, the two can run at the same time, as before. With "Off", 4 exported TIFF files (2 films, 2 photos) are identical before and after, except the time in the ICC profile. On 2 real photos, the mean of each channel differs by at most 0.02 of 255 between the GPU and the CPU. Open: the check by the user in the app, and Windows and macOS.
+
+  Export of a 24 MP part of a Fujifilm X-T4 RAF, Portra 400 on its recommended paper, all effects, JPEG quality 95, release build, Intel Core i7-10710U and GTX 1650 Max-Q, range of 3 runs (`crates/engine/examples/print_timing.rs`). Peak GPU memory: 1.9 GB.
+
+  | Step | CPU | GPU |
+  |---|---|---|
+  | Decode | 0.69–0.86 s | 0.73–0.80 s |
+  | Cut to 24 MP | 0.10–0.12 s | 0.10–0.11 s |
+  | Auto exposure and printer setup | 0.04 s | 0.04–0.08 s |
+  | Input matrix, film simulation, and output curve | 15.8–16.3 s | 1.7–1.9 s |
+  | Metadata | 0.02 s | 0.02 s |
+  | JPEG encoding and file | 1.40–1.42 s | 1.41–1.46 s |
+  | **Total** | **18.0–18.7 s** | **4.0–4.3 s** |
+
+  "Preview effects" of a 24 MP photo at 100%, range of 3 runs. The first GPU run also compiles the shaders (0.45 s for 1600 × 1000).
+
+  | Visible area | CPU | GPU |
+  |---|---|---|
+  | 1600 × 1000 | 2.0–2.1 s | 0.26 s |
+  | 2220 × 1380 | 3.1–3.5 s | 0.33–0.37 s |
+  | 3500 × 2060 | 6.8–7.2 s | 0.67–0.70 s |
 - [ ] [M13-05 GPU memory, split submission, and cancel](prompts/m13-film-engine/05-gpu-memory-and-cancel.md)
 - [ ] [M13-06 Final release 1.2.0](prompts/m13-film-engine/06-final-release.md)
 

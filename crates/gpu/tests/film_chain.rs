@@ -9,7 +9,7 @@ use inverso_film_engine::params::RuntimeParams;
 use inverso_film_engine::pipeline::Pipeline;
 use inverso_film_engine::profile::load_profile_from;
 use inverso_gpu::test_utils::usable_gpu;
-use inverso_gpu::{FrameImage, FrameJob, GpuContext};
+use inverso_gpu::{FrameImage, FrameJob};
 
 /// Largest permitted differences of the encoded picture, in levels of 255: a little
 /// above the largest measured values. The largest one is in almost black pixels of

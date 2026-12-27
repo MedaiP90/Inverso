@@ -54,7 +54,7 @@ You enter the data of the roll one time: camera, lens, film stock, ISO, lab, and
 
 ## Other features
 
-- **GPU processing** (optional): Off / Auto / On. The CPU pipeline is always available as a fallback.
+- **GPU processing** (optional): Off / Auto / On, for film rolls and for digital prints. The CPU pipeline is always available as a fallback.
 - **Batch export** with file name templates and export presets.
 - **Command-line interface** (`inverso-cli`) for batch processing without the GUI.
 - **Color fringe removal** (optional) for color film: removes the chromatic aberration and the purple fringing of the scanning lens. Turn on **Remove color fringes** in the side panel of the roll grid.
@@ -188,7 +188,9 @@ The export options of `convert` work here too, for example `--preset`, `--file-f
 
 The exported file keeps the camera, lens, date, exposure, author, copyright, and description of the photo. The description also names the simulated film and paper. The GPS position is left out, so that a published photo does not show a private place.
 
-The command prints one photo at a time. A photo of 26 megapixels needs about 3.4 GB of memory. The largest print has 100 megapixels, which need about 14 GB.
+The command prints one photo at a time. On the CPU, a photo of 26 megapixels needs about 3.4 GB of memory. The largest print has 100 megapixels, which need about 14 GB.
+
+With `--gpu auto` or `--gpu on`, the GPU makes the print. If the photo is too large for the GPU, the CPU makes it. The grain and the glare are random. They have the same strength on the GPU and on the CPU, but another pattern. Thus the same photo can have a different grain pattern on another computer. Use `--gpu off` to always get the pattern of the CPU.
 
 ### Stop and exit codes
 

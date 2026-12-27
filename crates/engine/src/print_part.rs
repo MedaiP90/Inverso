@@ -2,6 +2,8 @@
 
 use inverso_core::{CHANNELS, LinearImage};
 
+use crate::backend::GpuNotice;
+
 /// A part of a print with all effects.
 #[derive(Clone, Debug)]
 pub struct EffectsView {
@@ -12,6 +14,8 @@ pub struct EffectsView {
     /// Encoded sRGB values. It has fewer pixels than the part if the caller
     /// asked for a smaller scale.
     pub picture: LinearImage,
+    /// Why the GPU failed, if the CPU made the picture for this reason.
+    pub gpu_notice: Option<GpuNotice>,
 }
 
 /// Border around a part on the film in mm. The widest effect is the blur of the

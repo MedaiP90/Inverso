@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `prints.inverso.toml` and opens it again like a roll.
 - Film format, grain, and halation of a digital print. "Preview effects" shows
   in the visible part of the photo, at each zoom level.
+- GPU processing for digital prints: the export, "Preview effects", and
+  `inverso-cli print` use the GPU setting and the option `--gpu`. If a photo is
+  too large for the GPU, the CPU prints it. The grain pattern of the GPU is
+  different from the pattern of the CPU.
+
+### Changed
+
+- The summary of an export in the app shows a message if the GPU failed and the
+  CPU did the work, also for film rolls.
 
 ### Removed
 
