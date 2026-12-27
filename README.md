@@ -16,6 +16,8 @@ Inverso has two work areas:
 <p align="center">
   <img src="docs/screenshots/roll-grid.png" alt="Roll grid with the frames of one roll" width="49%">
   <img src="docs/screenshots/frame-view.png" alt="Frame view with the corrections" width="49%">
+  <img src="docs/screenshots/session-grid.png" alt="Session of digital photos, shown as paper prints" width="49%">
+  <img src="docs/screenshots/print-view.png" alt="Print view with the film and print controls" width="49%">
 </p>
 
 ## Film rolls
@@ -52,6 +54,11 @@ You select a film and a paper for a group of digital photos. Inverso then simula
 - The simulation adds grain and halation. You set their amount and the film format.
 - You can crop, straighten, and turn each photo.
 - The app marks the recommended paper of each film. A short list of film and paper sets helps you to start.
+
+<p align="center">
+  <img src="docs/screenshots/film-list.png" alt="Film list with the suggested sets at the top" width="49%">
+  <img src="docs/screenshots/print-effects.png" alt="Enlarged part of a print with grain and halation" width="49%">
+</p>
 
 | Group | Films |
 |---|---|

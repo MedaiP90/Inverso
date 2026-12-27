@@ -502,7 +502,7 @@ Plan: [inverso-digital-prints-plan.md](inverso-digital-prints-plan.md). Read als
 
   There is no downscale at full size. A 16-bit TIFF with Deflate needs 4.7 s in place of the JPEG step.
 
-- [ ] [M12-12 Credits, documentation, and beta of 1.2.0](prompts/m12-digital-prints/12-credits-docs-release.md) — part A (credits) must be done before any release. It starts after M13-04 and ends with `v1.2.0-beta.1` (D-267). Parts A and B are done. Part C: the checks and the metrics are done, and the detection and defect metrics are the same as D-137 and D-209. The version is `1.2.0-beta.1`. Open: the tag, the screenshots, and the tests of the beta packages by the user.
+- [x] [M12-12 Credits, documentation, and beta of 1.2.0](prompts/m12-digital-prints/12-credits-docs-release.md) — part A (credits) must be done before any release. It starts after M13-04 and ends with `v1.2.0-beta.1` (D-267). Parts A and B are done. Part C: the checks and the metrics are done, and the detection and defect metrics are the same as D-137 and D-209. The version is `1.2.0-beta.1`. The README and the metainfo show 4 new screenshots of digital prints (`session-grid`, `print-view`, `film-list`, `print-effects`). The user did the manual checks. The systems of these checks are not recorded, so the Windows and macOS points stay in "Open items".
 
 ### M13 — Film engine and GPU for digital prints
 
@@ -537,7 +537,7 @@ Plan: [inverso-film-engine-plan.md](inverso-film-engine-plan.md). Order: M13-01 
 
 ## Open items
 
-- Digital prints on Windows and macOS (from M12-01 to M13-04): the user did not test the app there. The checklist of the beta covers this.
+- Digital prints on Windows and macOS (from M12-01 to M13-04): no result of a test there is recorded.
 - GPU time limit on Windows (from D-267, for M13-05): the driver can stop a slow GPU after about 2 s. The CPU must then finish the photo. The beta checklist has a test.
 - Digital prints, checks that are not done: a photo in tungsten light with the "as shot" white balance (M12-02), and "Preview effects" on a screen with a scale factor above 1 (M12-10).
 - Digital prints from CR3 files lose the description and the 35 mm focal length of the photo (D-260).
