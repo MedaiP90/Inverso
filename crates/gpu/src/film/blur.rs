@@ -6,10 +6,10 @@
 use inverso_film_engine::math::gaussian::{
     EXPONENTIAL_GAUSSIAN_FIT, GaussianFilter, RecursiveCoefficients,
 };
-use wgpu::{Buffer, CommandEncoder};
+use wgpu::Buffer;
 
 use crate::film::compute_pass::ComputePass;
-use crate::film::{ChainImages, Recorder, TILE_SIZE};
+use crate::film::{ChainImages, ChainRunner, Result, TILE_SIZE};
 use crate::pixels::vec4;
 use crate::shaders::film as shaders;
 
@@ -135,33 +135,51 @@ fn weighted_kernel(kernels: &[Option<Vec<f32>>; 3], weight: [f32; 3]) -> Vec<[f3
     texels
 }
 
-impl Recorder<'_> {
+impl ChainRunner<'_> {
     /// Blurs all channels with one width.
-    pub(super) fn encode_blur(
+    pub(super) fn run_blur(
         &self,
-        encoder: &mut CommandEncoder,
         images: &ChainImages,
         buffers: MixtureBuffers<'_>,
         sigma_px: f32,
-    ) {
+    ) -> Result {
         let component = GaussianComponent {
             sigma_px: [sigma_px; 3],
             weight: [1.0; 3],
         };
-        self.encode_gaussian_mixture(encoder, images, buffers, &[component]);
+        self.run_gaussian_mixture(images, buffers, &[component])
     }
 
     /// Blurs `buffers.source` with each component and writes the sum to
     /// `buffers.blurred`.
-    pub(super) fn encode_gaussian_mixture(
+    pub(super) fn run_gaussian_mixture(
         &self,
-        encoder: &mut CommandEncoder,
         images: &ChainImages,
         buffers: MixtureBuffers<'_>,
         components: &[GaussianComponent],
-    ) {
+    ) -> Result {
         // The first blur overwrites the old content of `blurred`.
-        let mut accumulate = false;
+        self.run_components(images, buffers, components, false)
+    }
+
+    /// The same as [`Self::run_gaussian_mixture`], but adds the sum to the content of
+    /// `buffers.blurred`.
+    pub(super) fn add_gaussian_mixture(
+        &self,
+        images: &ChainImages,
+        buffers: MixtureBuffers<'_>,
+        components: &[GaussianComponent],
+    ) -> Result {
+        self.run_components(images, buffers, components, true)
+    }
+
+    fn run_components(
+        &self,
+        images: &ChainImages,
+        buffers: MixtureBuffers<'_>,
+        components: &[GaussianComponent],
+        mut accumulate: bool,
+    ) -> Result {
         for component in components {
             let filters = ChannelFilters::new(component);
             let weight = component.weight;
@@ -173,7 +191,7 @@ impl Recorder<'_> {
                     input: buffers.source,
                     output: buffers.scratch,
                 };
-                self.encode_kernel_pass(encoder, images, &horizontal);
+                self.run_kernel_pass(images, &horizontal)?;
                 let vertical = KernelPass {
                     kernel: &weighted_kernel(&filters.kernels, weight),
                     vertical: true,
@@ -181,23 +199,19 @@ impl Recorder<'_> {
                     input: buffers.scratch,
                     output: buffers.blurred,
                 };
-                self.encode_kernel_pass(encoder, images, &vertical);
+                self.run_kernel_pass(images, &vertical)?;
                 accumulate = true;
             }
             if filters.recursive.iter().any(Option::is_some) {
                 let params = recursive_blur_params(images, &filters.recursive, weight, accumulate);
-                self.encode_recursive_blur(encoder, images, buffers, params);
+                self.run_recursive_blur(images, buffers, params)?;
                 accumulate = true;
             }
         }
+        Ok(())
     }
 
-    fn encode_kernel_pass(
-        &self,
-        encoder: &mut CommandEncoder,
-        images: &ChainImages,
-        pass: &KernelPass<'_>,
-    ) {
+    fn run_kernel_pass(&self, images: &ChainImages, pass: &KernelPass<'_>) -> Result {
         #[repr(C)]
         #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
         struct Params {
@@ -208,7 +222,7 @@ impl Recorder<'_> {
             accumulate: u32,
             padding: [u32; 3],
         }
-        let kernel = self.storage_buffer("blur kernel", pass.kernel.as_flattened());
+        let kernel = self.storage_buffer("blur kernel", pass.kernel.as_flattened())?;
         let pass = ComputePass {
             label: "film kernel blur",
             shader: shaders::KERNEL_BLUR,
@@ -226,19 +240,18 @@ impl Recorder<'_> {
                 images.height.div_ceil(TILE_SIZE),
             ),
         };
-        self.encode_pass(encoder, &pass);
+        self.run_pass(&pass)
     }
 
-    fn encode_recursive_blur(
+    fn run_recursive_blur(
         &self,
-        encoder: &mut CommandEncoder,
         images: &ChainImages,
         buffers: MixtureBuffers<'_>,
         params: RecursiveBlurParams,
-    ) {
+    ) -> Result {
         // A pass must not bind one image to read and to write, and the source can
         // be the output. So the image that a pass does not use is this buffer.
-        let unused = self.storage_buffer("unused blur image", &[0.0]);
+        let unused = self.storage_buffer("unused blur image", &[0.0])?;
         for (vertical, lines, bound) in [
             (0, images.height, [buffers.source, buffers.scratch, &unused]),
             (1, images.width, [&unused, buffers.scratch, buffers.blurred]),
@@ -250,19 +263,19 @@ impl Recorder<'_> {
                 buffers: &bound,
                 workgroups: (lines.div_ceil(LINES_PER_WORKGROUP), 1),
             };
-            self.encode_pass(encoder, &pass);
+            self.run_pass(&pass)?;
         }
+        Ok(())
     }
 
-    /// Records `target = keep * target + gain * source` for each channel.
-    pub(super) fn encode_blend(
+    /// Calculates `target = keep * target + gain * source` for each channel.
+    pub(super) fn run_blend(
         &self,
-        encoder: &mut CommandEncoder,
         pixels: u32,
         source: &Buffer,
         target: &Buffer,
         blend: &Blend,
-    ) {
+    ) -> Result {
         #[repr(C)]
         #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
         struct Params {
@@ -283,7 +296,7 @@ impl Recorder<'_> {
             buffers: &[source, target],
             workgroups: self.item_workgroups(pixels),
         };
-        self.encode_pass(encoder, &pass);
+        self.run_pass(&pass)
     }
 }
 

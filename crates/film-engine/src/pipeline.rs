@@ -8,6 +8,8 @@
 
 mod film_chain;
 
+use std::sync::atomic::AtomicBool;
+
 use crate::math::colorspace::{ColorSpace, find_color_space};
 use crate::math::image::ImageBuf;
 use crate::math::spectral::{Illuminant, TcLut, find_illuminant};
@@ -321,7 +323,7 @@ impl Pipeline {
         }
     }
 
-    /// Run the pipeline on `chain` only. The caller selects what to do after an
+    /// Run the pipeline on `chain` only, until `cancel` is set. The caller selects what to do after an
     /// error: this function does not start the CPU path.
     ///
     /// The noise of the grain and of the glare has the same strength as on the
@@ -334,8 +336,9 @@ impl Pipeline {
         &self,
         image: &ImageBuf,
         chain: &dyn FilmChain,
+        cancel: &AtomicBool,
     ) -> Result<ImageBuf, FilmChainError> {
-        self.with_film_chain_params(image, |params| chain.run(params))
+        self.with_film_chain_params(image, |params| chain.run(params, cancel))
     }
 }
 

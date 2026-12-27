@@ -1,6 +1,10 @@
 //! The visible area of a print with grain, halation, and all other effects.
-//! The engine cannot stop this render, so a render that nobody needs any more
-//! continues in the background, and the next one waits for its end.
+//! A render that nobody needs any more gets a cancel. The engine cannot stop a
+//! render on the CPU, so that one continues in the background, and the next one
+//! waits for its end.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iced::widget::image;
 use iced::{Element, Point, Rectangle, Size};
@@ -36,7 +40,7 @@ pub struct EffectsPreview {
     /// The render that the user waits for.
     wanted: Option<Request>,
     /// The render that uses the engine. It can be older than `wanted`.
-    running: Option<Request>,
+    running: Option<(Request, Arc<AtomicBool>)>,
     shown: Option<Rendered>,
 }
 
@@ -48,19 +52,23 @@ impl EffectsPreview {
     }
 
     /// Goes back to the colors only: the part on screen, the waiting request,
-    /// and the result of the running render are not needed any more.
+    /// and the running render are not needed any more.
     pub fn drop_all(&mut self) {
         self.shown = None;
         self.wanted = None;
+        if let Some((_, cancel)) = &self.running {
+            cancel.store(true, Ordering::Relaxed);
+        }
     }
 
-    /// The request whose render must start now; `None` while a render runs.
-    pub fn start(&mut self) -> Option<Request> {
+    /// The request whose render must start now, with its cancel flag; `None` while
+    /// a render runs.
+    pub fn start(&mut self) -> Option<(Request, Arc<AtomicBool>)> {
         if self.running.is_some() {
             return None;
         }
-        self.running = self.wanted;
-        self.running
+        self.running = self.wanted.map(|request| (request, Arc::default()));
+        self.running.clone()
     }
 
     /// Takes the result of the render of `request` and shows it if the user
@@ -123,6 +131,13 @@ pub fn visible_part(viewport: Viewport, bounds: Size, size: Size) -> Option<Prin
     })
 }
 
+/// The render stops when the screen closes.
+impl Drop for EffectsPreview {
+    fn drop(&mut self) {
+        self.drop_all();
+    }
+}
+
 #[cfg(test)]
 impl EffectsPreview {
     pub fn wanted(&self) -> Option<Request> {
@@ -130,7 +145,7 @@ impl EffectsPreview {
     }
 
     pub fn running(&self) -> Option<Request> {
-        self.running
+        self.running.as_ref().map(|(request, _)| *request)
     }
 }
 
@@ -139,6 +154,26 @@ mod tests {
     use super::*;
 
     const PRINT: Size = Size::new(3000.0, 2000.0);
+
+    #[test]
+    fn a_render_that_is_not_needed_gets_a_cancel() {
+        let end_preview: [fn(EffectsPreview); 2] = [|mut effects| effects.drop_all(), drop];
+        for end in end_preview {
+            let mut effects = EffectsPreview::default();
+            effects.ask(Request {
+                photo: 0,
+                part: visible_part(Viewport::fit(), PRINT, PRINT).unwrap(),
+                scale: 1.0,
+                revision: 1,
+            });
+            let (_, cancel) = effects.start().unwrap();
+            assert!(!cancel.load(Ordering::Relaxed));
+
+            end(effects);
+
+            assert!(cancel.load(Ordering::Relaxed));
+        }
+    }
 
     #[test]
     fn the_visible_part_is_the_image_area_at_full_size() {

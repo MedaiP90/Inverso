@@ -25,7 +25,7 @@ struct Params {
 
 @compute @workgroup_size(WORKGROUP_SIZE)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let pixel_idx = gid.x;
+    let pixel_idx = item_index(gid);
     let total_pixels = params.width * params.height;
     if pixel_idx >= total_pixels {
         return;

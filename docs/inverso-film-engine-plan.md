@@ -90,8 +90,8 @@ The CPU needs about 14 s for 24 MP (D-261). An export of 24 MP takes 17 to 20 s 
 ### Known problems
 
 1. **Error handling.** `GpuContext` uses error scopes. The fork collects errors in a callback and forbids an open error scope during its render. With both methods on one device, a scope can hide an error, and the image can be wrong with no message. The chain must use error scopes, as `PixelPipeline::run` does.
-2. **Memory.** The chain keeps up to 8 images of 12 bytes for each pixel: about 96 bytes for each pixel. Above about 40 MP, a card with 4 GB is slower or has not sufficient memory. In this case, the CPU renders the photo and the user sees no error (D-266).
-3. **Long work.** The chain is one submission. The driver time limit on Windows is about 2 s, so a slow GPU can fail there. The beta can have this problem; M13-05 corrects it before the final release.
+2. **Memory.** The chain keeps up to 8 images of 12 bytes for each pixel: about 96 bytes for each pixel. Above about 40 MP, a card with 4 GB is slower or has not sufficient memory. In this case, the CPU renders the photo and the user sees no error (D-266). M13-05 corrected this: the chain keeps 3 images, 36 bytes for each pixel (D-273).
+3. **Long work.** The chain is one submission. The driver time limit on Windows is about 2 s, so a slow GPU can fail there. The beta can have this problem. M13-05 corrected it: the work runs in short parts, and a cancel stops it between two parts (D-272).
 4. **Differences from the CPU.** The tests of the fork permit a mean of 0.2 and a maximum of 4 levels of 255, without grain and glare. This is less strict than the limit of rolls (D-184). M13-03 measures the difference and sets the limit with the user.
 5. **Grain.** The GPU grain has the same strength and another pattern. The same session can thus have a different grain pattern on another computer. The user accepts this (D-265).
 
@@ -107,7 +107,7 @@ The CPU needs about 14 s for 24 MP (D-261). An export of 24 MP takes 17 to 20 s 
 | 4 | M13-04 | Export, CLI, and "Preview effects" use the GPU setting |
 | 5 | M12-12 | Credits, documentation, and `v1.2.0-beta.1` |
 | 6 | M13-05 | Less GPU memory, split submission, cancel during a GPU render |
-| 7 | M13-06 | Final release `v1.2.0` |
+| 7 | M13-06 | `v1.2.0-beta.2`, then the final release `v1.2.0` |
 
 ---
 

@@ -55,13 +55,14 @@ fn store_blurred(i: u32, value: vec3<f32>) {
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let line = gid.x + first_workgroup.x * 64u;
     let vertical = params.vertical != 0u;
     let line_count = select(params.height, params.width, vertical);
-    if gid.x >= line_count { return; }
+    if line >= line_count { return; }
     let row_stride = params.width * 3u;
     let length = select(params.width, params.height, vertical);
     let stride = select(3u, row_stride, vertical);
-    let line_start = gid.x * select(row_stride, 3u, vertical);
+    let line_start = line * select(row_stride, 3u, vertical);
     let a = params.a.xyz;
     let b1 = params.b1.xyz;
     let b2 = params.b2.xyz;

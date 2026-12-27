@@ -22,7 +22,7 @@ struct Params {
 
 @compute @workgroup_size(WORKGROUP_SIZE)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
+    let idx = item_index(gid);
     if idx >= params.n_pixels { return; }
     var rng = splitmix32(params.base_seed) ^ splitmix32(idx);
     let value = exp(params.mu + params.sigma * standard_normal(&rng));

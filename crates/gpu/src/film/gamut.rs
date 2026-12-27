@@ -1,24 +1,22 @@
 //! Gamut compression of the final colors.
 
 use inverso_film_engine::film_chain::GamutGpuParams;
-use wgpu::CommandEncoder;
 
 use crate::film::compute_pass::{ComputePass, matrix_columns};
 use crate::film::tables::narrow_to_f32;
-use crate::film::{ChainImages, Recorder};
+use crate::film::{ChainImages, ChainRunner, Result};
 use crate::pixels::vec4;
 use crate::shaders::film as shaders;
 
-impl Recorder<'_> {
+impl ChainRunner<'_> {
     /// Gamut compression in place in `b` (the scan output).
     ///
     /// CPU equivalent: `OutputGamutCompress::compress`.
-    pub(super) fn encode_gamut_compression(
+    pub(super) fn run_gamut_compression(
         &self,
-        encoder: &mut CommandEncoder,
         gamut: &GamutGpuParams<'_>,
         images: &ChainImages,
-    ) {
+    ) -> Result {
         #[repr(C)]
         #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
         struct Params {
@@ -32,7 +30,7 @@ impl Recorder<'_> {
             rgb_to_xyz: [[f32; 4]; 3],
             xyz_to_rgb: [[f32; 4]; 3],
         }
-        let largest_chroma = self.storage_buffer("largest chroma", &narrow_to_f32(gamut.cmax));
+        let largest_chroma = self.storage_buffer("largest chroma", &narrow_to_f32(gamut.cmax))?;
         let pass = ComputePass {
             label: "gamut compression",
             shader: shaders::GAMUT,
@@ -54,6 +52,6 @@ impl Recorder<'_> {
             buffers: &[&largest_chroma, &images.b],
             workgroups: self.item_workgroups(images.pixels()),
         };
-        self.encode_pass(encoder, &pass);
+        self.run_pass(&pass)
     }
 }

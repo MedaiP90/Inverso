@@ -1,5 +1,7 @@
 //! Access to the simulation engine.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use inverso_core::image::LinearImage;
 use inverso_film_engine::data_source::EmbeddedSource;
 use inverso_film_engine::film_chain::{FilmChain, FilmChainError};
@@ -35,15 +37,19 @@ impl Simulation {
     }
 
     /// The same as [`Simulation::run`], but on `chain`. If `chain` gives no
-    /// picture, the CPU uses the same input, and the error is in the result.
+    /// picture, the CPU uses the same input, and the error is in the result. After
+    /// a cancel, the CPU does not start.
     pub(crate) fn run_on(
         &self,
         chain: &dyn FilmChain,
         image: LinearImage,
+        cancel: &AtomicBool,
     ) -> Result<(LinearImage, Option<FilmChainError>), PrintError> {
         let input = engine_image(image)?;
-        let (output, error) = match self.0.process_with(&input, chain) {
+        let (output, error) = match self.0.process_with(&input, chain, cancel) {
             Ok(output) => (output, None),
+            Err(FilmChainError::Cancelled) => return Err(PrintError::Cancelled),
+            Err(_) if cancel.load(Ordering::Relaxed) => return Err(PrintError::Cancelled),
             Err(error) => (self.0.process(input), Some(error)),
         };
         Ok((linear_image(output)?, error))

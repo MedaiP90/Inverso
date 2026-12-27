@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0-beta.2] - 2026-12-27
+
+Better GPU processing for digital prints.
+
+### Changed
+
+- The GPU prints a digital photo in short parts, so the window stays usable
+  during an export. The Windows driver is also less likely to stop a slow GPU.
+- "Cancel" stops the print of the current photo on the GPU. Before, the app
+  first completed this photo.
+- Digital prints need less GPU memory: about 0.8 GB for 24 megapixels, before
+  1.9 GB. Thus the GPU can also print larger photos.
+- The grain pattern of a print on the GPU is a little different from
+  1.2.0-beta.1.
+
 ## [1.2.0-beta.1] - 2026-12-27
 
 Digital prints: a second work area that simulates a film and a paper for the
@@ -455,7 +470,8 @@ Packages are not signed. On macOS they are ad-hoc signed only.
 - File drag and drop does not work on native Wayland.
 - Only C-41 color negatives in 35 mm format.
 
-[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v1.2.0-beta.1...HEAD
+[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v1.2.0-beta.2...HEAD
+[1.2.0-beta.2]: https://github.com/MedaiP90/Inverso/compare/v1.2.0-beta.1...v1.2.0-beta.2
 [1.2.0-beta.1]: https://github.com/MedaiP90/Inverso/compare/v1.1.0...v1.2.0-beta.1
 [1.1.0]: https://github.com/MedaiP90/Inverso/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/MedaiP90/Inverso/compare/v0.5.0-beta.1...v1.0.0

@@ -1,5 +1,7 @@
 //! Full render of a digital photo: film, paper, and encoded output image.
 
+use std::sync::atomic::AtomicBool;
+
 use inverso_core::{CameraImage, LinearImage, OutputColorSpace, PrintSettings, downscale};
 use inverso_film_engine::film_chain::{FilmChain, FilmChainError};
 use inverso_film_engine::params::RuntimeParams;
@@ -117,23 +119,25 @@ impl Printer {
     }
 
     /// The same as [`Printer::print`], but on the GPU `chain`. If `chain` gives
-    /// no picture, the CPU makes it, and the second value tells why.
+    /// no picture, the CPU makes it, and the second value tells why. `cancel` stops
+    /// the work of `chain`. The CPU does not stop.
     ///
     /// The grain and the glare have the same strength as on the CPU, but another
     /// pattern.
     ///
     /// # Errors
     ///
-    /// The same as [`Printer::print`]. An error of `chain` is not an error of the
-    /// print.
+    /// The same as [`Printer::print`], and [`PrintError::Cancelled`] after a cancel.
+    /// An error of `chain` is not an error of the print.
     pub fn print_on(
         &self,
         chain: &dyn FilmChain,
         photo: CameraImage,
         auto_exposure: f32,
+        cancel: &AtomicBool,
     ) -> Result<(LinearImage, Option<FilmChainError>), PrintError> {
         let light = self.light(photo, auto_exposure)?;
-        let (picture, error) = self.simulation.run_on(chain, light)?;
+        let (picture, error) = self.simulation.run_on(chain, light, cancel)?;
         Ok((self.finish(picture)?, error))
     }
 
@@ -209,7 +213,11 @@ fn encode(image: LinearImage, space: OutputColorSpace) -> Result<LinearImage, Pr
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::atomic::Ordering;
+
     use inverso_core::color::{SRGB_TO_XYZ, srgb_decode};
+    use inverso_film_engine::film_chain::FilmChainParams;
+    use inverso_film_engine::math::image::ImageBuf;
 
     use super::*;
     use crate::test_utils::FailingChain;
@@ -539,9 +547,41 @@ pub(crate) mod tests {
         ] {
             let chain = FailingChain(error.clone());
 
-            let print = printer.print_on(&chain, photo.clone(), 0.5).unwrap();
+            let cancel = AtomicBool::new(false);
+            let print = printer
+                .print_on(&chain, photo.clone(), 0.5, &cancel)
+                .unwrap();
 
             assert_eq!(print, (expected.clone(), Some(error)));
+        }
+    }
+
+    #[test]
+    fn a_cancelled_chain_does_not_start_the_cpu() {
+        /// A GPU that fails at the same time as the cancel.
+        struct CancelledChain(FilmChainError);
+
+        impl FilmChain for CancelledChain {
+            fn run(
+                &self,
+                _: &FilmChainParams<'_>,
+                cancel: &AtomicBool,
+            ) -> Result<ImageBuf, FilmChainError> {
+                cancel.store(true, Ordering::Relaxed);
+                Err(self.0.clone())
+            }
+        }
+
+        let printer = Printer::new(&on_film(NEGATIVE), &photo_part(32)).unwrap();
+        for error in [
+            FilmChainError::Cancelled,
+            FilmChainError::Failed("fake".into()),
+        ] {
+            let photo = gray_photo(32, 16, MID_GRAY);
+            let print =
+                printer.print_on(&CancelledChain(error), photo, 0.5, &AtomicBool::new(false));
+
+            assert!(matches!(print, Err(PrintError::Cancelled)));
         }
     }
 

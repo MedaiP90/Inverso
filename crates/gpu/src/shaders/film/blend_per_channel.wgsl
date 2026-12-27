@@ -1,6 +1,6 @@
 // From spektrafilm-rs, license GPL-3.0-only. See the module `film`.
 
-// Per-channel blend, for halation, couplers, glare, and sharpening: `dst[i,c] = keep[c] * dst[i,c] + gain[c] * src[i,c]`.
+// Per-channel blend, for halation, glare, and sharpening: `dst[i,c] = keep[c] * dst[i,c] + gain[c] * src[i,c]`.
 
 struct Params {
     n_pixels: u32,
@@ -17,7 +17,7 @@ struct Params {
 
 @compute @workgroup_size(WORKGROUP_SIZE)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
+    let idx = item_index(gid);
     if idx >= params.n_pixels { return; }
     let base = idx * 3u;
     let keep = params.keep.xyz;

@@ -1,31 +1,28 @@
 //! Scatter and halation in the film.
 
 use inverso_film_engine::film_chain::HalationGpuParams;
-use wgpu::CommandEncoder;
 
 use crate::film::blur::{Blend, GaussianComponent, MixtureBuffers, core_and_tail};
-use crate::film::{ChainImages, Recorder};
+use crate::film::{ChainImages, ChainRunner, Result};
 
-impl Recorder<'_> {
+impl ChainRunner<'_> {
     /// Scatter and halation in place in `b` (exposure). `a` is the scratch image of
     /// the blur.
     ///
     /// CPU equivalent: `apply_halation_um`.
-    pub(super) fn encode_halation(
+    pub(super) fn run_halation(
         &self,
-        encoder: &mut CommandEncoder,
         halation: &HalationGpuParams,
         images: &ChainImages,
-    ) {
-        let blurred = self.image_buffer("blurred halation", images.b.size());
+    ) -> Result {
         let buffers = MixtureBuffers {
             source: &images.b,
             scratch: &images.a,
-            blurred: &blurred,
+            blurred: &images.extra,
         };
-        let mut blur_and_blend = |components: &[GaussianComponent], blend: &Blend| {
-            self.encode_gaussian_mixture(encoder, images, buffers, components);
-            self.encode_blend(encoder, images.pixels(), &blurred, &images.b, blend);
+        let blur_and_blend = |components: &[GaussianComponent], blend: &Blend| {
+            self.run_gaussian_mixture(images, buffers, components)?;
+            self.run_blend(images.pixels(), &images.extra, &images.b, blend)
         };
 
         if halation.scatter_amount > 0.0 {
@@ -38,12 +35,13 @@ impl Recorder<'_> {
                 keep: [1.0 - halation.scatter_amount; 3],
                 gain: [halation.scatter_amount; 3],
             };
-            blur_and_blend(&scatter, &blend);
+            blur_and_blend(&scatter, &blend)?;
         }
         let has_halation = halation.halation_a_tot.iter().any(|total| *total > 0.0);
         if halation.halation_n_bounces > 0 && has_halation {
-            blur_and_blend(&halation_bounces(halation), &halation_blend(halation));
+            blur_and_blend(&halation_bounces(halation), &halation_blend(halation))?;
         }
+        Ok(())
     }
 }
 

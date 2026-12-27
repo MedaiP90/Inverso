@@ -151,20 +151,22 @@ impl SessionEngine {
     /// time. The effects keep their size on the film. A scale above 1.0 gives the
     /// full resolution.
     ///
-    /// The render cannot stop. A second call waits for the end of the first one.
-    /// Thus do not call this from a rayon task.
+    /// `cancel` stops a render on the GPU. A render on the CPU cannot stop. A second
+    /// call waits for the end of the first one. Thus do not call this from a rayon
+    /// task.
     ///
     /// # Errors
     ///
     /// Returns an error if the index is out of range, if `part` is empty or not
     /// inside the print, if the film or the paper is unknown, or if the photo
-    /// cannot be decoded.
+    /// cannot be decoded. Returns [`EngineError::Cancelled`] after a cancel.
     pub fn effects_view(
         &self,
         session: &PrintSession,
         index: usize,
         part: PrintPart,
         scale: f32,
+        cancel: &AtomicBool,
     ) -> Result<EffectsView, EngineError> {
         let photo = photo_at(session, index)?;
         let settings = session.effective_settings(photo);
@@ -209,9 +211,14 @@ impl SessionEngine {
             image: source,
             camera_to_xyz: input.camera_to_xyz,
         };
+        check_cancel(cancel)?;
         let printer = Printer::new(&settings.print, &output)?;
         let chain = self.backend.film_chain();
-        let (print, gpu_notice) = print_photo(chain, &printer, source, auto_exposure)?;
+        let (print, gpu_notice) = match print_photo(chain, &printer, source, auto_exposure, cancel)
+        {
+            Err(PrintError::Cancelled) => return Err(EngineError::Cancelled),
+            result => result?,
+        };
         Ok(EffectsView {
             part,
             picture: orient(print, mirror, quarter_turns),
@@ -313,8 +320,9 @@ impl SessionEngine {
     ///
     /// One photo is in work at a time, because a photo of 24 megapixels needs
     /// about 3 GB of memory. A photo that fails does not stop the others. The
-    /// function checks `cancel` before each photo and between its steps; a photo
-    /// that is not complete then gives no file. A photo with more than
+    /// function checks `cancel` before each photo and between its steps, and a print
+    /// on the GPU stops in the middle; a photo that is not complete then gives no
+    /// file. A photo with more than
     /// [`MAX_PRINT_PIXELS`] after its crop fails before its print.
     ///
     /// The files keep the camera, exposure, date, and author of the photo, and
@@ -616,7 +624,10 @@ impl PhotoExport<'_> {
             image,
             camera_to_xyz,
         };
-        let (print, gpu_notice) = self.print(&printer, input, auto_exposure)?;
+        let (print, gpu_notice) = match self.print(&printer, input, auto_exposure) {
+            Err(PrintError::Cancelled) => return Ok(Outcome::Cancelled),
+            result => result?,
+        };
         if self.is_cancelled() {
             return Ok(Outcome::Cancelled);
         }
@@ -656,7 +667,7 @@ impl PhotoExport<'_> {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
         });
-        print_photo(self.chain, printer, photo, auto_exposure)
+        print_photo(self.chain, printer, photo, auto_exposure, self.cancel)
     }
 
     /// The picture of a crop. `film_part` is its long side as a part of the
@@ -761,15 +772,21 @@ mod tests {
         }
     }
 
+    /// A small photo in a new folder. Gives the folder and the file.
+    fn photo_file(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("inverso-engine-session-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("photo.tif");
+        let options = ExportOptions::default();
+        inverso_io::export(&gradient_positive(24, 16), &options, None, &photo, &[]).unwrap();
+        (dir, photo)
+    }
+
     /// Exports one small photo on `chain`. Gives the bytes of the file and the
     /// message about the GPU.
     fn export_on(chain: Option<&dyn FilmChain>, name: &str) -> (Vec<u8>, Option<GpuNotice>) {
-        let dir = std::env::temp_dir().join(format!("inverso-engine-session-chain-{name}"));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let options = ExportOptions::default();
-        let photo = dir.join("photo.tif");
-        inverso_io::export(&gradient_positive(24, 16), &options, None, &photo, &[]).unwrap();
+        let (dir, photo) = photo_file(&format!("chain-{name}"));
         let measurements = PhotoMeasurements::default();
         let (one_render, cancel) = (Mutex::default(), AtomicBool::new(false));
         let export = photo_export(&measurements, chain, &one_render, &cancel);
@@ -854,12 +871,7 @@ mod tests {
 
     #[test]
     fn cancel_after_the_decode_writes_no_file() {
-        let dir = std::env::temp_dir().join("inverso-engine-session-cancel-step");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let options = ExportOptions::default();
-        let photo = dir.join("photo.tif");
-        inverso_io::export(&gradient_positive(24, 16), &options, None, &photo, &[]).unwrap();
+        let (dir, photo) = photo_file("cancel-step");
         let measurements = PhotoMeasurements::default();
         let (one_render, cancel) = (Mutex::default(), AtomicBool::new(true));
         let export = photo_export(&measurements, None, &one_render, &cancel);
@@ -876,13 +888,27 @@ mod tests {
     }
 
     #[test]
+    fn cancel_during_the_print_on_the_gpu_writes_no_file() {
+        let (dir, photo) = photo_file("cancel-print");
+        let measurements = PhotoMeasurements::default();
+        let (one_render, cancel) = (Mutex::default(), AtomicBool::new(false));
+        let chain = FailingChain(FilmChainError::Cancelled);
+        let export = photo_export(&measurements, Some(&chain), &one_render, &cancel);
+        let print = dir.join("print.tif");
+
+        let outcome = export.run(
+            &SessionPhoto::new(photo),
+            &SessionSettings::default(),
+            &print,
+        );
+
+        assert_eq!(outcome.unwrap(), Outcome::Cancelled);
+        assert!(!print.exists());
+    }
+
+    #[test]
     fn all_operations_use_the_exposure_that_was_measured_first() {
-        let dir = std::env::temp_dir().join("inverso-engine-session-exposure");
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let photo = dir.join("photo.tif");
-        let options = ExportOptions::default();
-        inverso_io::export(&gradient_positive(24, 16), &options, None, &photo, &[]).unwrap();
+        let (dir, photo) = photo_file("exposure");
         let session = PrintSession::new("engine", vec![SessionPhoto::new(photo)]);
         let job = ExportJob {
             folder: dir.join("out"),
