@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- "Film and paper effects" turns all effects of a digital print on or off, for
+  the session or for one photo. Without effects, the export has only the colors
+  of the film and the paper.
+
+### Changed
+
+- "Preview effects" stays on after a zoom, a pan, or a change of the window
+  size. The app renders the new visible area automatically.
+
 ## [1.2.0-beta.2] - 2026-12-27
 
 Better GPU processing for digital prints.

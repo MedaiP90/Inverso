@@ -1,15 +1,16 @@
 //! Print view: one photo of a session, large, with zoom and pan. The side panel
 //! holds the film and print controls of this photo. The image shows only the
 //! colors of the print: it has no grain and no halation. "Preview effects" adds
-//! them to the visible area. "Photo" shows the digital photo in its
-//! place, to compare the two. "Crop" shows the full print, upright as the camera
-//! wrote it, with the crop overlay.
+//! them to the visible area, also after a zoom or a pan. "Photo" shows the
+//! digital photo in its place, to compare the two. "Crop" shows the full print,
+//! upright as the camera wrote it, with the crop overlay.
 
 mod crop;
 mod effects;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, key::Named};
@@ -41,6 +42,9 @@ use crate::widgets::{CropEvent, CropOverlay, Failure, GpuPicture, GpuViewEvent, 
 const COMPARE_KEY: &str = "b";
 /// Width of the switch between the crop, the photo, and the print.
 const STAGE_WIDTH: f32 = 210.0;
+/// Time without a zoom or a pan before the effects render again. The engine
+/// cannot stop a render on the CPU, so a render must not start for each step.
+const VIEW_SETTLE_TIME: Duration = Duration::from_millis(150);
 
 /// The next revision. No two screens share a revision, so a late image of a
 /// closed screen never counts as an image of the open one.
@@ -307,10 +311,9 @@ impl State {
             Message::ViewportChanged(viewport) => Action::Run(self.set_viewport(viewport)),
             Message::ImageAreaResized(size) => {
                 self.image_area = size;
-                self.effects.drop_all();
-                Action::None
+                Action::Run(self.follow_view())
             }
-            Message::PreviewEffects => Action::Run(self.preview_effects()),
+            Message::PreviewEffects => Action::Run(self.preview_effects(Duration::ZERO)),
             Message::EffectsRendered(request, result) => {
                 // The user must know about a GPU failure also when nobody needs
                 // the picture any more.
@@ -464,21 +467,35 @@ impl State {
     /// Keeps the new zoom and pan. From 100% the view asks for the full
     /// resolution, because the preview has fewer pixels than the screen.
     fn set_viewport(&mut self, viewport: Viewport) -> Task<Message> {
-        if viewport != self.viewport {
-            self.effects.drop_all();
-        }
+        let is_moved = viewport != self.viewport;
         self.viewport = viewport;
+        let effects = if is_moved {
+            self.follow_view()
+        } else {
+            Task::none()
+        };
         if let Some(size) = self.full_size() {
             self.overlay.set_viewport(viewport, size);
         }
         let actual_size = viewport.chosen_scale().is_some_and(|scale| scale >= 1.0);
         if actual_size && !self.wanted.full_resolution && !self.uses_gpu_view() {
-            return self.ask(Request {
+            let image = self.ask(Request {
                 full_resolution: true,
                 ..self.wanted
             });
+            return Task::batch([effects, image]);
         }
-        Task::none()
+        effects
+    }
+
+    /// Renders the effects again for the new visible area, if they are on. The
+    /// old part stays on screen until the new one is ready.
+    fn follow_view(&mut self) -> Task<Message> {
+        if self.effects.is_active() {
+            self.preview_effects(VIEW_SETTLE_TIME)
+        } else {
+            Task::none()
+        }
     }
 
     /// Size of the print on screen, in pixels; `None` if the image is not the
@@ -492,8 +509,9 @@ impl State {
         is_print.then_some(shown.size)
     }
 
-    /// Asks for the visible area with all effects, at the zoom on screen.
-    fn preview_effects(&mut self) -> Task<Message> {
+    /// Asks for the visible area with all effects, at the zoom on screen. The
+    /// render starts after `delay`.
+    fn preview_effects(&mut self, delay: Duration) -> Task<Message> {
         let Some(size) = self.print_size() else {
             return Task::none();
         };
@@ -504,6 +522,7 @@ impl State {
             photo: self.wanted.photo,
             part,
             scale: self.viewport.scale(self.image_area, size),
+            delay,
             revision: next_revision(),
         });
         self.start_effects()
@@ -519,8 +538,16 @@ impl State {
         in_background(
             move || {
                 let effects::Request {
-                    photo, part, scale, ..
+                    photo,
+                    part,
+                    scale,
+                    delay,
+                    ..
                 } = request;
+                thread::sleep(delay);
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("the view moved again".to_owned());
+                }
                 let view = engine
                     .effects_view(&session, photo, part, scale, &cancel)
                     .map_err(error_text)?;
@@ -736,7 +763,7 @@ impl State {
                 .into();
         }
         let can_preview_effects =
-            self.print_size().is_some() && !self.effects.is_pending() && !self.effects.is_shown();
+            settings.print.effects && self.print_size().is_some() && !self.effects.is_active();
         let zoom = row![
             wide_icon_button(Icon::Scan, "Fit", Some(Message::Fit)),
             wide_icon_button(Icon::ZoomIn, "100%", Some(Message::ActualPixels)),

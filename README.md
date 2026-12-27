@@ -157,7 +157,7 @@ xattr -dr com.apple.quarantine /Applications/Inverso.app
 1. **Import.** On the start screen, click **Print digital photos…**. Add the photos with **Add folder…** or **Add files…**. Click **Continue**.
 2. **Select the film.** In the side panel, click the film. Select a suggested set, or a film. Then you can select another paper. This changes all photos of the session.
 3. **Correct a photo.** Double-click a photo to open it. Change the exposure, the colors, or the crop. **Apply to session** gives a value to all photos. The key B shows the digital photo for a comparison.
-4. **Look at the effects.** The view shows only the colors. Click **Preview effects** to see the grain and the halation.
+4. **Look at the effects.** The view shows only the colors. Click **Preview effects** to see the grain and the halation. They stay visible when you zoom or move the photo. A change of a setting goes back to the colors. If you want only the colors, turn off **Film and paper effects**. The export then has no effects too.
 5. **Export.** Go back to the session and click **Export**.
 
 The app saves the roll or the session automatically. You can turn this off in **Settings**. To continue later, use **Open project…** on the start screen.

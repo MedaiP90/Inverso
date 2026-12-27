@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use iced::widget::image;
 use iced::{Element, Point, Rectangle, Size};
@@ -19,6 +20,9 @@ pub struct Request {
     pub part: PrintPart,
     /// Screen pixels for each pixel of the photo.
     pub scale: f32,
+    /// Time before the render starts. A cancel in this time stops it also on
+    /// the CPU.
+    pub delay: Duration,
     /// Different for each request, because the settings can change between two
     /// requests for the same part.
     pub revision: u64,
@@ -45,9 +49,10 @@ pub struct EffectsPreview {
 }
 
 impl EffectsPreview {
-    /// Asks for `request`. [`Self::start`] tells when its render can run.
+    /// Asks for `request`. [`Self::start`] tells when its render can run. The
+    /// part on screen stays until then, and the running render gets a cancel.
     pub fn ask(&mut self, request: Request) {
-        self.shown = None;
+        self.cancel_running();
         self.wanted = Some(request);
     }
 
@@ -56,6 +61,10 @@ impl EffectsPreview {
     pub fn drop_all(&mut self) {
         self.shown = None;
         self.wanted = None;
+        self.cancel_running();
+    }
+
+    fn cancel_running(&self) {
         if let Some((_, cancel)) = &self.running {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -84,13 +93,21 @@ impl EffectsPreview {
                 self.shown = Some(rendered);
                 None
             }
-            Err(error) => Some(error),
+            Err(error) => {
+                self.shown = None;
+                Some(error)
+            }
         }
     }
 
     /// The user waits for a render.
     pub fn is_pending(&self) -> bool {
         self.wanted.is_some()
+    }
+
+    /// The user looks at the effects or waits for them.
+    pub fn is_active(&self) -> bool {
+        self.is_pending() || self.is_shown()
     }
 
     pub fn is_shown(&self) -> bool {
@@ -164,6 +181,7 @@ mod tests {
                 photo: 0,
                 part: visible_part(Viewport::fit(), PRINT, PRINT).unwrap(),
                 scale: 1.0,
+                delay: Duration::ZERO,
                 revision: 1,
             });
             let (_, cancel) = effects.start().unwrap();

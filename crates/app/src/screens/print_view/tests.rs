@@ -502,23 +502,21 @@ fn the_effects_show_on_the_visible_area() {
 #[test]
 fn each_change_goes_back_to_the_colors_and_drops_the_render() {
     type Change = fn(&mut State);
-    let changes: [(&str, Change); 7] = [
+    let changes: [(&str, Change); 5] = [
         ("print drag", |state| {
             edit(state, print_exposure(0.1), true);
         }),
         ("grain drag", |state| edit_effects(state, grain(0.5), true)),
-        ("pan", |state| {
-            let viewport = state.viewport;
-            let panned = viewport.panned(iced::Vector::new(9.0, 0.0), IMAGE_AREA, FULL_SIZE);
-            let _ = state.update(Message::ViewportChanged(panned));
+        ("effects off", |state| {
+            let off = PrintOverrides {
+                effects: Some(false),
+                ..PrintOverrides::default()
+            };
+            edit_effects(state, off, false);
         }),
-        ("zoom", |state| _ = state.update(Message::Fit)),
         ("photo", |state| _ = state.update(Message::Next)),
         ("stage", |state| {
             _ = state.update(Message::StageSelected(Stage::Photo));
-        }),
-        ("window", |state| {
-            _ = state.update(Message::ImageAreaResized(Size::new(900.0, 600.0)));
         }),
     ];
     for (name, change) in changes {
@@ -533,6 +531,60 @@ fn each_change_goes_back_to_the_colors_and_drops_the_render() {
         change(&mut state);
         assert!(!state.effects.is_shown(), "{name}");
     }
+}
+
+#[test]
+fn the_effects_follow_the_view() {
+    type Move = fn(&mut State);
+    let moves: [(&str, Move); 3] = [
+        ("pan", |state| {
+            let viewport = state.viewport;
+            let panned = viewport.panned(iced::Vector::new(9.0, 0.0), IMAGE_AREA, FULL_SIZE);
+            let _ = state.update(Message::ViewportChanged(panned));
+        }),
+        ("zoom", |state| _ = state.update(Message::Fit)),
+        ("window", |state| {
+            _ = state.update(Message::ImageAreaResized(Size::new(900.0, 600.0)));
+        }),
+    ];
+    for (name, move_view) in moves {
+        let (mut state, first) = open_with_effects();
+        effects_rendered(&mut state, first);
+
+        move_view(&mut state);
+
+        assert!(state.effects.is_shown(), "{name}: the old part stays");
+        let second = state.effects.running().expect("a new render runs");
+        assert_ne!((second.part, second.scale), (first.part, first.scale));
+
+        move_view(&mut state);
+        effects_rendered(&mut state, second);
+        assert!(state.effects.is_shown(), "{name}");
+    }
+}
+
+#[test]
+fn a_move_during_a_render_waits_for_the_new_area() {
+    let (mut state, first) = open_with_effects();
+
+    let _ = state.update(Message::Fit);
+    let second = state.effects.wanted().expect("the user still waits");
+    assert_ne!(second, first);
+    effects_rendered(&mut state, first);
+
+    assert!(!state.effects.is_shown(), "the old area is late");
+    assert_eq!(state.effects.running(), Some(second));
+}
+
+#[test]
+fn a_move_without_effects_on_screen_starts_no_render() {
+    let (mut state, first) = open_with_effects();
+    effects_rendered(&mut state, first);
+    edit_effects(&mut state, grain(0.5), false);
+
+    let _ = state.update(Message::Fit);
+
+    assert!(!state.effects.is_active());
 }
 
 #[test]

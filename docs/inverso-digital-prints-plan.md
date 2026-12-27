@@ -173,7 +173,7 @@ Use a 3D LUT for the preview:
 - The preview shows the label "Colors only" while it uses the LUT.
 - A button **"Preview effects"** renders the visible area at 100% with the full engine.
 - The render area must be larger than the visible area. The border must be as wide as the largest halation blur.
-- A new change of a control cancels the render.
+- A new change of a control cancels the render. After a zoom or a pan, the new visible area renders automatically (D-276).
 
 ### 3.8 Export
 
@@ -291,6 +291,7 @@ This list is a proposal from the usual purpose of each film. Change it after you
 | Print | Paper | 9 materials | From the film |
 | Print | Print exposure | −2 to +2 stops | 0 |
 | Print | Magenta filter, yellow filter | −30 to +30 CC, step 1 | 0 |
+| Effects | Film and paper effects (D-275) | On, off | On |
 | Effects | Film format | 35mm, 6x4.5, 6x6, 6x7, 6x9 | 35mm |
 | Effects | Grain | 0 to 200% | 100% |
 | Effects | Halation | 0 to 200% | 100% |

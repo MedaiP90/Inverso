@@ -15,7 +15,8 @@ use crate::{Film, OutputPath, Paper, PrintError};
 /// Which effects a render has.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Effects {
-    /// Grain, halation, and all other effects of the film and the paper.
+    /// Grain, halation, and all other effects of the film and the paper, if the
+    /// settings of the print have them on.
     #[default]
     All,
     /// Each pixel depends only on its own color.

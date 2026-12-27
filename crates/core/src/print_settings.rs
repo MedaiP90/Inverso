@@ -37,6 +37,10 @@ pub struct PrintSettings {
     /// Blue-yellow balance of the print in CC; positive is more yellow.
     #[serde(default)]
     pub filter_yellow: f32,
+    /// The print has the effects of the film and the paper. `false` prints only
+    /// the colors, and then the grain and the halation have no effect.
+    #[serde(default = "effects_on")]
+    pub effects: bool,
     /// Amount of grain: 0.0 is none, 1.0 is the amount of the real film.
     #[serde(default = "full_amount")]
     pub grain: f32,
@@ -69,10 +73,15 @@ impl Default for PrintSettings {
             print_exposure: 0.0,
             filter_magenta: 0.0,
             filter_yellow: 0.0,
+            effects: effects_on(),
             grain: full_amount(),
             halation: full_amount(),
         }
     }
+}
+
+fn effects_on() -> bool {
+    true
 }
 
 /// The amount of grain and halation of the real film.

@@ -2,7 +2,9 @@
 //! The controls show the values of a session or of one photo and give changes.
 //! The screen applies them.
 
-use iced::widget::{button, column, container, pick_list, row, scrollable, slider, space, text};
+use iced::widget::{
+    button, column, container, pick_list, row, scrollable, slider, space, text, toggler,
+};
 use iced::{Center, Element, Fill};
 use inverso_engine::{
     Film, FilmGroup, OutputPath, Paper, PaperLabel, PrintSettings, SuggestedSet,
@@ -407,7 +409,8 @@ pub fn profiles(values: Values<'_>) -> Vec<(&'static str, Applied)> {
 
 /// The adjustments that change the print of `values`, in the order of the
 /// controls. A default value shows only if the photo has it in place of the
-/// session value. The film format and the effects always show.
+/// session value. The film format and the amounts of the effects always show,
+/// or "No effects" if the print has none.
 pub fn adjustments(values: Values<'_>) -> Vec<Applied> {
     let settings = values.settings();
     let film = Film::by_id(&settings.film);
@@ -420,6 +423,13 @@ pub fn adjustments(values: Values<'_>) -> Vec<Applied> {
         })
         .map(|control| control.applied(values))
         .collect();
+    if !settings.effects {
+        adjustments.push(Applied {
+            text: "No effects".to_owned(),
+            is_own: values.is_own(PrintValue::Effects),
+        });
+        return adjustments;
+    }
     adjustments.push(Applied {
         text: format!("Format {}", values.film_format()),
         is_own: values.is_own(PrintValue::FilmFormat),
@@ -476,8 +486,32 @@ fn print_section(film: &'static Film, values: Values<'_>) -> Option<Element<'sta
     Some(section.into())
 }
 
-/// The size of the film and the amounts of its effects.
+/// The switch for all effects. If it is on, also the size of the film and the
+/// amounts of the effects, because they change nothing without the effects.
 fn effects_section(values: Values<'_>) -> Element<'static, Message> {
+    let is_on = values.settings().effects;
+    let switch = toggler(is_on)
+        .label("Film and paper effects")
+        .text_size(12)
+        .width(Fill)
+        .on_toggle(|effects| {
+            Message::Selected(PrintOverrides {
+                effects: Some(effects),
+                ..PrintOverrides::default()
+            })
+        });
+    column![
+        section_label("Effects"),
+        row![switch, values.own_value_tools(PrintValue::Effects)]
+            .spacing(6)
+            .align_y(Center),
+        is_on.then(|| effect_amounts(values)),
+    ]
+    .spacing(12)
+    .into()
+}
+
+fn effect_amounts(values: Values<'_>) -> Element<'static, Message> {
     let format = pick_list(FilmFormat::ALL, Some(values.film_format()), |format| {
         Message::Selected(PrintOverrides {
             film_format: Some(format),
@@ -485,7 +519,6 @@ fn effects_section(values: Values<'_>) -> Element<'static, Message> {
         })
     });
     column![
-        section_label("Effects"),
         text("Visible in \"Preview effects\" and in the export")
             .size(11)
             .color(MUTED),
@@ -797,6 +830,26 @@ mod tests {
             ("Halation 150%", true),
         ];
         assert_eq!(applied, expected.map(|(text, own)| (text.to_owned(), own)));
+    }
+
+    #[test]
+    fn a_print_without_effects_shows_no_amounts() {
+        let own = PrintOverrides {
+            effects: Some(false),
+            grain: Some(1.5),
+            ..PrintOverrides::default()
+        };
+        let settings = own.applied_to(&SessionSettings::default());
+        let values = Values::Photo {
+            settings: &settings,
+            own: &own,
+        };
+
+        let expected = Applied {
+            text: "No effects".to_owned(),
+            is_own: true,
+        };
+        assert_eq!(adjustments(values), [expected]);
     }
 
     #[test]
