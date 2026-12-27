@@ -13,16 +13,24 @@ use iced::keyboard::Key;
 use iced::widget::{button, column, container, image, row, stack, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
 use inverso_core::ColorShift;
-use inverso_engine::{Backend, Engine, ExportPresets, GpuMode, GpuNotice};
-use inverso_project::{FrameOverrides, FringeRemoval, Roll, RollMetadata};
+use inverso_engine::{
+    Backend, Engine, ExportPresets, GpuMode, GpuNotice, PRINT_ENGINE, SessionEngine,
+};
+use inverso_project::{
+    FileKind, FrameOverrides, FringeRemoval, LoadedSession, PrintOverrides, PrintSession, Roll,
+    RollMetadata, file_kind,
+};
 
-use crate::edit::{Command, History, Turn};
+use crate::edit::{Command, Turn};
+use crate::history::History;
 use crate::presets::Presets;
 use crate::preview::orient_handle;
 use crate::screens::{
-    Action, BuildCommand, Destination, Project, about, analysis, error_text, export, frame_view,
-    presets, roll_grid, roll_settings, settings, welcome,
+    Action, BuildCommand, Destination, Document, Project, SessionProject, about, analysis,
+    error_text, export, frame_view, load_session, presets, print_import, print_view, roll_grid,
+    roll_settings, session_grid, settings, welcome,
 };
+use crate::session_edit::SessionCommand;
 use crate::settings::{Settings, WindowSize};
 use crate::theme::{self, amber};
 use crate::widgets::renderer_probe;
@@ -33,9 +41,13 @@ enum Screen {
     Welcome(welcome::State),
     /// The new roll dialog over the welcome screen.
     RollSettings(Box<roll_settings::State>, welcome::State),
+    /// The "Print digital photos" dialog over the welcome screen.
+    PrintImport(Box<print_import::State>, welcome::State),
     Analysis(analysis::State),
     RollGrid(Box<roll_grid::State>),
     FrameView(Box<frame_view::State>),
+    SessionGrid(Box<session_grid::State>),
+    PrintView(Box<print_view::State>),
 }
 
 /// The page that the settings dialog shows.
@@ -64,7 +76,7 @@ pub struct State {
     presets_path: Option<PathBuf>,
     /// The page of the settings dialog while it is open.
     settings_page: SettingsPage,
-    /// The export dialog over the roll grid; `None` while it is closed.
+    /// The export dialog over the grid; `None` while it is closed.
     export: Option<export::State>,
     /// The export presets of the user.
     export_presets: ExportPresets,
@@ -72,16 +84,24 @@ pub struct State {
     export_presets_path: Option<PathBuf>,
     /// Last non-fatal error, shown in a banner until the user dismisses it.
     error: Option<String>,
-    /// The open roll; `None` until the user makes or opens one.
-    project: Option<Project>,
+    /// A message about the opened session, shown in a banner until the user
+    /// dismisses it or closes the session.
+    notice: Option<String>,
+    /// The open roll or session; `None` until the user makes or opens one.
+    document: Option<Document>,
     /// The roll settings form of the running analysis, shown again on cancel.
     before_analysis: Option<Box<roll_settings::State>>,
+    /// The "Print digital photos" dialog of a new session while its photos
+    /// load, shown again on cancel.
+    before_loading: Option<Box<print_import::State>>,
     /// The roll grid while the frame view shows, so the selection stays.
     before_frame_view: Option<Box<roll_grid::State>>,
-    /// Thumbnails of the open roll, by frame index. A stale thumbnail stays
+    /// The session grid while the print view shows, so the selection stays.
+    before_print_view: Option<Box<session_grid::State>>,
+    /// Thumbnails of the open roll or session, by index. A stale thumbnail stays
     /// until its new render is ready.
     thumbnails: HashMap<usize, image::Handle>,
-    /// Frames whose thumbnail is older than the roll: the edit generation
+    /// Images whose thumbnail is older than the open document: the edit generation
     /// of the last change of each.
     stale: HashMap<usize, u64>,
     /// Increases with each edit. Only the last edit of a quick series
@@ -92,15 +112,22 @@ pub struct State {
     /// Stops the running measurement of the lens and drops its result.
     lens_cancel: Arc<AtomicBool>,
     /// Undo and redo of the edits of the open roll.
-    history: History,
-    /// Overrides that "Copy settings" copied.
+    history: History<Command>,
+    /// Undo and redo of the edits of the open session.
+    session_history: History<SessionCommand>,
+    /// Overrides that "Copy settings" copied from a frame of a roll.
     clipboard: Option<FrameOverrides>,
+    /// Changes that "Copy settings" copied from a photo of a session.
+    print_clipboard: Option<PrintOverrides>,
+    /// Keeps the measured exposure of each photo, so a new thumbnail does not
+    /// measure it again.
+    session_engine: SessionEngine,
     /// Frames that failed in the last analysis: index and error text.
     frame_errors: Vec<(usize, String)>,
     /// Size of the window in logical pixels. The roll grid fits its columns
     /// to the width, and the settings keep the size for the next start.
     window_size: Size,
-    /// The open roll has changes that are not in its project file.
+    /// The open document has changes that are not in its file.
     unsaved: bool,
     /// Increases with each change of the roll. Only the auto-save of the
     /// last change writes the file, so a series of changes gives one save.
@@ -118,9 +145,12 @@ pub struct State {
 pub enum Message {
     Welcome(welcome::Message),
     RollSettings(roll_settings::Message),
+    PrintImport(print_import::Message),
     Analysis(analysis::Message),
     RollGrid(roll_grid::Message),
     FrameView(frame_view::Message),
+    SessionGrid(session_grid::Message),
+    PrintView(print_view::Message),
     Settings(settings::Message),
     Presets(presets::Message),
     About(about::Message),
@@ -128,7 +158,8 @@ pub enum Message {
     FileDropped(PathBuf),
     WindowResized(Size),
     ErrorDismissed,
-    /// Save the open project now (Ctrl/Cmd+S).
+    NoticeDismissed,
+    /// Save the open roll or session now (Ctrl/Cmd+S).
     Save,
     /// The auto-save delay after the change with this generation ended.
     AutoSave(u64),
@@ -163,12 +194,13 @@ pub enum Message {
     RendererDetected(bool),
 }
 
-/// A step that closes the open roll: its unsaved changes are lost after it.
+/// A step that closes the open document: its unsaved changes are lost after it.
 #[derive(Debug, Clone)]
 pub enum Leave {
-    CloseRoll,
+    CloseDocument,
     OpenProject(PathBuf),
     Analyze(Box<Project>),
+    LoadSession(Box<SessionProject>),
     Exit,
 }
 
@@ -236,16 +268,22 @@ impl State {
             export_presets: ExportPresets::default(),
             export_presets_path: None,
             error: None,
-            project: None,
+            notice: None,
+            document: None,
             before_analysis: None,
+            before_loading: None,
             before_frame_view: None,
+            before_print_view: None,
             thumbnails: HashMap::new(),
             stale: HashMap::new(),
             edit_generation: 0,
             rerender_cancel: Arc::default(),
             lens_cancel: Arc::default(),
             history: History::default(),
+            session_history: History::default(),
             clipboard: None,
+            print_clipboard: None,
+            session_engine: SessionEngine::default(),
             frame_errors: Vec::new(),
             window_size,
             unsaved: false,
@@ -262,9 +300,12 @@ impl State {
         match self.screen {
             Screen::Welcome(_) => Destination::Welcome,
             Screen::RollSettings(..) => Destination::RollSettings,
+            Screen::PrintImport(..) => Destination::PrintImport,
             Screen::Analysis(_) => Destination::Analysis,
             Screen::RollGrid(_) => Destination::RollGrid,
             Screen::FrameView(_) => Destination::FrameView,
+            Screen::SessionGrid(_) => Destination::SessionGrid,
+            Screen::PrintView(_) => Destination::PrintView,
         }
     }
 
@@ -281,8 +322,20 @@ impl State {
         amber()
     }
 
+    /// The open roll, `None` also while a session is open.
     pub fn project(&self) -> Option<&Project> {
-        self.project.as_ref()
+        match &self.document {
+            Some(Document::Roll(project)) => Some(project),
+            Some(Document::Session(_)) | None => None,
+        }
+    }
+
+    /// The open session, `None` also while a roll is open.
+    pub fn session(&self) -> Option<&SessionProject> {
+        match &self.document {
+            Some(Document::Session(project)) => Some(project),
+            Some(Document::Roll(_)) | None => None,
+        }
     }
 
     /// The thumbnail of a frame for the current roll parameters.
@@ -302,6 +355,15 @@ impl State {
             }
             (Screen::RollSettings(screen, _), Message::RollSettings(message)) => {
                 screen.update(message).map(Message::RollSettings)
+            }
+            (Screen::PrintImport(screen, _), Message::PrintImport(message)) => {
+                screen.update(message).map(Message::PrintImport)
+            }
+            (Screen::SessionGrid(screen), Message::SessionGrid(message)) => {
+                screen.update(message).map(Message::SessionGrid)
+            }
+            (Screen::PrintView(screen), Message::PrintView(message)) => {
+                screen.update(message).map(Message::PrintView)
             }
             (Screen::Analysis(screen), Message::Analysis(message)) => {
                 screen.update(message).map(Message::Analysis)
@@ -331,8 +393,12 @@ impl State {
             (_, Message::FileDropped(path)) => return self.import_dropped(path),
             (screen, Message::WindowResized(size)) => {
                 self.window_size = size;
-                if let Screen::RollGrid(grid) = screen {
-                    let _ = grid.update(roll_grid::Message::Resized(size.width));
+                match screen {
+                    Screen::RollGrid(grid) => {
+                        let _ = grid.update(roll_grid::Message::Resized(size.width));
+                    }
+                    Screen::SessionGrid(grid) => grid.resize(size.width),
+                    _ => {}
                 }
                 Action::None
             }
@@ -343,13 +409,19 @@ impl State {
             (screen, Message::RendererDetected(wgpu)) => {
                 tracing::info!(wgpu, "window renderer detected");
                 self.wgpu_renderer = wgpu;
-                if let Screen::FrameView(view) = screen {
-                    view.set_wgpu_renderer(wgpu);
+                match screen {
+                    Screen::FrameView(view) => view.set_wgpu_renderer(wgpu),
+                    Screen::PrintView(view) => view.set_wgpu_renderer(wgpu),
+                    _ => {}
                 }
                 Action::None
             }
             (_, Message::ErrorDismissed) => {
                 self.error = None;
+                Action::None
+            }
+            (_, Message::NoticeDismissed) => {
+                self.notice = None;
                 Action::None
             }
             (_, Message::Save) => Action::SaveProject,
@@ -363,6 +435,21 @@ impl State {
             (Screen::RollGrid(_), Message::Paste) => {
                 return self.update(Message::RollGrid(roll_grid::Message::PasteSettings));
             }
+            (Screen::SessionGrid(_), Message::Copy) => {
+                return self.update(Message::SessionGrid(session_grid::Message::CopySettings));
+            }
+            (Screen::SessionGrid(_), Message::Paste) => {
+                return self.update(Message::SessionGrid(session_grid::Message::PasteSettings));
+            }
+            (Screen::SessionGrid(_), Message::Orient(turn)) => {
+                return self.update(Message::SessionGrid(session_grid::Message::Orient(turn)));
+            }
+            (Screen::PrintView(_), Message::Copy) => {
+                return self.update(Message::PrintView(print_view::Message::CopySettings));
+            }
+            (Screen::PrintView(_), Message::Paste) => {
+                return self.update(Message::PrintView(print_view::Message::PasteSettings));
+            }
             (Screen::FrameView(_), Message::Copy) => {
                 return self.update(Message::FrameView(frame_view::Message::CopySettings));
             }
@@ -372,8 +459,17 @@ impl State {
             (Screen::RollGrid(_), Message::Orient(turn)) => {
                 return self.update(Message::RollGrid(roll_grid::Message::Orient(turn)));
             }
+            (Screen::PrintView(_), Message::Orient(turn)) => {
+                return self.update(Message::PrintView(print_view::Message::Orient(turn)));
+            }
             (Screen::FrameView(_), Message::Orient(turn)) => {
                 return self.update(Message::FrameView(frame_view::Message::Orient(turn)));
+            }
+            (Screen::SessionGrid(_) | Screen::PrintView(_), Message::Undo) => {
+                return self.edit_session(History::undo);
+            }
+            (Screen::SessionGrid(_) | Screen::PrintView(_), Message::Redo) => {
+                return self.edit_session(History::redo);
             }
             (_, Message::Undo) => return self.edit(History::undo),
             (_, Message::Redo) => return self.edit(History::redo),
@@ -387,7 +483,8 @@ impl State {
                 });
             }
             (_, Message::RenderStale(generation)) => {
-                if generation != self.edit_generation {
+                // The end of a drag of a session value starts the render.
+                if generation != self.edit_generation || self.session_history.is_dragging() {
                     return Task::none();
                 }
                 return self.rerender_stale();
@@ -429,14 +526,26 @@ impl State {
                 screen.view().map(Message::RollSettings),
                 None,
             ),
+            Screen::PrintImport(screen, welcome) => theme::modal(
+                welcome.view().map(Message::Welcome),
+                screen.view().map(Message::PrintImport),
+                None,
+            ),
             Screen::Analysis(screen) => screen.view().map(Message::Analysis),
             Screen::RollGrid(screen) => screen.view().map(Message::RollGrid),
             Screen::FrameView(screen) => screen.view().map(Message::FrameView),
+            Screen::SessionGrid(screen) => screen.view().map(Message::SessionGrid),
+            Screen::PrintView(screen) => screen.view().map(Message::PrintView),
         };
-        let screen = match &self.error {
-            None => screen,
-            Some(error) => column![error_banner(error), screen].into(),
-        };
+        let error = self
+            .error
+            .as_deref()
+            .map(|error| banner(error, container::danger, Message::ErrorDismissed));
+        let notice = self
+            .notice
+            .as_deref()
+            .map(|notice| banner(notice, container::warning, Message::NoticeDismissed));
+        let screen = column![error, notice, screen].into();
         // A click outside does not close the export dialog, so its typed values stay.
         if let Some(dialog) = &self.export {
             return theme::modal(screen, dialog.view().map(Message::Export), None);
@@ -508,26 +617,36 @@ impl State {
         ])
     }
 
-    /// The keys of the roll grid and of the frame view.
+    /// The keys of the screen.
     fn screen_keys(&self) -> Subscription<Message> {
         match self.screen {
             Screen::RollGrid(_) => keyboard::listen()
                 .map(|event| Message::RollGrid(roll_grid::Message::Keyboard(event))),
             Screen::FrameView(_) => keyboard::listen()
                 .map(|event| Message::FrameView(frame_view::Message::Keyboard(event))),
+            Screen::SessionGrid(_) => keyboard::listen()
+                .map(|event| Message::SessionGrid(session_grid::Message::Keyboard(event))),
+            Screen::PrintView(_) => keyboard::listen()
+                .map(|event| Message::PrintView(print_view::Message::Keyboard(event))),
             Screen::RollSettings(..) => event::listen_with(|event, _status, _window| {
                 is_escape(&event).then_some(Message::RollSettings(roll_settings::Message::Back))
+            }),
+            Screen::PrintImport(..) => event::listen_with(|event, _status, _window| {
+                is_escape(&event).then_some(Message::PrintImport(print_import::Message::Back))
             }),
             _ => Subscription::none(),
         }
     }
 
-    /// The edit shortcuts, on the screens that edit the roll.
+    /// The edit shortcuts, on the screens that edit the roll or the session.
     fn edit_keys(&self) -> Subscription<Message> {
         match self.screen {
             // The metadata dialog of the grid takes the keys for its text fields.
             Screen::RollGrid(ref grid) if grid.is_editing_metadata() => Subscription::none(),
-            Screen::RollGrid(_) | Screen::FrameView(_) => event::listen_with(edit_key),
+            Screen::RollGrid(_)
+            | Screen::FrameView(_)
+            | Screen::SessionGrid(_)
+            | Screen::PrintView(_) => event::listen_with(edit_key),
             _ => Subscription::none(),
         }
     }
@@ -535,7 +654,12 @@ impl State {
     fn perform(&mut self, action: Action<Message>) -> Task<Message> {
         match action {
             Action::None => {}
-            Action::Navigate(destination) => self.navigate(destination),
+            Action::Navigate(destination) => {
+                // A slider that the keyboard moved sends no release.
+                let rerender = self.end_drag();
+                self.navigate(destination);
+                return rerender;
+            }
             Action::Back => {
                 self.settings_open = false;
                 self.export = None;
@@ -558,13 +682,15 @@ impl State {
                 self.remember_metadata(&project.roll.metadata);
                 return self.leave(Leave::Analyze(project));
             }
-            Action::CloseRoll => return self.leave(Leave::CloseRoll),
+            Action::CloseDocument => return self.leave(Leave::CloseDocument),
             Action::Analyzed(analyzed) => {
                 let save = self.finish_analysis(*analyzed);
                 self.navigate(Destination::RollGrid);
                 return save;
             }
-            Action::OpenFrame(frame) => return self.open_frame(frame),
+            Action::LoadSession(project) => return self.leave(Leave::LoadSession(project)),
+            Action::SessionLoaded(thumbnails) => return self.show_session(*thumbnails),
+            Action::OpenFrame(index) => return self.open_image(index),
             Action::OpenProject(file) => return self.leave(Leave::OpenProject(file)),
             Action::SaveProject => self.save_project(),
             Action::StartExport(last, task) => {
@@ -577,7 +703,25 @@ impl State {
             Action::Drag(command) => {
                 return self.edit(|history, roll| history.drag(roll, command));
             }
-            Action::DragEnd => self.history.end_drag(),
+            Action::DragEnd => return self.end_drag(),
+            Action::SetSessionValues(values) => {
+                return self.edit_session(|history, session| {
+                    let command = SessionCommand::set(session, &values);
+                    history.apply(session, command)
+                });
+            }
+            Action::DragSessionValues(values) => {
+                return self.edit_session(|history, session| {
+                    let command = SessionCommand::set(session, &values);
+                    history.drag(session, command)
+                });
+            }
+            Action::EditSession(command) => {
+                return self.edit_session(|history, session| history.apply(session, command));
+            }
+            Action::DragSession(command) => {
+                return self.edit_session(|history, session| history.drag(session, command));
+            }
             Action::MeasureLens => return self.measure_lens(),
             Action::SetFringeRemoval(value) => {
                 return self.edit(|history, roll| {
@@ -591,34 +735,20 @@ impl State {
                     history.drag(roll, command)
                 });
             }
-            Action::CopySettings(frame) => {
-                self.clipboard = self
-                    .project
-                    .as_ref()
-                    .and_then(|project| project.roll.frames.get(frame))
-                    .map(|frame| frame.overrides.clone());
+            Action::CopySettings(index) => self.copy_settings(index),
+            Action::PasteSettings(images) => return self.paste_settings(images),
+            Action::ResetFrames(images) => {
+                return self.edit_images(
+                    |roll| Command::reset(roll, images.iter().copied()),
+                    |session| SessionCommand::reset(session, images.iter().copied()),
+                );
             }
-            Action::PasteSettings(frames) => {
-                let Some(copied) = self.clipboard.clone() else {
-                    return Task::none();
-                };
-                return self.edit(|history, roll| {
-                    let command = Command::paste(roll, frames, &copied);
-                    history.apply(roll, command)
-                });
-            }
-            Action::ResetFrames(frames) => {
-                return self.edit(|history, roll| {
-                    let command = Command::reset(roll, frames);
-                    history.apply(roll, command)
-                });
-            }
-            Action::Orient(frames, turn) => {
-                let edit = self.edit(|history, roll| {
-                    let command = Command::orient(roll, frames.iter().copied(), turn);
-                    history.apply(roll, command)
-                });
-                self.turn_previews(&frames, turn);
+            Action::Orient(images, turn) => {
+                let edit = self.edit_images(
+                    |roll| Command::orient(roll, images.iter().copied(), turn),
+                    |session| SessionCommand::orient(session, images.iter().copied(), turn),
+                );
+                self.turn_previews(&images, turn);
                 return edit;
             }
             Action::ApplyToRoll {
@@ -634,12 +764,64 @@ impl State {
         Task::none()
     }
 
+    /// Copies the changes of the frame or the photo at `index`.
+    fn copy_settings(&mut self, index: usize) {
+        match &self.document {
+            Some(Document::Roll(project)) => {
+                let frame = project.roll.frames.get(index);
+                self.clipboard = frame.map(|frame| frame.overrides.clone());
+            }
+            Some(Document::Session(project)) => {
+                let photo = project.session.photos.get(index);
+                self.print_clipboard = photo.map(|photo| photo.overrides.clone());
+            }
+            None => {}
+        }
+    }
+
+    /// Pastes the copied changes to the frames or the photos at `images`.
+    fn paste_settings(&mut self, images: Vec<usize>) -> Task<Message> {
+        let copied = self.clipboard.clone();
+        let copied_print = self.print_clipboard.clone();
+        match &self.document {
+            Some(Document::Roll(_)) => self.edit(|history, roll| {
+                let command = Command::paste(roll, images, &copied?);
+                history.apply(roll, command)
+            }),
+            Some(Document::Session(_)) => self.edit_session(|history, session| {
+                let command = SessionCommand::paste(session, images, &copied_print?);
+                history.apply(session, command)
+            }),
+            None => Task::none(),
+        }
+    }
+
+    /// Applies the command for the open document as one undo step.
+    fn edit_images(
+        &mut self,
+        for_roll: impl FnOnce(&Roll) -> Command,
+        for_session: impl FnOnce(&PrintSession) -> SessionCommand,
+    ) -> Task<Message> {
+        match &self.document {
+            Some(Document::Roll(_)) => self.edit(|history, roll| {
+                let command = for_roll(roll);
+                history.apply(roll, command)
+            }),
+            Some(Document::Session(_)) => self.edit_session(|history, session| {
+                let command = for_session(session);
+                history.apply(session, command)
+            }),
+            None => Task::none(),
+        }
+    }
+
     /// Keeps `project` and runs its analysis. The roll settings form is kept
     /// for a cancel.
     fn start_analysis(&mut self, project: Project) -> Task<Message> {
         self.lens_cancel.store(true, Ordering::Relaxed);
         let (screen, task) = analysis::State::start(project.roll.clone(), self.engine());
-        self.project = Some(project);
+        self.document = Some(Document::Roll(project));
+        self.before_loading = None;
         self.history.clear();
         self.unsaved = false;
         let previous = std::mem::replace(&mut self.screen, Screen::Analysis(screen));
@@ -648,6 +830,86 @@ impl State {
             _ => None,
         };
         task.map(Message::Analysis)
+    }
+
+    /// Keeps the new session `project` and loads its photos. The dialog is kept
+    /// for a cancel.
+    fn start_session(&mut self, project: SessionProject) -> Task<Message> {
+        let load =
+            analysis::State::import_photos(project.session.clone(), self.session_engine.clone());
+        let (previous, task) = self.keep_session(project, load);
+        self.before_loading = match previous {
+            Screen::PrintImport(form, _) => Some(form),
+            _ => None,
+        };
+        task
+    }
+
+    /// Keeps the session from the file `file` and loads its photos. Shows a
+    /// message if another version of the print engine made the file.
+    fn open_session(&mut self, loaded: LoadedSession, file: PathBuf) -> Task<Message> {
+        let LoadedSession {
+            session,
+            other_engine,
+        } = loaded;
+        self.notice = other_engine.map(|other| {
+            format!(
+                "The colors can change: this session was made with {other}, and Inverso now \
+                 uses {PRINT_ENGINE}. The next save writes the present version."
+            )
+        });
+        let load = analysis::State::open_session(session.clone(), self.session_engine.clone());
+        self.before_loading = None;
+        let (_, task) = self.keep_session(SessionProject { session, file }, load);
+        task
+    }
+
+    /// Makes `project` the open document and shows its photo `load`. Returns
+    /// the screen before it and the task of the load.
+    fn keep_session(
+        &mut self,
+        project: SessionProject,
+        load: (analysis::State, Task<analysis::Message>),
+    ) -> (Screen, Task<Message>) {
+        let (screen, task) = load;
+        self.clear_roll();
+        self.document = Some(Document::Session(project));
+        self.unsaved = false;
+        let previous = std::mem::replace(&mut self.screen, Screen::Analysis(screen));
+        (previous, task.map(Message::Analysis))
+    }
+
+    /// Stops the background work of the open roll and drops what the app
+    /// keeps for it.
+    fn clear_roll(&mut self) {
+        self.lens_cancel.store(true, Ordering::Relaxed);
+        self.rerender_cancel.store(true, Ordering::Relaxed);
+        self.history.clear();
+        self.session_history.clear();
+        self.stale.clear();
+        self.thumbnails.clear();
+        self.frame_errors.clear();
+        self.before_analysis = None;
+        self.before_frame_view = None;
+        self.before_print_view = None;
+    }
+
+    /// Shows the grid of the open session with its loaded photos. Returns the
+    /// auto-save task if the session is new.
+    fn show_session(&mut self, thumbnails: analysis::Thumbnails) -> Task<Message> {
+        self.before_loading = None;
+        let Some(Document::Session(project)) = &self.document else {
+            tracing::warn!("the session grid opens only with an open session");
+            return Task::none();
+        };
+        let is_new = !project.file.exists();
+        self.thumbnails = thumbnails.ready.iter().cloned().collect();
+        let grid = session_grid::State::new(project, thumbnails, self.window_size.width);
+        self.screen = Screen::SessionGrid(Box::new(grid));
+        if is_new {
+            return self.document_changed();
+        }
+        Task::none()
     }
 
     /// Keeps the analyzed roll, its new thumbnails, and its frame errors.
@@ -659,7 +921,7 @@ impl State {
         self.stale.clear();
         self.thumbnails = analyzed.thumbnails.into_iter().collect();
         self.frame_errors = analyzed.failures;
-        let Some(project) = &mut self.project else {
+        let Some(Document::Roll(project)) = &mut self.document else {
             return Task::none();
         };
         // An opened project gives back the same roll: nothing to save.
@@ -667,29 +929,47 @@ impl State {
             return Task::none();
         }
         project.roll = analyzed.roll;
-        self.roll_changed()
+        self.document_changed()
     }
 
-    /// Opens the project file `file`. An analyzed roll only gets its
-    /// thumbnails; a roll without analysis is analyzed.
+    /// Opens the roll or the session in the project file `file`.
     fn open_project(&mut self, file: PathBuf) -> Task<Message> {
-        let roll = match inverso_project::load(&file) {
-            Ok(roll) => roll,
+        let opened = file_kind(&file).and_then(|kind| match kind {
+            FileKind::Roll => inverso_project::load(&file).map(|roll| {
+                self.open_roll(Project {
+                    roll,
+                    file: file.clone(),
+                })
+            }),
+            FileKind::Session => {
+                load_session(&file).map(|loaded| self.open_session(loaded, file.clone()))
+            }
+        });
+        match opened {
+            Ok(task) => {
+                self.add_recent_project(&file);
+                task
+            }
             Err(error) => {
                 let message = error_text(error);
                 tracing::error!("{message}");
                 self.error = Some(message);
-                return Task::none();
+                Task::none()
             }
-        };
-        self.add_recent_project(&file);
-        let project = Project { roll, file };
+        }
+    }
+
+    /// Keeps the roll `project` from a file. An analyzed roll only gets its
+    /// thumbnails; a roll without analysis is analyzed.
+    fn open_roll(&mut self, project: Project) -> Task<Message> {
+        self.notice = None;
         if project.roll.negative.is_none() {
             return self.start_analysis(project);
         }
         self.lens_cancel.store(true, Ordering::Relaxed);
         let (screen, task) = analysis::State::open(project.roll.clone(), self.engine());
-        self.project = Some(project);
+        self.document = Some(Document::Roll(project));
+        self.before_loading = None;
         self.history.clear();
         self.unsaved = false;
         self.screen = Screen::Analysis(screen);
@@ -704,9 +984,9 @@ impl State {
     /// removal, so its change does not render them.
     fn edit(
         &mut self,
-        change: impl FnOnce(&mut History, &mut Roll) -> Option<Vec<usize>>,
+        change: impl FnOnce(&mut History<Command>, &mut Roll) -> Option<Vec<usize>>,
     ) -> Task<Message> {
-        let Some(project) = &mut self.project else {
+        let Some(Document::Roll(project)) = &mut self.document else {
             return Task::none();
         };
         let old_fringe_removal = project.roll.fringe_removal;
@@ -722,7 +1002,7 @@ impl State {
         if affected.is_empty() {
             let metadata = project.roll.metadata.clone();
             self.remember_metadata(&metadata);
-            return self.roll_changed();
+            return self.document_changed();
         }
         for &index in &affected {
             let Some(frame) = project.roll.frames.get(index) else {
@@ -739,21 +1019,80 @@ impl State {
             _ => Task::none(),
         };
         if fringe_removal != old_fringe_removal {
-            return Task::batch([preview, self.roll_changed()]);
+            return Task::batch([preview, self.document_changed()]);
         }
-        self.edit_generation += 1;
+        let rerender = self.mark_stale(&affected);
+        Task::batch([preview, rerender, self.document_changed()])
+    }
+
+    /// Runs `change` on the history and the open session, as [`Self::edit`]
+    /// does for a roll.
+    fn edit_session(
+        &mut self,
+        change: impl FnOnce(&mut History<SessionCommand>, &mut PrintSession) -> Option<Vec<usize>>,
+    ) -> Task<Message> {
+        let Some(Document::Session(project)) = &mut self.document else {
+            return Task::none();
+        };
+        let Some(affected) = change(&mut self.session_history, &mut project.session) else {
+            return Task::none();
+        };
+        for grid in session_grids(&mut self.screen, &mut self.before_print_view) {
+            grid.set_session(&project.session);
+        }
+        let preview = match &mut self.screen {
+            Screen::PrintView(view) => view
+                .set_session(
+                    &project.session,
+                    &affected,
+                    self.session_history.is_dragging(),
+                )
+                .map(Message::PrintView),
+            _ => Task::none(),
+        };
+        let rerender = self.mark_stale(&affected);
+        Task::batch([preview, rerender, self.document_changed()])
+    }
+
+    /// Ends the drag of a slider or a handle. The thumbnails of a session wait
+    /// for this.
+    fn end_drag(&mut self) -> Task<Message> {
+        self.history.end_drag();
+        if !self.session_history.is_dragging() {
+            return Task::none();
+        }
+        self.session_history.end_drag();
+        let preview = match &mut self.screen {
+            Screen::PrintView(view) => view.end_drag().map(Message::PrintView),
+            _ => Task::none(),
+        };
+        Task::batch([preview, self.schedule_rerender()])
+    }
+
+    /// Marks the thumbnails of `images` as older than the document and renders
+    /// them after a delay.
+    fn mark_stale(&mut self, images: &[usize]) -> Task<Message> {
+        if images.is_empty() {
+            return Task::none();
+        }
+        let rerender = self.schedule_rerender();
         let generation = self.edit_generation;
         self.stale
-            .extend(affected.iter().map(|&frame| (frame, generation)));
-        let rerender =
-            Task::future(delay(RERENDER_DELAY)).map(move |()| Message::RenderStale(generation));
-        Task::batch([preview, rerender, self.roll_changed()])
+            .extend(images.iter().map(|&image| (image, generation)));
+        rerender
+    }
+
+    /// Renders the stale thumbnails after [`RERENDER_DELAY`] without edits.
+    fn schedule_rerender(&mut self) -> Task<Message> {
+        self.edit_generation += 1;
+        let generation = self.edit_generation;
+        Task::future(delay(RERENDER_DELAY)).map(move |()| Message::RenderStale(generation))
     }
 
     /// Measures the color shift of the scanning lens on its own thread,
     /// because it decodes several scans.
     fn measure_lens(&mut self) -> Task<Message> {
-        let Some(project) = &self.project else {
+        let Some(Document::Roll(project)) = &self.document else {
             return Task::none();
         };
         self.lens_cancel.store(true, Ordering::Relaxed);
@@ -815,29 +1154,47 @@ impl State {
         if let Screen::FrameView(view) = &mut self.screen {
             view.set_can_paste(can_paste);
         }
+        let can_paste = self.print_clipboard.is_some();
+        for grid in session_grids(&mut self.screen, &mut self.before_print_view) {
+            grid.set_can_paste(can_paste);
+        }
+        if let Screen::PrintView(view) = &mut self.screen {
+            view.set_can_paste(can_paste);
+        }
     }
 
     /// Renders the stale thumbnails again. A render that still runs stops.
     fn rerender_stale(&mut self) -> Task<Message> {
-        let Some(project) = &self.project else {
+        let Some(document) = &self.document else {
             return Task::none();
         };
         self.rerender_cancel.store(true, Ordering::Relaxed);
         self.rerender_cancel = Arc::default();
-        let mut frames: Vec<(usize, u64)> = self.stale.iter().map(|(&f, &g)| (f, g)).collect();
-        frames.sort_unstable();
-        let stream = analysis::rerender_thumbnails(
-            project.roll.clone(),
-            frames,
-            self.engine(),
-            Arc::clone(&self.rerender_cancel),
-        );
-        Task::run(stream, Message::ThumbnailRendered)
+        let cancel = Arc::clone(&self.rerender_cancel);
+        let mut images: Vec<(usize, u64)> = self.stale.iter().map(|(&i, &g)| (i, g)).collect();
+        images.sort_unstable();
+        match document {
+            Document::Roll(project) => {
+                let roll = project.roll.clone();
+                let stream = analysis::rerender_thumbnails(roll, images, self.engine(), cancel);
+                Task::run(stream, Message::ThumbnailRendered)
+            }
+            Document::Session(project) => {
+                let (session, engine) = (project.session.clone(), self.session_engine.clone());
+                let stream = analysis::rerender_photos(session, images, engine, cancel);
+                Task::run(stream, Message::ThumbnailRendered)
+            }
+        }
     }
 
     /// Shows a new thumbnail. The frame stays stale if it changed again
     /// after the render started.
     fn thumbnail_rendered(&mut self, (frame, generation, result): analysis::Rerendered) {
+        // A late result of a stopped render: the thumbnail on screen is newer, or
+        // it belongs to another document.
+        if !self.stale.contains_key(&frame) {
+            return;
+        }
         let thumbnail = match result {
             Ok(thumbnail) => thumbnail,
             Err(error) => {
@@ -865,6 +1222,9 @@ impl State {
         if let Screen::FrameView(view) = &mut self.screen {
             view.turn_preview(frames, mirror, quarter_turns);
         }
+        if let Screen::PrintView(view) = &mut self.screen {
+            view.turn_preview(frames, mirror, quarter_turns);
+        }
     }
 
     /// Shows `thumbnail` for the frame at `frame` on all screens.
@@ -875,12 +1235,15 @@ impl State {
         if let Screen::FrameView(view) = &mut self.screen {
             view.set_thumbnail(frame, thumbnail.clone());
         }
+        for grid in session_grids(&mut self.screen, &mut self.before_print_view) {
+            grid.set_thumbnail(frame, thumbnail.clone());
+        }
         self.thumbnails.insert(frame, thumbnail);
     }
 
-    /// Marks the open roll as changed. With auto-save on, it returns a task
-    /// that saves the roll [`AUTO_SAVE_DELAY`] after the last change.
-    fn roll_changed(&mut self) -> Task<Message> {
+    /// Marks the open document as changed. With auto-save on, it returns a task
+    /// that saves it [`AUTO_SAVE_DELAY`] after the last change.
+    fn document_changed(&mut self) -> Task<Message> {
         self.unsaved = true;
         if !self.settings.auto_save {
             return Task::none();
@@ -890,7 +1253,7 @@ impl State {
         Task::future(delay(AUTO_SAVE_DELAY)).map(move |()| Message::AutoSave(generation))
     }
 
-    /// Does `leave` when the open roll has no unsaved changes. With auto-save
+    /// Does `leave` when the open document has no unsaved changes. With auto-save
     /// on, it saves them first. If changes stay unsaved (auto-save off or a
     /// failed save), it asks the user before `leave`.
     fn leave(&mut self, leave: Leave) -> Task<Message> {
@@ -898,7 +1261,8 @@ impl State {
         if !self.unsaved {
             return self.do_leave(leave);
         }
-        Task::perform(ask_save_changes(), move |choice| {
+        let noun = self.document.as_ref().map_or("roll", Document::noun);
+        Task::perform(ask_save_changes(noun), move |choice| {
             Message::UnsavedAnswered(leave.clone(), choice)
         })
     }
@@ -918,12 +1282,13 @@ impl State {
 
     fn do_leave(&mut self, leave: Leave) -> Task<Message> {
         match leave {
-            Leave::CloseRoll => {
+            Leave::CloseDocument => {
                 self.navigate(Destination::Welcome);
                 Task::none()
             }
             Leave::OpenProject(file) => self.open_project(file),
             Leave::Analyze(project) => self.start_analysis(*project),
+            Leave::LoadSession(project) => self.start_session(*project),
             Leave::Exit => {
                 self.save_window_size();
                 iced::exit()
@@ -931,28 +1296,28 @@ impl State {
         }
     }
 
-    /// Saves the changes of the open roll now, if auto-save is on.
+    /// Saves the changes of the open document now, if auto-save is on.
     fn auto_save(&mut self) {
         if self.unsaved && self.settings.auto_save {
             self.save_project();
         }
     }
 
-    /// Writes the open roll to its project file. An error shows in the banner
-    /// and the roll stays unsaved.
+    /// Writes the open document to its file. An error shows in the banner and
+    /// the document stays unsaved.
     fn save_project(&mut self) {
-        let Some(project) = &self.project else {
+        let Some(document) = &self.document else {
             return;
         };
-        if let Err(error) = inverso_project::save(&project.roll, &project.file) {
+        if let Err(error) = document.save() {
             let message = error_text(error);
             tracing::error!("{message}");
             self.error = Some(message);
             return;
         }
-        tracing::info!(file = %project.file.display(), "project saved");
+        let file = document.file().to_owned();
+        tracing::info!(file = %file.display(), "project saved");
         self.unsaved = false;
-        let file = project.file.clone();
         self.add_recent_project(&file);
     }
 
@@ -971,6 +1336,17 @@ impl State {
                 self.before_analysis.take().unwrap_or_default(),
                 welcome::State::new(self.settings.recent_projects.clone()),
             ),
+            Destination::PrintImport => {
+                let form = self.before_loading.take();
+                if form.is_some() {
+                    // The load was cancelled, so there is no session to save.
+                    self.document = None;
+                }
+                Screen::PrintImport(
+                    form.unwrap_or_default(),
+                    welcome::State::new(self.settings.recent_projects.clone()),
+                )
+            }
             Destination::Analysis => Screen::Analysis(analysis::State::default()),
             Destination::RollGrid => match self.before_frame_view.take() {
                 Some(mut grid) => {
@@ -987,6 +1363,18 @@ impl State {
             },
             Destination::FrameView => {
                 tracing::warn!("the frame view opens only with a frame of the open roll");
+                return;
+            }
+            Destination::SessionGrid => {
+                let Some(mut grid) = self.before_print_view.take() else {
+                    tracing::warn!("the session grid opens only with loaded photos");
+                    return;
+                };
+                grid.resize(self.window_size.width);
+                Screen::SessionGrid(grid)
+            }
+            Destination::PrintView => {
+                tracing::warn!("the print view opens only with a photo of the open session");
                 return;
             }
             Destination::Settings => {
@@ -1008,7 +1396,6 @@ impl State {
             }
         };
         self.screen = next;
-        // A slider that the keyboard moved sends no release.
         self.history.end_drag();
         if destination != Destination::RollGrid {
             // The user left the roll.
@@ -1017,7 +1404,9 @@ impl State {
         self.apply_default_folder();
         self.apply_presets();
         if destination == Destination::Welcome {
+            self.notice = None;
             self.before_frame_view = None;
+            self.before_print_view = None;
         }
     }
 
@@ -1025,7 +1414,7 @@ impl State {
     /// thumbnail handles, so the images are not uploaded again.
     /// `None` without an open roll.
     fn roll_grid(&self) -> Option<roll_grid::State> {
-        let project = self.project.as_ref()?;
+        let project = self.project()?;
         let tiles = project
             .roll
             .frames
@@ -1055,10 +1444,15 @@ impl State {
     }
 
     /// Opens a dropped project file, or adds a dropped file or folder to the
-    /// import of a new roll. The window sends one event for each dropped path.
+    /// import of a new roll, or to the import of digital photos while its
+    /// dialog is open. The window sends one event for each dropped path.
     fn import_dropped(&mut self, path: PathBuf) -> Task<Message> {
         if is_project_file(&path) {
             return self.leave(Leave::OpenProject(path));
+        }
+        if self.destination() == Destination::PrintImport {
+            let dropped = print_import::Message::Dropped(vec![path]);
+            return self.update(Message::PrintImport(dropped));
         }
         if self.destination() != Destination::RollSettings {
             self.navigate(Destination::RollSettings);
@@ -1068,11 +1462,38 @@ impl State {
         )))
     }
 
-    /// Shows the frame at `frame` of the open roll in the frame view. The
-    /// roll grid is kept, so "Back" restores it.
+    /// Shows the image at `index` of the open document: a frame in the frame
+    /// view, or a photo in the print view. The grid is kept, so "Back" restores
+    /// it.
+    fn open_image(&mut self, index: usize) -> Task<Message> {
+        match &self.document {
+            Some(Document::Roll(_)) => self.open_frame(index),
+            Some(Document::Session(_)) => self.open_photo(index),
+            None => Task::none(),
+        }
+    }
+
+    fn open_photo(&mut self, photo: usize) -> Task<Message> {
+        // A slider that the keyboard moved sends no release.
+        let rerender = self.end_drag();
+        let Some(Document::Session(project)) = &self.document else {
+            return rerender;
+        };
+        let (screen, task) = print_view::State::open(
+            project.session.clone(),
+            photo,
+            &self.session_engine,
+            self.wgpu_renderer,
+        );
+        let screen = Screen::PrintView(Box::new(screen));
+        if let Screen::SessionGrid(grid) = std::mem::replace(&mut self.screen, screen) {
+            self.before_print_view = Some(grid);
+        }
+        Task::batch([rerender, task.map(Message::PrintView)])
+    }
+
     fn open_frame(&mut self, frame: usize) -> Task<Message> {
-        let Some(project) = &self.project else {
-            tracing::warn!(frame, "no open roll: the frame view does not open");
+        let Some(Document::Roll(project)) = &self.document else {
             return Task::none();
         };
         let (mut screen, task) = frame_view::State::open(
@@ -1117,7 +1538,15 @@ impl State {
                 form.set_default_folder(folder.clone());
                 welcome.set_default_folder(folder.clone());
             }
-            Screen::Analysis(_) | Screen::RollGrid(_) | Screen::FrameView(_) => {}
+            Screen::PrintImport(form, welcome) => {
+                form.set_default_folder(folder.clone());
+                welcome.set_default_folder(folder.clone());
+            }
+            Screen::Analysis(_)
+            | Screen::RollGrid(_)
+            | Screen::FrameView(_)
+            | Screen::SessionGrid(_)
+            | Screen::PrintView(_) => {}
         }
     }
 
@@ -1126,40 +1555,55 @@ impl State {
         match &mut self.screen {
             Screen::RollSettings(form, _) => form.set_presets(&self.presets),
             Screen::RollGrid(grid) => grid.set_presets(&self.presets),
-            Screen::Welcome(_) | Screen::Analysis(_) | Screen::FrameView(_) => {}
+            Screen::Welcome(_)
+            | Screen::PrintImport(..)
+            | Screen::Analysis(_)
+            | Screen::FrameView(_)
+            | Screen::SessionGrid(_)
+            | Screen::PrintView(_) => {}
         }
     }
 
-    /// Opens the export dialog for the open roll and the frames selected in
-    /// the roll grid.
+    /// Opens the export dialog for the open document and the images selected
+    /// in its grid.
     fn open_export(&mut self) {
-        let Some(project) = &self.project else {
-            tracing::warn!("the export opens only with an open roll");
+        let Some(document) = &self.document else {
+            tracing::warn!("the export opens only with an open document");
             return;
+        };
+        let source = match document {
+            Document::Roll(project) => export::Source::roll(project, self.engine()),
+            Document::Session(project) => {
+                export::Source::session(project, self.session_engine.clone())
+            }
         };
         let selection = match &self.screen {
             Screen::RollGrid(grid) => grid.selection().iter().copied().collect(),
+            Screen::SessionGrid(grid) => grid.selection().iter().copied().collect(),
             _ => Vec::new(),
         };
+        let presets = self.export_presets.clone();
         self.export = Some(export::State::new(
-            project,
+            source,
+            document.file(),
             selection,
-            self.export_presets.clone(),
-            self.engine(),
+            presets,
         ));
     }
 
-    /// Keeps `last` as the last export of the open roll. It is not an undo
+    /// Keeps `last` as the last export of the open document. It is not an undo
     /// step. Returns the auto-save task if it changed.
     fn remember_export(&mut self, last: toml::Table) -> Task<Message> {
-        let Some(project) = &mut self.project else {
-            return Task::none();
+        let known = match &mut self.document {
+            Some(Document::Roll(project)) => &mut project.roll.last_export,
+            Some(Document::Session(project)) => &mut project.session.last_export,
+            None => return Task::none(),
         };
-        if project.roll.last_export.as_ref() == Some(&last) {
+        if known.as_ref() == Some(&last) {
             return Task::none();
         }
-        project.roll.last_export = Some(last);
-        self.roll_changed()
+        *known = Some(last);
+        self.document_changed()
     }
 
     /// Keeps and saves the export presets. An error shows in the banner.
@@ -1228,8 +1672,11 @@ impl State {
         if let Some(GpuNotice::Error(text)) = &notice {
             self.error = Some(text.clone());
         }
-        if let Screen::FrameView(screen) = &mut self.screen {
-            screen.set_backend(backend.clone());
+        self.session_engine = self.session_engine.clone().with_backend(backend.clone());
+        match &mut self.screen {
+            Screen::FrameView(screen) => screen.set_backend(backend.clone()),
+            Screen::PrintView(screen) => screen.set_backend(backend.clone()),
+            _ => {}
         }
         self.gpu = Some((backend, notice));
     }
@@ -1290,6 +1737,22 @@ fn grids<'a>(
         .map(Box::as_mut)
 }
 
+/// The session grid on `screen` and the one kept behind the print view, as
+/// [`grids`] does for a roll.
+fn session_grids<'a>(
+    screen: &'a mut Screen,
+    before_print_view: &'a mut Option<Box<session_grid::State>>,
+) -> impl Iterator<Item = &'a mut session_grid::State> {
+    let on_screen = match screen {
+        Screen::SessionGrid(grid) => Some(grid),
+        _ => None,
+    };
+    on_screen
+        .into_iter()
+        .chain(before_print_view)
+        .map(Box::as_mut)
+}
+
 /// Window size of the first start, before the settings have one.
 pub const DEFAULT_WINDOW_SIZE: Size = Size::new(1024.0, 768.0);
 
@@ -1310,13 +1773,16 @@ async fn delay(duration: Duration) {
     _ = receiver.await;
 }
 
-/// Asks the user what to do with the unsaved changes of the open roll.
-async fn ask_save_changes() -> SaveChoice {
+/// Asks the user what to do with the unsaved changes of the open document;
+/// `noun` is its word in the question.
+async fn ask_save_changes(noun: &'static str) -> SaveChoice {
     let (save, discard, cancel) = ("Save", "Don't save", "Cancel");
     let answer = rfd::AsyncMessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
         .set_title("Changes not saved")
-        .set_description("The roll has changes that are not saved. Save them before you continue?")
+        .set_description(format!(
+            "The {noun} has changes that are not saved. Save them before you continue?"
+        ))
         .set_buttons(rfd::MessageButtons::YesNoCancelCustom(
             save.to_owned(),
             discard.to_owned(),
@@ -1411,24 +1877,31 @@ fn is_escape(event: &Event) -> bool {
 }
 
 /// A project file has a name that ends with `.inverso.toml`, for example
-/// `roll.inverso.toml`.
+/// `roll.inverso.toml`. After a rename to another `.toml` name, the content
+/// tells it.
 fn is_project_file(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with(".inverso.toml"))
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.is_some_and(|name| {
+        name.ends_with(".inverso.toml") || (name.ends_with(".toml") && file_kind(path).is_ok())
+    })
 }
 
-fn error_banner(error: &str) -> Element<'_, Message> {
+/// A message over the screen, with a button that sends `dismiss`.
+fn banner(
+    message: &str,
+    style: fn(&Theme) -> container::Style,
+    dismiss: Message,
+) -> Element<'_, Message> {
     container(
         row![
-            text(error).width(Length::Fill),
-            button("Dismiss").on_press(Message::ErrorDismissed),
+            text(message).width(Length::Fill),
+            button("Dismiss").on_press(dismiss),
         ]
         .spacing(12),
     )
     .padding(8)
     .width(Length::Fill)
-    .style(container::danger)
+    .style(style)
     .into()
 }
 

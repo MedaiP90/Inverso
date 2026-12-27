@@ -125,6 +125,31 @@ pub fn srgb_encode(linear: f32) -> f32 {
     }
 }
 
+/// Slope and offset of the linear part of the ACEScct curve (AMPAS S-2016-001).
+const ACESCCT_SLOPE: f32 = 10.540_237;
+const ACESCCT_OFFSET: f32 = 0.072_905_53;
+/// Linear value where the ACEScct curve changes from linear to log.
+const ACESCCT_CUT: f32 = 0.007_812_5;
+
+/// Converts a linear value to the ACEScct log curve. Unlike a pure log curve,
+/// it has a value for 0 and for negative light.
+pub fn acescct_encode(linear: f32) -> f32 {
+    if linear <= ACESCCT_CUT {
+        ACESCCT_SLOPE * linear + ACESCCT_OFFSET
+    } else {
+        (linear.log2() + 9.72) / 17.52
+    }
+}
+
+/// Converts an ACEScct value to linear light.
+pub fn acescct_decode(encoded: f32) -> f32 {
+    if encoded <= ACESCCT_SLOPE * ACESCCT_CUT + ACESCCT_OFFSET {
+        (encoded - ACESCCT_OFFSET) / ACESCCT_SLOPE
+    } else {
+        (encoded * 17.52 - 9.72).exp2()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +178,24 @@ mod tests {
         assert_eq!(srgb_decode(0.0), 0.0);
         assert!((srgb_decode(1.0) - 1.0).abs() < 1e-6);
         assert!((srgb_decode(0.5) - 0.214_041).abs() < 1e-5);
+    }
+
+    #[test]
+    fn acescct_matches_known_values() {
+        assert!((acescct_encode(0.0) - 0.072_905_5).abs() < 1e-6);
+        assert!((acescct_encode(0.18) - 0.413_588_4).abs() < 1e-6);
+        assert!((acescct_encode(1.0) - 0.554_794_5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn acescct_round_trip_keeps_dark_and_bright_values() {
+        for linear in [-0.006, 0.0, 0.005, ACESCCT_CUT, 0.008, 0.18, 1.0, 7.0] {
+            let round_trip = acescct_decode(acescct_encode(linear));
+            assert!(
+                (round_trip - linear).abs() <= 1e-5 * linear.abs().max(0.1),
+                "{linear} became {round_trip}"
+            );
+        }
     }
 
     #[test]

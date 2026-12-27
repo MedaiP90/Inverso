@@ -4,6 +4,9 @@ use std::path::PathBuf;
 
 use inverso_core::{DensityError, FilmBaseError, FlatFieldError};
 use inverso_io::{DecodeError, ExportError};
+use inverso_print::PrintError;
+
+use crate::session::MAX_PRINT_PIXELS;
 
 /// Error of one frame. It stops only that frame, not the roll operation.
 #[derive(Debug, thiserror::Error)]
@@ -16,7 +19,17 @@ pub enum FrameError {
     FlatField(#[from] FlatFieldError),
 
     #[error(transparent)]
+    Print(#[from] PrintError),
+
+    #[error(transparent)]
     Export(#[from] ExportError),
+
+    #[error(
+        "the photo is too large to print: {:.1} megapixels, the limit is {}",
+        *pixels as f64 / 1e6,
+        MAX_PRINT_PIXELS / 1_000_000
+    )]
+    PrintTooLarge { pixels: usize },
 
     #[error("cannot encode the metadata")]
     Metadata(#[source] std::io::Error),
@@ -68,6 +81,13 @@ pub enum EngineError {
 
     #[error("cannot find the density end points")]
     Density(#[from] DensityError),
+
+    /// The film, the paper, or the color space of a print cannot be used.
+    #[error(transparent)]
+    Print(#[from] PrintError),
+
+    #[error("the part is empty or not inside the print")]
+    PrintPart,
 
     #[error("invalid export settings")]
     ExportSettings(#[source] ExportError),

@@ -1,6 +1,6 @@
 [package]
 name = "inverso-project"
-description = "Roll data model: parameters, per-frame overrides, save and load."
+description = "Data model of rolls and digital print sessions: settings, changes for each photo, save and load."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

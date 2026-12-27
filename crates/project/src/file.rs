@@ -1,10 +1,12 @@
 //! Save and load of the project file `roll.inverso.toml`.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::document::{self, FileKind};
+use crate::error::ProjectError;
 use crate::fringe_removal::FringeRemoval;
 use crate::metadata::RollMetadata;
 use crate::roll::Roll;
@@ -15,51 +17,12 @@ pub const PROJECT_FILE_NAME: &str = "roll.inverso.toml";
 /// Version of the project file format that this code writes and reads.
 pub const SCHEMA_VERSION: u32 = 11;
 
-/// Error of the project file save and load.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum ProjectError {
-    #[error("cannot access {path}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("{path} is not a valid project file")]
-    Parse {
-        path: PathBuf,
-        #[source]
-        source: toml::de::Error,
-    },
-
-    #[error("cannot write the project file {path}")]
-    Serialize {
-        path: PathBuf,
-        #[source]
-        source: toml::ser::Error,
-    },
-
-    #[error(
-        "{path} has project format version {found}, but this version of Inverso reads only \
-         version {SCHEMA_VERSION} or earlier; update Inverso to open it"
-    )]
-    UnsupportedVersion { path: PathBuf, found: u32 },
-}
-
 /// Content of the project file: the version, then the roll.
 #[derive(Serialize, Deserialize)]
 struct ProjectFile {
     schema_version: u32,
     #[serde(flatten)]
     roll: Roll,
-}
-
-/// Only the version, read first. Thus a newer file gives a clear version
-/// error, not a parse error about a field that this version does not know.
-#[derive(Deserialize)]
-struct VersionHeader {
-    schema_version: u32,
 }
 
 /// Writes `roll` to the project file `path`.
@@ -74,30 +37,13 @@ struct VersionHeader {
 /// Returns an error if a path is not valid UTF-8 or if the file cannot be
 /// written.
 pub fn save(roll: &Roll, path: &Path) -> Result<(), ProjectError> {
-    let io_error = |source| ProjectError::Io {
-        path: path.to_owned(),
-        source,
-    };
-    let dir = project_dir(path).map_err(io_error)?;
     let mut roll = roll.clone();
-    for source in source_paths(&mut roll) {
-        *source = relative_to(&std::path::absolute(&*source).map_err(io_error)?, &dir);
-    }
+    document::make_relative(source_paths(&mut roll), path)?;
     let file = ProjectFile {
         schema_version: SCHEMA_VERSION,
         roll,
     };
-    let text = toml::to_string(&file).map_err(|source| ProjectError::Serialize {
-        path: path.to_owned(),
-        source,
-    })?;
-    let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
-    fs::write(&temp, text).map_err(io_error)?;
-    fs::rename(&temp, path).map_err(|source| {
-        let _ = fs::remove_file(&temp);
-        io_error(source)
-    })
+    document::write(&file, path)
 }
 
 /// Reads the project file `path`. The scan paths become absolute.
@@ -105,32 +51,14 @@ pub fn save(roll: &Roll, path: &Path) -> Result<(), ProjectError> {
 /// # Errors
 ///
 /// Returns an error if the file cannot be read, if it is not a valid
-/// project file, or if its format version is newer than [`SCHEMA_VERSION`].
+/// project file, if it is a session of digital prints, or if its format
+/// version is newer than [`SCHEMA_VERSION`].
 pub fn load(path: &Path) -> Result<Roll, ProjectError> {
-    let io_error = |source| ProjectError::Io {
-        path: path.to_owned(),
-        source,
-    };
-    let parse_error = |source| ProjectError::Parse {
-        path: path.to_owned(),
-        source,
-    };
-    let text = fs::read_to_string(path).map_err(io_error)?;
-    let header: VersionHeader = toml::from_str(&text).map_err(parse_error)?;
-    if header.schema_version > SCHEMA_VERSION {
-        return Err(ProjectError::UnsupportedVersion {
-            path: path.to_owned(),
-            found: header.schema_version,
-        });
-    }
-    let mut table: toml::Table = toml::from_str(&text).map_err(parse_error)?;
-    migrate(&mut table, header.schema_version);
-    let mut roll = table.try_into::<ProjectFile>().map_err(parse_error)?.roll;
+    let (mut table, version) = document::read(path, FileKind::Roll, SCHEMA_VERSION)?;
+    migrate(&mut table, version);
+    let ProjectFile { mut roll, .. } = table.try_into().map_err(ProjectError::parse(path))?;
     roll.fringe_removal = roll.fringe_removal.map(FringeRemoval::limited);
-    let dir = project_dir(path).map_err(io_error)?;
-    for source in source_paths(&mut roll) {
-        *source = normalize(&dir.join(&*source));
-    }
+    document::make_absolute(source_paths(&mut roll), path)?;
     Ok(roll)
 }
 
@@ -143,14 +71,8 @@ pub fn load(path: &Path) -> Result<Roll, ProjectError> {
 /// or a value that is not valid (for example an ISO of 0 or a date that is
 /// not YYYY-MM-DD).
 pub fn load_metadata(path: &Path) -> Result<RollMetadata, ProjectError> {
-    let text = fs::read_to_string(path).map_err(|source| ProjectError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
-    toml::from_str(&text).map_err(|source| ProjectError::Parse {
-        path: path.to_owned(),
-        source,
-    })
+    let text = fs::read_to_string(path).map_err(ProjectError::io(path))?;
+    toml::from_str(&text).map_err(ProjectError::parse(path))
 }
 
 /// Changes the content of a project file of an older format `version` to
@@ -187,56 +109,11 @@ fn migrate(file: &mut toml::Table, version: u32) {
     }
 }
 
-/// Absolute folder of the project file.
-fn project_dir(path: &Path) -> std::io::Result<PathBuf> {
-    let absolute = normalize(&std::path::absolute(path)?);
-    Ok(absolute
-        .parent()
-        .map_or(absolute.clone(), Path::to_path_buf))
-}
-
 /// All file paths in the roll.
 fn source_paths(roll: &mut Roll) -> impl Iterator<Item = &mut PathBuf> {
     roll.flat_field
         .iter_mut()
         .chain(roll.frames.iter_mut().map(|frame| &mut frame.source))
-}
-
-/// Path of the absolute `path` relative to the absolute folder `base`, with
-/// `/` as separator. Returns `path` if they have no common root.
-fn relative_to(path: &Path, base: &Path) -> PathBuf {
-    let path = normalize(path);
-    let common = path
-        .components()
-        .zip(base.components())
-        .take_while(|(a, b)| a == b)
-        .count();
-    if common == 0 {
-        return path;
-    }
-    let ups = base.components().skip(common).map(|_| "..".to_owned());
-    let downs = path
-        .components()
-        .skip(common)
-        .map(|part| part.as_os_str().to_string_lossy().into_owned());
-    PathBuf::from(ups.chain(downs).collect::<Vec<_>>().join("/"))
-}
-
-/// Removes `.` and `..` parts of an absolute path without file system
-/// access, so equal paths compare equal.
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            // At the root, `..` stays at the root, as the file system does.
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -769,18 +646,5 @@ mod tests {
         }
         assert_eq!(load(&path).unwrap(), roll);
         fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn relative_to_goes_up_and_down() {
-        let base = Path::new("/rolls/a");
-        assert_eq!(
-            relative_to(Path::new("/rolls/b/x.raf"), base),
-            Path::new("../b/x.raf")
-        );
-        assert_eq!(
-            relative_to(Path::new("/rolls/a/./x.raf"), base),
-            Path::new("x.raf")
-        );
     }
 }

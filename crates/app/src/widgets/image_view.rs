@@ -231,6 +231,57 @@ impl canvas::Program<Viewport> for ImageView<'_> {
     }
 }
 
+/// Canvas that draws a part of an image at its place, over a view of the full
+/// image with the same [`Viewport`]. It takes no input, so the view below still
+/// zooms and pans.
+pub struct PartView<'a> {
+    handle: &'a image::Handle,
+    /// The part, in pixels of the full image.
+    part: Rectangle,
+    /// Size of the full image.
+    size: Size,
+    viewport: Viewport,
+}
+
+impl<'a> PartView<'a> {
+    pub fn new(handle: &'a image::Handle, part: Rectangle, size: Size, viewport: Viewport) -> Self {
+        Self {
+            handle,
+            part,
+            size,
+            viewport,
+        }
+    }
+
+    pub fn view<M: 'a>(self) -> Element<'a, M> {
+        canvas::Canvas::new(self)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+}
+
+impl<M> canvas::Program<M> for PartView<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let image = self.viewport.image_rect(bounds.size(), self.size);
+        let area = self.part * self.viewport.scale(bounds.size(), self.size)
+            + Vector::new(image.x, image.y);
+        // A position between two screen pixels would blur the grain.
+        frame.draw_image(area, canvas::Image::new(self.handle).snap(true));
+        vec![frame.into_geometry()]
+    }
+}
+
 /// Zooms with the mouse wheel and pans with a left or right drag over an
 /// image of
 /// `image` size in `bounds`: the shared event handler of the image views.

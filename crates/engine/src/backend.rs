@@ -4,7 +4,9 @@
 //! used only if the user allows it and the device passes its self-test. Any
 //! GPU failure gives a CPU result and a message, never a crash.
 
+use inverso_core::{CameraImage, LinearImage};
 use inverso_gpu::{GpuContext, GpuError};
+use inverso_print::{FilmChain, FilmChainError, PrintError, Printer};
 use serde::{Deserialize, Serialize};
 
 /// The GPU processing setting of the user.
@@ -75,6 +77,11 @@ impl Backend {
         }
     }
 
+    /// The GPU for the film simulation of a digital print, `None` on the CPU.
+    pub(crate) fn film_chain(&self) -> Option<&dyn FilmChain> {
+        self.gpu().map(|context| context as &dyn FilmChain)
+    }
+
     /// Runs `gpu` on `input` on the GPU backend. If it fails, or on the CPU
     /// backend, runs `cpu`, which takes `input`, so it needs no copy. A GPU
     /// failure also gives an error message for the user.
@@ -127,11 +134,42 @@ fn fallback<C, I, T>(
     match gpu(context, &input) {
         Ok(value) => (value, None),
         Err(error) => {
-            tracing::warn!("GPU operation failed, using the CPU: {error}");
-            let text = format!("The GPU failed, the CPU processed this step: {error}.");
-            (cpu(input), Some(GpuNotice::Error(text)))
+            let notice = operation_failed(&error);
+            (cpu(input), Some(notice))
         }
     }
+}
+
+/// Logs `error` and gives the message for the user.
+fn operation_failed(error: &GpuError) -> GpuNotice {
+    tracing::warn!("GPU operation failed, using the CPU: {error}");
+    GpuNotice::Error(format!(
+        "The GPU failed, the CPU processed this step: {error}."
+    ))
+}
+
+/// Prints `photo` on `chain`, or on the CPU without one. If `chain` gives no
+/// picture, the CPU makes it. Only a failure gives a message: a photo that is too
+/// large for the GPU is normal.
+pub(crate) fn print_photo(
+    chain: Option<&dyn FilmChain>,
+    printer: &Printer,
+    photo: CameraImage,
+    auto_exposure: f32,
+) -> Result<(LinearImage, Option<GpuNotice>), PrintError> {
+    let Some(chain) = chain else {
+        return Ok((printer.print(photo, auto_exposure)?, None));
+    };
+    let (print, error) = printer.print_on(chain, photo, auto_exposure)?;
+    let notice = match error {
+        None => None,
+        Some(FilmChainError::TooLarge(reason)) => {
+            tracing::info!("the photo is too large for the GPU, the CPU printed it: {reason}");
+            None
+        }
+        Some(FilmChainError::Failed(reason)) => Some(operation_failed(&GpuError::Job(reason))),
+    };
+    Ok((print, notice))
 }
 
 #[cfg(test)]
@@ -148,6 +186,13 @@ mod tests {
             panic!("Off must not open a GPU")
         });
         assert_eq!((context, notice), (None, None));
+    }
+
+    #[test]
+    fn off_prints_digital_photos_on_the_cpu() {
+        let (backend, notice) = Backend::select(GpuMode::Off);
+        assert!(backend.film_chain().is_none());
+        assert_eq!(notice, None);
     }
 
     #[test]

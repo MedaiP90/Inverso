@@ -71,6 +71,11 @@
                                 Name='THIRD-PARTY-NOTICES.txt'
                                 DiskId='1'
                                 Source='$(sys.SOURCEFILEDIR)..\..\..\THIRD-PARTY-NOTICES.txt'/>
+                            <File
+                                Id='FilmDataLicense'
+                                Name='SPEKTRAFILM_LICENSE.txt'
+                                DiskId='1'
+                                Source='$(sys.SOURCEFILEDIR)..\..\film-engine\data\SPEKTRAFILM_LICENSE.txt'/>
                             <RegistryValue
                                 Root='HKCU'
                                 Key='Software\io.github.MedaiP90.Inverso'

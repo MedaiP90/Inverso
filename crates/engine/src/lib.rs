@@ -1,4 +1,5 @@
-//! Roll operations shared by the command line and the app: analyze, render, export.
+//! Operations shared by the command line and the app: analyze, render, and
+//! export a roll, and preview and export a session of digital photos.
 
 mod backend;
 mod config;
@@ -11,6 +12,8 @@ mod file_name;
 mod frame_cache;
 mod params;
 mod pipeline;
+mod print_part;
+mod session;
 mod view;
 
 use std::path::Path;
@@ -26,20 +29,28 @@ pub use engine::{
 pub use error::{EngineError, FrameError, FrameFailure};
 pub use export_settings::{ExportPreset, ExportPresets, ExportSettings, FileFormat};
 pub use file_name::{FileNameTemplate, FileNameValues, TemplateError, sanitize};
-pub use inverso_core::OutputColorSpace;
+pub use inverso_core::{OutputColorSpace, PrintSettings, WHITE_BALANCE_RANGE};
 pub use inverso_detect::{
     ConfidenceFactors, DetectParams, DetectionFlag, FrameFormat, FrameGeometry, FrameMasks, Mask,
     Polarity, RollDetection, RollMedians, Side,
 };
-pub use inverso_gpu::{Conversion, GpuContext, GpuError, GpuInfo, ViewPipeline, ViewTile};
+pub use inverso_gpu::{
+    Conversion, GpuContext, GpuError, GpuInfo, PrintConversion, ViewPipeline, ViewTile,
+};
 pub use inverso_io::{
     BitDepth, DecodeError, DecodeWarning, DecodedFrame, ExportError, InvalidBitDepth, SourceInfo,
-    SourceKind, TiffCompression, has_supported_extension, probe,
+    SourceKind, TiffCompression, has_photo_extension, has_supported_extension, probe, probe_photo,
+};
+pub use inverso_print::{
+    ENGINE as PRINT_ENGINE, ENGINE_CREDIT as PRINT_ENGINE_CREDIT, Film, FilmGroup, LutSize,
+    OutputPath, Paper, PaperLabel, SuggestedSet, films, papers, suggested_sets,
 };
 pub use inverso_retouch::{DefectClass, DefectFlag, DefectMap, Disc, FilmAxis, ScratchKind};
 pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_end_points};
 pub use pipeline::{DefectScan, RenderSize, Rendered, exposure_gain, reference_exposure};
-pub use view::{FrameView, ViewInput};
+pub use print_part::{EffectsView, PrintPart};
+pub use session::{LARGE_PRINT_PIXELS, MAX_PRINT_PIXELS, SessionEngine, print_name_values};
+pub use view::{FrameView, PrintView, ViewInput};
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.
 ///

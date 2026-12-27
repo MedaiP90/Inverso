@@ -69,3 +69,10 @@ changes only which analog tools can read the film data.
   alternative `rdf:Alt`, `x-default`) from the copyright.
 - `tiff:Make`, `tiff:Model` from the analog camera: the same values as EXIF.
 - The scanning camera never goes in `Make`/`Model` (EXIF or XMP).
+
+## Digital prints (M12-11)
+
+The film of a digital print is a simulation, so its packet has no `AnalogExif` field.
+It has `tiff:Make`, `tiff:Model`, `dc:creator`, `dc:rights`, and `dc:description`. The
+description is the text of the source, then "Film simulation: … on … (spektrafilm)".
+The other fields of the photo are only in the EXIF block. GPS data is left out (D-260).

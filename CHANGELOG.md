@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0-beta.1] - 2026-12-27
+
+Digital prints: a second work area that simulates a film and a paper for the
+photos of your digital camera. The work with film rolls does not change.
+
+### Added
+
+- "Print digital photos…" on the start screen. Import RAW, DNG, TIFF, JPEG,
+  or PNG files, and select one of 22 films and 9 papers. The app marks the
+  recommended paper of each film and suggests film and paper sets.
+- Settings for all photos of a session, and changes for each photo: exposure,
+  white balance, print exposure, color filters, crop, rotation, and turn. You
+  can copy and paste settings, compare a print with the digital photo, and
+  undo each change.
+- Grain, halation, and the film format of a print. "Preview effects" shows
+  them in the visible part of the photo, at each zoom level.
+- Export of the prints as TIFF, PNG, or JPEG in sRGB, Display P3, or Adobe
+  RGB. The files keep the camera, lens, date, and exposure of the photo, and
+  their description names the simulated film and paper. They have no GPS
+  position.
+- The session file `prints.inverso.toml` in the folder of the photos. The app
+  saves it automatically and opens it again like a roll.
+- GPU processing for the export and for "Preview effects" of digital prints.
+  If a photo is too large for the GPU, the CPU prints it. The grain pattern
+  of the GPU is different from the pattern of the CPU.
+- The command `inverso-cli print` for digital prints without the app.
+  `inverso-cli print --list-films` shows the films and papers.
+- The credit for the film and paper data by Andrea Volpato and for the film
+  engine by turbasvin: in the "About Inverso" dialog, in the help of
+  `inverso-cli print`, and in `README.md`. Each package contains the license
+  of the data, `SPEKTRAFILM_LICENSE.txt`.
+
+### Changed
+
+- The summary of an export in the app shows a message if the GPU failed and the
+  CPU did the work, also for film rolls.
+- The packages contain the film engine, which has the license GPL-3.0-only.
+  Thus the full app is under version 3.0 of the GPL only.
+
 ### Removed
 
 - macOS packages for Intel Macs. The macOS app and the CLI are now for Apple
@@ -416,7 +455,8 @@ Packages are not signed. On macOS they are ad-hoc signed only.
 - File drag and drop does not work on native Wayland.
 - Only C-41 color negatives in 35 mm format.
 
-[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v1.2.0-beta.1...HEAD
+[1.2.0-beta.1]: https://github.com/MedaiP90/Inverso/compare/v1.1.0...v1.2.0-beta.1
 [1.1.0]: https://github.com/MedaiP90/Inverso/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/MedaiP90/Inverso/compare/v0.5.0-beta.1...v1.0.0
 [0.5.0-beta.1]: https://github.com/MedaiP90/Inverso/compare/v0.4.0-alpha.1...v0.5.0-beta.1

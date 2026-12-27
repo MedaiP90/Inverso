@@ -16,6 +16,10 @@ The app also removes dust, hairs, and scratches and turns each frame so that its
 
 The user sees a preview of each step. The user can make small corrections only where necessary. Then the app exports the positives as TIFF, PNG, or JPEG files. The exported files contain metadata about the analog camera, lens, and film.
 
+### Digital prints
+
+This plan describes only the work with film rolls. Since version 1.2.0, the app has a second work area for digital photos, which simulates a film and a paper. Its plan is [inverso-digital-prints-plan.md](inverso-digital-prints-plan.md), and the plan of the film engine is [inverso-film-engine-plan.md](inverso-film-engine-plan.md).
+
 ### Scope
 
 | Area | Support |

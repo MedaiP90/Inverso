@@ -73,6 +73,13 @@ impl Corrections {
         points.like(shifted)
     }
 
+    /// Gain of each channel (R, G, B) for linear camera RGB: a density offset
+    /// `d` is a gain of `10^d`. A digital photo has no end points to move, so
+    /// it uses the gains, with the same strength as a roll.
+    pub fn gains(&self) -> [f32; CHANNELS] {
+        self.density_offsets().map(|offset| 10f32.powf(offset))
+    }
+
     /// Density offset of the exposure, the same on all channels.
     fn exposure_density(&self) -> f32 {
         clamp(self.exposure, EXPOSURE_RANGE) * LOG10_2
@@ -205,6 +212,23 @@ mod tests {
         // A gain of 2 on the scan: the value of 0.2 levels as 0.4 did.
         assert!((level(&brighter, 0.2) - level(&points, 0.4)).abs() < 1e-5);
         assert_eq!(Corrections::default().shift_slide_points(&points), points);
+    }
+
+    #[test]
+    fn gains_level_a_slide_as_the_moved_slide_points_do() {
+        let corrections = Corrections {
+            exposure: 0.5,
+            temperature: 0.6,
+            tint: -0.3,
+        };
+        let points = EndPoints::Rgb([DensityRange::new(-2.0, -0.1); 3]);
+        let shifted = corrections.shift_slide_points(&points).channels();
+
+        for (gain, range) in corrections.gains().iter().zip(shifted) {
+            let with_gain = points.channels()[0].normalize((0.2 * gain).log10());
+            let with_points = range.normalize(0.2f32.log10());
+            assert!((with_gain - with_points).abs() < 1e-5, "gain {gain}");
+        }
     }
 
     #[test]

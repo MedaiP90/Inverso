@@ -473,7 +473,7 @@ fn a_brush_stroke_is_one_undo_step() {
     let mut state = open(analyzed_roll(1), 0);
     let _ = state.update(rendered(request(0, Stage::After, false)));
     let _ = state.update(Message::BrushSelected(Brush::Add));
-    let mut history = crate::edit::History::default();
+    let mut history = crate::history::History::default();
     let mut roll = state.roll.clone();
 
     let stroke = [100.0, 105.0, 110.0].map(|x| Point::new(x, 50.0)).to_vec();
@@ -490,7 +490,7 @@ fn a_brush_stroke_is_one_undo_step() {
 fn each_drawn_area_is_one_undo_step_and_clear_removes_all() {
     let mut state = open(analyzed_roll(1), 0);
     let _ = state.update(rendered(request(0, Stage::After, false)));
-    let mut history = crate::edit::History::default();
+    let mut history = crate::history::History::default();
     let mut roll = state.roll.clone();
     for brush in [Brush::Include, Brush::Exclude] {
         let _ = state.update(Message::BrushSelected(brush));
@@ -535,7 +535,7 @@ fn each_defect_control_is_one_undo_step_and_keeps_the_manual_spots() {
     let mut state = open(analyzed_roll(1), 0);
     let _ = state.update(rendered(request(0, Stage::After, false)));
     let _ = state.update(Message::BrushSelected(Brush::Add));
-    let mut history = crate::edit::History::default();
+    let mut history = crate::history::History::default();
     let mut roll = state.roll.clone();
     let edit = state.update(Message::Painted(vec![Point::new(100.0, 50.0)]));
     history.apply(&mut roll, apply_edit(&mut state, edit));

@@ -9,11 +9,13 @@ use inverso_core::{
     CHANNELS, CropGeometry, EndPoints, FilmBase, LinearImage, MIN_FLAT_DIVISOR, MIN_TRANSMISSION,
     OutputTransform, ToneLut, slide_levels,
 };
-use wgpu::{Buffer, BufferUsages, CommandEncoder, ComputePipeline, Device, ErrorFilter, Queue};
+use wgpu::{
+    Buffer, BufferUsages, CommandEncoder, ComputePipeline, Device, ErrorFilter, Limits, Queue,
+};
 
 use crate::buffers::ReusedBuffer;
 use crate::context::GpuError;
-use crate::readback::read_back;
+use crate::readback::{read_back, wait_for_gpu};
 use crate::shaders;
 use crate::timing::{Laps, PassTimer};
 
@@ -214,9 +216,7 @@ impl PixelPipeline {
             return Err(GpuError::Job(error.to_string()));
         }
         let (width, height) = result?;
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|error| GpuError::Job(error.to_string()))?;
+        wait_for_gpu(device).map_err(GpuError::Job)?;
         laps.lap("gpu_work");
         let readback = buffers.readback.reserve(device, image_bytes(width, height));
         let data =
@@ -515,11 +515,21 @@ fn log_pass_times(device: &Device, timer: &PassTimer, passes: &[&'static str], l
     }
 }
 
-fn vec4([x, y, z]: [f32; CHANNELS]) -> [f32; 4] {
+pub(crate) fn vec4([x, y, z]: [f32; CHANNELS]) -> [f32; 4] {
     [x, y, z, 0.0]
 }
 
 pub(crate) fn compute_pipeline(device: &Device, label: &str, source: &str) -> ComputePipeline {
+    compute_pipeline_with_constants(device, label, source, &[])
+}
+
+/// Compiles `source` with `constants` for its `override` declarations.
+pub(crate) fn compute_pipeline_with_constants(
+    device: &Device,
+    label: &str,
+    source: &str,
+    constants: &[(&str, f64)],
+) -> ComputePipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -529,7 +539,10 @@ pub(crate) fn compute_pipeline(device: &Device, label: &str, source: &str) -> Co
         layout: None,
         module: &module,
         entry_point: Some("main"),
-        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        compilation_options: wgpu::PipelineCompilationOptions {
+            constants,
+            ..Default::default()
+        },
         cache: None,
     })
 }
@@ -588,12 +601,16 @@ fn check_buffer_size(device: &Device, job: &FrameJob) -> Result<(), GpuError> {
     check_size(device, image_bytes(width, height).max(crop))
 }
 
+/// Size in bytes of the largest storage buffer that a shader can use.
+pub(crate) fn largest_buffer(limits: &Limits) -> u64 {
+    limits
+        .max_buffer_size
+        .min(u64::from(limits.max_storage_buffer_binding_size))
+}
+
 /// Checks that `largest` bytes fit in one storage buffer.
 pub(crate) fn check_size(device: &Device, largest: u64) -> Result<(), GpuError> {
-    let limits = device.limits();
-    let limit = limits
-        .max_buffer_size
-        .min(u64::from(limits.max_storage_buffer_binding_size));
+    let limit = largest_buffer(&device.limits());
     if largest > limit {
         return Err(GpuError::Job(format!(
             "the frame needs a {} MB buffer, the largest GPU buffer is {} MB",

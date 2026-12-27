@@ -3,9 +3,9 @@
 <component type="desktop-application">
   <id>io.github.MedaiP90.Inverso</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>GPL-3.0-or-later</project_license>
+  <project_license>GPL-3.0-or-later AND GPL-3.0-only AND CC-BY-SA-4.0</project_license>
   <name>Inverso</name>
-  <summary>Convert scanned film negatives to positive images</summary>
+  <summary>Convert film scans and print digital photos</summary>
   <description>
     <p>
       Inverso converts film negatives and slides that you scan with a digital camera
@@ -28,6 +28,10 @@
       It exports TIFF, PNG, and JPEG files with the roll metadata (camera, lens, film, ISO)
       and a color profile. An optional GPU mode makes the processing faster.
     </p>
+    <p>
+      A second work area is for the photos of a digital camera. It simulates a film and
+      a paper, with grain and halation. This area does not improve film scans.
+    </p>
   </description>
   <developer id="io.github.medaip90">
     <name>MedaiP90</name>
@@ -49,6 +53,7 @@
     <keyword>negative</keyword>
     <keyword>scan</keyword>
     <keyword>inversion</keyword>
+    <keyword>simulation</keyword>
   </keywords>
   <screenshots>
     <screenshot type="default">
@@ -66,6 +71,22 @@
     <screenshot>
       <caption>Export of the roll</caption>
       <image>https://raw.githubusercontent.com/MedaiP90/Inverso/main/docs/screenshots/export.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Digital photos as prints on a simulated film</caption>
+      <image>https://raw.githubusercontent.com/MedaiP90/Inverso/main/docs/screenshots/session-grid.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Film and print controls of one digital photo</caption>
+      <image>https://raw.githubusercontent.com/MedaiP90/Inverso/main/docs/screenshots/print-view.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Films and suggested film and paper sets</caption>
+      <image>https://raw.githubusercontent.com/MedaiP90/Inverso/main/docs/screenshots/film-list.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Grain and halation of a digital print</caption>
+      <image>https://raw.githubusercontent.com/MedaiP90/Inverso/main/docs/screenshots/print-effects.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>

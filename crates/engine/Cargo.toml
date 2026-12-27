@@ -19,6 +19,7 @@ inverso-core = { path = "../core" }
 inverso-detect = { path = "../detect" }
 inverso-gpu = { path = "../gpu" }
 inverso-io = { path = "../io" }
+inverso-print = { path = "../print" }
 inverso-project = { path = "../project" }
 inverso-retouch = { path = "../retouch" }
 directories.workspace = true
@@ -31,6 +32,8 @@ tracing.workspace = true
 [dev-dependencies]
 inverso-core = { path = "../core", features = ["test-utils"] }
 inverso-detect = { path = "../detect", features = ["test-utils"] }
+inverso-gpu = { path = "../gpu", features = ["test-utils"] }
+inverso-print = { path = "../print", features = ["test-utils"] }
 inverso-retouch = { path = "../retouch", features = ["test-utils"] }
 tiff.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }

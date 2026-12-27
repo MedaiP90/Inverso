@@ -16,6 +16,7 @@ use iced::widget::canvas::{
     self, Action, Cache, Event, Fill, Frame, Geometry, Path, Stroke, Style, fill,
 };
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
+use inverso_project::MAX_ROTATION_DEGREES;
 
 use super::image_view::Viewport;
 use crate::theme::EASEL_BLADE;
@@ -32,9 +33,6 @@ const MIN_SIDE: f32 = 2.0 * HANDLE_RADIUS;
 /// Rotation in degrees for each pixel of horizontal drag of the rotation
 /// handle. The handle is near the center, so its angle is too coarse.
 const DEGREES_PER_PIXEL: f32 = 0.05;
-/// Largest rotation of the crop in degrees, both ways. The detection finds
-/// at most ±7°, so the user can go a little past it.
-pub const MAX_ROTATION_DEGREES: f32 = 10.0;
 
 /// What the overlay publishes.
 #[derive(Copy, Clone, Debug, PartialEq)]

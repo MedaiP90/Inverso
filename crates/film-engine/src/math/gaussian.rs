@@ -1,0 +1,334 @@
+use crate::math::image::ImageBuf;
+use rayon::prelude::*;
+
+/// From this sigma, the blur uses the recursive filter.
+const RECURSIVE_MIN_SIGMA: f64 = 3.0;
+/// Prevents a division by zero. A kernel this narrow does not blur.
+const MIN_KERNEL_SIGMA: f32 = 1e-6;
+
+/// The filter that `gaussian_blur_channel` uses for a sigma. A GPU can
+/// run the same filter to get the same result.
+pub enum GaussianFilter {
+    /// Convolution with a kernel of odd length.
+    Kernel(Vec<f32>),
+    /// Recursive filter, forward and then backward along each line.
+    Recursive(RecursiveCoefficients),
+}
+
+impl GaussianFilter {
+    pub fn for_sigma(sigma: f32) -> Self {
+        let sigma = sigma.max(MIN_KERNEL_SIGMA);
+        if sigma < RECURSIVE_MIN_SIGMA as f32 {
+            Self::Kernel(make_gaussian_kernel(sigma, fir_radius(sigma)))
+        } else {
+            Self::Recursive(RecursiveCoefficients::for_sigma(sigma))
+        }
+    }
+}
+
+/// Coefficients of `w[j] = a * x[j] + b1 * w[j-1] + b2 * w[j-2] + b3 * w[j-3]`.
+#[derive(Clone, Copy, Debug)]
+pub struct RecursiveCoefficients {
+    pub a: f32,
+    pub b1: f32,
+    pub b2: f32,
+    pub b3: f32,
+}
+
+/// Single-channel 2D Gaussian blur. Same separable FIR (σ ≤ 3) +
+/// Young-van Vliet IIR (σ > 3) dispatch as `gaussian_blur`, just on a
+/// `Vec<f32>` of length `w * h`. Used by callers that need
+/// per-channel σ — extracting channels and processing each
+/// independently avoids the 3x-redundant work of blurring a 3-channel
+/// ImageBuf where all channels are identical.
+pub fn gaussian_blur_channel(data: &[f32], w: u32, h: u32, sigma: f32) -> Vec<f32> {
+    assert_eq!(data.len(), w as usize * h as usize);
+    let mut channel = data.to_vec();
+    if sigma > 0.0 {
+        blur_in_place(&mut channel, w as usize, h as usize, sigma);
+    }
+    channel
+}
+
+/// Blur one channel, first along the rows and then along the columns.
+fn blur_in_place(channel: &mut [f32], w: usize, h: usize, sigma: f32) {
+    let mut rows_blurred = vec![0.0f32; w * h];
+    blur_1d_parallel(channel, &mut rows_blurred, w, h, sigma, true);
+    blur_1d_parallel(&rows_blurred, channel, w, h, sigma, false);
+}
+
+/// Gaussians that approximate an exponential: amplitude, and sigma / decay length.
+/// Python: `_EXPONENTIAL_GAUSSIAN_FITS[3]`.
+pub const EXPONENTIAL_GAUSSIAN_FIT: [(f64, f64); 3] =
+    [(0.1633, 0.5360), (0.6496, 1.5236), (0.1870, 2.7684)];
+
+/// Sum-of-3-Gaussians approximation of an isotropic 2D exponential PSF
+/// `exp(-r / decay) / (2π · decay²)`. Matches Python's
+/// `fast_exponential_filter` with `n_gaussians=3` bit-for-bit (same
+/// amplitudes and σ/λ ratios; relies on `gaussian_blur_channel`'s
+/// FIR/IIR dispatch matching Python's). Used for the scatter-tail
+/// component of halation.
+pub fn exponential_filter_channel(data: &[f32], w: u32, h: u32, decay_constant: f32) -> Vec<f32> {
+    let n = data.len();
+    let mut result = vec![0.0f32; n];
+    let decay_f64 = decay_constant as f64;
+    for &(amp, ratio) in &EXPONENTIAL_GAUSSIAN_FIT {
+        let sigma_k = (ratio * decay_f64) as f32;
+        let component = gaussian_blur_channel(data, w, h, sigma_k);
+        let amp_s = amp as f32;
+        for (r, &v) in result.iter_mut().zip(component.iter()) {
+            *r += amp_s * v;
+        }
+    }
+    result
+}
+
+/// Separable Gaussian blur on an ImageBuf.
+///
+/// Uses FIR convolution for a sigma below 3.0 and recursive IIR
+/// (Young-van Vliet) from there. Each channel is processed independently.
+pub fn gaussian_blur(img: &ImageBuf, sigma: f32) -> ImageBuf {
+    if sigma <= 0.0 {
+        return img.clone();
+    }
+
+    let w = img.width as usize;
+    let h = img.height as usize;
+    let sigma_s = sigma;
+
+    // Process each channel separately for cache-friendly access
+    let mut channels: Vec<Vec<f32>> = (0..3).map(|c| img.extract_channel(c)).collect();
+
+    channels
+        .par_iter_mut()
+        .for_each(|channel| blur_in_place(channel, w, h, sigma_s));
+
+    let mut out = ImageBuf::new(img.width, img.height);
+    for (c, channel) in channels.iter().enumerate() {
+        out.write_channel(c, channel);
+    }
+    out
+}
+
+/// 1D blur pass — either horizontal (along rows) or vertical (along columns).
+fn blur_1d_parallel(
+    src: &[f32],
+    dst: &mut [f32],
+    w: usize,
+    h: usize,
+    sigma: f32,
+    horizontal: bool,
+) {
+    // Python `_dispatch_2d`: `sigma >= SMALL_SIGMA_MAX (=3.0) → IIR`,
+    // strictly less → FIR. We use the same `>=` boundary so σ exactly
+    // at 3.0 doesn't pick a different branch than Python.
+    if sigma < RECURSIVE_MIN_SIGMA as f32 {
+        fir_blur_1d(src, dst, w, h, sigma, horizontal);
+    } else {
+        iir_blur_1d(src, dst, w, h, sigma, horizontal);
+    }
+}
+
+/// Half-width of the FIR kernel.
+fn fir_radius(sigma: f32) -> usize {
+    // Python `_gaussian_kernel_1d`: `radius = int(truncate * sigma + 0.5)`
+    // with `truncate=3.0`. `int(x)` on a non-negative float truncates
+    // toward zero, which for `truncate·sigma + 0.5` is the standard
+    // "round half up" rule. `(x + 0.5) as usize` produces the same
+    // value as Python's `int(x + 0.5)` for all positive inputs we
+    // care about. Rust used to use `.ceil()` here, which biases the
+    // radius up by 1 when `truncate·sigma` lands at a half-integer
+    // and changes the FIR kernel size — measurable parity drift.
+    (3.0 * sigma + 0.5) as usize
+}
+
+/// FIR Gaussian blur (truncated kernel). Good for small sigma.
+fn fir_blur_1d(src: &[f32], dst: &mut [f32], w: usize, h: usize, sigma: f32, horizontal: bool) {
+    let radius = fir_radius(sigma);
+    let kernel = make_gaussian_kernel(sigma, radius);
+
+    // One line of samples: a row, or a column with a stride of one row.
+    let (stride, length) = if horizontal { (1, w) } else { (w, h) };
+    let last = length.saturating_sub(1);
+    dst.par_chunks_exact_mut(w)
+        .enumerate()
+        .for_each(|(y, row_dst)| {
+            for (x, blurred) in row_dst.iter_mut().enumerate() {
+                let (line_start, position) = if horizontal { (y * w, x) } else { (x, y) };
+                let mut sum = 0.0f32;
+                for (ki, &kv) in kernel.iter().enumerate() {
+                    let sample = (position + ki).saturating_sub(radius).min(last);
+                    sum += src[line_start + sample * stride] * kv;
+                }
+                *blurred = sum;
+            }
+        });
+}
+
+impl RecursiveCoefficients {
+    fn for_sigma(sigma: f32) -> Self {
+        // Compute IIR coefficients (Young-van Vliet, 3rd order)
+        let q = if sigma >= 2.5 {
+            0.98711 * sigma - 0.96330
+        } else {
+            3.97156 - 4.14554 * (1.0 - 0.26891 * sigma).sqrt()
+        };
+
+        let q2 = q * q;
+        let q3 = q2 * q;
+
+        let b0 = 1.57825 + 2.44413 * q + 1.4281 * q2 + 0.422205 * q3;
+        let b1 = (2.44413 * q + 2.85619 * q2 + 1.26661 * q3) / b0;
+        let b2 = -(1.4281 * q2 + 1.26661 * q3) / b0;
+        let b3 = (0.422205 * q3) / b0;
+        let a = 1.0 - b1 - b2 - b3;
+        Self { a, b1, b2, b3 }
+    }
+}
+
+/// Young-van Vliet recursive IIR Gaussian blur. Good for large sigma.
+///
+/// Reference: I.T. Young, L.J. van Vliet, "Recursive implementation of the
+/// Gaussian filter", Signal Processing 44 (1995) 139-151.
+fn iir_blur_1d(src: &[f32], dst: &mut [f32], w: usize, h: usize, sigma: f32, horizontal: bool) {
+    let RecursiveCoefficients { a, b1, b2, b3 } = RecursiveCoefficients::for_sigma(sigma);
+
+    if horizontal {
+        dst.par_chunks_exact_mut(w)
+            .enumerate()
+            .for_each(|(y, row_dst)| {
+                let row_src = &src[y * w..(y + 1) * w];
+                iir_filter_row(row_src, row_dst, a, b1, b2, b3);
+            });
+    } else {
+        // Vertical recursive filtering has a true dependency down each column,
+        // so columns are independent work items. Store them column-major first
+        // to keep parallel writes contiguous, then transpose back to row-major.
+        let mut col_major = vec![0.0f32; w * h];
+        col_major
+            .par_chunks_exact_mut(h)
+            .enumerate()
+            .for_each(|(x, col_dst)| {
+                let col_src: Vec<f32> = (0..h).map(|y| src[y * w + x]).collect();
+                iir_filter_row(&col_src, col_dst, a, b1, b2, b3);
+            });
+        dst.par_chunks_exact_mut(w)
+            .enumerate()
+            .for_each(|(y, row_dst)| {
+                for x in 0..w {
+                    row_dst[x] = col_major[x * h + y];
+                }
+            });
+    }
+}
+
+/// Apply Young-van Vliet IIR filter to a 1D signal (forward + backward pass).
+fn iir_filter_row(src: &[f32], dst: &mut [f32], a: f32, b1: f32, b2: f32, b3: f32) {
+    let n = src.len();
+    if n == 0 {
+        return;
+    }
+
+    // Python parity (`_iir_horizontal` in `fast_gaussian_filter.py`):
+    //
+    //   forward:
+    //     w1 = w2 = w3 = src[0]              (sample-replication border)
+    //     for j in 0..n:
+    //         w = a*src[j] + b1*w1 + b2*w2 + b3*w3
+    //         dst[j] = w
+    //         w3 = w2; w2 = w1; w1 = w
+    //   backward:
+    //     w1 = w2 = w3 = dst[n-1]            (sample-replication border)
+    //     for j in (0..n).rev():
+    //         w = a*dst[j] + b1*w1 + b2*w2 + b3*w3
+    //         dst[j] = w
+    //         w3 = w2; w2 = w1; w1 = w
+    //
+    // Crucially, the state is initialized to the FIRST sample (not zero),
+    // and the iteration covers EVERY index in both directions (not
+    // n-3..0). The previous Rust code zeroed the state and skipped the
+    // last three positions in the backward pass — which produced a
+    // small but visible edge bias vs. Python at every halation σ.
+    let x0 = src[0];
+    let mut w1 = x0;
+    let mut w2 = x0;
+    let mut w3 = x0;
+    for j in 0..n {
+        let w = a * src[j] + b1 * w1 + b2 * w2 + b3 * w3;
+        dst[j] = w;
+        w3 = w2;
+        w2 = w1;
+        w1 = w;
+    }
+    let xn = dst[n - 1];
+    w1 = xn;
+    w2 = xn;
+    w3 = xn;
+    for j in (0..n).rev() {
+        let w = a * dst[j] + b1 * w1 + b2 * w2 + b3 * w3;
+        dst[j] = w;
+        w3 = w2;
+        w2 = w1;
+        w1 = w;
+    }
+}
+
+/// Create normalized Gaussian kernel of given radius.
+fn make_gaussian_kernel(sigma: f32, radius: usize) -> Vec<f32> {
+    let size = 2 * radius + 1;
+    let mut kernel = Vec::with_capacity(size);
+    let s2 = 2.0 * sigma * sigma;
+
+    for i in 0..size {
+        let x = (i as f64) as f32 - (radius as f64) as f32;
+        kernel.push((-x * x / s2).exp());
+    }
+
+    let sum: f32 = kernel.iter().sum();
+    for v in &mut kernel {
+        *v /= sum;
+    }
+    kernel
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The glare and the grain blur one channel in place of an image.
+    #[test]
+    fn channel_blur_is_equal_to_image_blur() {
+        let (w, h) = (24u32, 16u32);
+        let channel: Vec<f32> = (0..w * h).map(|i| (i * 37 % 101) as f32).collect();
+        let rgb = channel.iter().flat_map(|&v| [v, v, v]).collect();
+        let image = ImageBuf::from_data(w, h, rgb);
+        for sigma in [0.5, 2.0, 12.0] {
+            let expected = gaussian_blur(&image, sigma).extract_channel(0);
+            assert_eq!(gaussian_blur_channel(&channel, w, h, sigma), expected);
+        }
+    }
+
+    #[test]
+    fn test_gaussian_kernel_normalized() {
+        let k = make_gaussian_kernel(1.0, 3);
+        let sum: f32 = k.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_gaussian_blur_identity_zero_sigma() {
+        let img = ImageBuf::from_data(4, 4, vec![0.5; 4 * 4 * 3]);
+        let out = gaussian_blur(&img, 0.0);
+        assert_eq!(img.data, out.data);
+    }
+
+    #[test]
+    fn test_gaussian_blur_uniform_image() {
+        // Blurring a uniform image should return the same image
+        let img = ImageBuf::from_data(8, 8, vec![0.42; 8 * 8 * 3]);
+        let out = gaussian_blur(&img, 2.0);
+        for (a, b) in img.data.iter().zip(out.data.iter()) {
+            assert!((a - b).abs() < 1e-4, "expected {a}, got {b}");
+        }
+    }
+}

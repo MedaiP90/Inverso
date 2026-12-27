@@ -1,23 +1,29 @@
-//! Start screen: make a new roll or open a project. The recent projects
-//! show as film canisters with a box-end card.
+//! Start screen: make a new roll or a session of digital prints, or open a
+//! project. The recent projects show as film canisters or memory cards with a
+//! box-end card.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, image, responsive, row, scrollable, space, stack, text, tooltip,
 };
 use iced::{Background, Border, Center, Color, Element, Fill, Task, Theme, color};
-use inverso_project::{FilmType, PROJECT_FILE_NAME, Roll};
+use inverso_engine::Film;
+use inverso_project::{
+    FileKind, FilmType, PROJECT_FILE_NAME, PrintSession, ProjectError, Roll, file_kind,
+};
 
-use super::{Action, Destination, file_dialog, open_folder, roll_name};
+use super::{Action, Destination, file_dialog, load_session, open_folder, roll_name};
 use crate::theme::{
     self, AMBER, Icon, MONO, MUTED, SANS_SEMIBOLD, icon, icon_button, section_label,
 };
-use crate::widgets::{album, canister};
+use crate::widgets::{album, canister, sd_card};
 
 /// Size of the app icon in the top bar, in logical pixels.
 const LOGO_SIZE: f32 = 35.0;
+/// Width of the cards that start or open a document.
+const START_PANEL_WIDTH: f32 = 400.0;
 /// Number of recent rolls in one row of cards.
 const CARDS_PER_ROW: usize = 3;
 /// The paper of a box-end card.
@@ -34,29 +40,39 @@ const MISSING_BAND: Color = color!(0x6b625a);
 
 /// A recent project with what the box-end card shows.
 #[derive(Debug)]
-struct RecentRoll {
+struct RecentProject {
     file: PathBuf,
     /// Name of the folder that holds the project file.
     name: String,
-    /// Film, format, and frame count; `None` if the file does not load.
-    details: Option<RollDetails>,
+    /// `None` if the file does not load.
+    details: Option<Details>,
 }
 
+/// What a card shows below the name.
 #[derive(Debug)]
-struct RollDetails {
-    film: FilmType,
-    /// Film, format, and the film stock if the user entered it.
-    film_format: String,
-    frames: String,
+struct Details {
+    media: Media,
+    /// Roll: film, format, and the film stock if the user entered it.
+    /// Session: the simulated film.
+    film: String,
+    /// The number of frames or photos.
+    count: String,
 }
 
-impl RecentRoll {
+/// The picture of a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Media {
+    /// A roll of this film type.
+    Film(FilmType),
+    /// A session of digital prints.
+    Digital,
+}
+
+impl RecentProject {
     // shortcut: loads each recent project on the UI thread; the files are
     // small, move the loads to a task if the list grows or opens slowly.
     fn load(file: PathBuf) -> Self {
-        let details = inverso_project::load(&file)
-            .ok()
-            .map(|roll| RollDetails::of(&roll));
+        let details = Details::load(&file).ok();
         Self {
             name: roll_name(&file),
             file,
@@ -65,19 +81,44 @@ impl RecentRoll {
     }
 
     fn band(&self) -> Color {
-        match &self.details {
-            Some(details) => film_band(details.film),
+        match self.details.as_ref().map(|details| details.media) {
+            Some(Media::Film(film)) => film_band(film),
+            Some(Media::Digital) => theme::SD_CARD,
             None => MISSING_BAND,
+        }
+    }
+
+    fn picture(&self) -> Element<'_, Message> {
+        match self.details.as_ref().map(|details| details.media) {
+            Some(Media::Film(film)) => canister(film_band(film), film.to_string()),
+            Some(Media::Digital) => sd_card("PRINT".to_owned()),
+            None => canister(MISSING_BAND, "?".to_owned()),
         }
     }
 }
 
-impl RollDetails {
-    fn of(roll: &Roll) -> Self {
+impl Details {
+    fn load(file: &Path) -> Result<Self, ProjectError> {
+        Ok(match file_kind(file)? {
+            FileKind::Roll => Self::of_roll(&inverso_project::load(file)?),
+            FileKind::Session => Self::of_session(&load_session(file)?.session),
+        })
+    }
+
+    fn of_roll(roll: &Roll) -> Self {
         Self {
-            film: roll.film,
-            film_format: film_format(roll),
-            frames: format!("{} frames", roll.frames.len()),
+            media: Media::Film(roll.film),
+            film: film_format(roll),
+            count: format!("{} frames", roll.frames.len()),
+        }
+    }
+
+    fn of_session(session: &PrintSession) -> Self {
+        let id = &session.settings.print.film;
+        Self {
+            media: Media::Digital,
+            film: Film::by_id(id).map_or_else(|_| id.clone(), |film| film.name().to_owned()),
+            count: format!("Digital prints · {} photo(s)", session.photos.len()),
         }
     }
 }
@@ -85,7 +126,7 @@ impl RollDetails {
 #[derive(Debug, Default)]
 pub struct State {
     /// Project files that the user opened or saved, the last one first.
-    recent: Vec<RecentRoll>,
+    recent: Vec<RecentProject>,
     /// Where the "Open project" dialog starts; `None` lets the system choose.
     default_folder: Option<PathBuf>,
 }
@@ -93,6 +134,7 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub enum Message {
     NewRoll,
+    PrintPhotos,
     OpenProject,
     /// The file that the user chose in the dialog, `None` on cancel.
     ProjectChosen(Option<PathBuf>),
@@ -107,7 +149,10 @@ impl State {
     /// Makes the welcome screen with the list of `recent_projects`.
     pub fn new(recent_projects: Vec<PathBuf>) -> Self {
         Self {
-            recent: recent_projects.into_iter().map(RecentRoll::load).collect(),
+            recent: recent_projects
+                .into_iter()
+                .map(RecentProject::load)
+                .collect(),
             default_folder: None,
         }
     }
@@ -120,6 +165,7 @@ impl State {
     pub fn update(&mut self, message: Message) -> Action<Message> {
         match message {
             Message::NewRoll => Action::Navigate(Destination::RollSettings),
+            Message::PrintPhotos => Action::Navigate(Destination::PrintImport),
             Message::OpenProject => Action::Run(Task::perform(
                 file_dialog("Open a project", self.default_folder.as_deref())
                     .add_filter("Inverso project", &["toml"])
@@ -155,13 +201,14 @@ impl State {
         .padding([10, 24])
         .width(Fill)
         .style(theme::chrome);
-        let body = row![self.new_roll(), self.recent_rolls()]
+        let body = row![self.start_panel(), self.recent_projects_view()]
             .spacing(48)
             .padding([40, 48]);
         column![header, body].into()
     }
 
-    fn new_roll(&self) -> Element<'_, Message> {
+    /// The cards that start a roll or a session, or open one.
+    fn start_panel(&self) -> Element<'_, Message> {
         let loader = section(
             canister(AMBER, "NEW".to_owned()),
             "Drop scans, a folder, or a project file on the window",
@@ -173,16 +220,25 @@ impl State {
             .style(button::primary)
             .on_press(Message::NewRoll),
         );
+        let photos = section(
+            sd_card("NEW".to_owned()),
+            "For digital photos from a camera, not for film scans",
+            icon_button(
+                Icon::Images,
+                "Print digital photos…",
+                Some(Message::PrintPhotos),
+            ),
+        );
         let opener = section(
             album(),
-            "Continue a roll from its project file",
+            "Continue a roll or a session of digital prints from its file",
             icon_button(
                 Icon::FolderOpen,
                 "Open project…",
                 Some(Message::OpenProject),
             ),
         );
-        column![
+        let cards = column![
             text("Load a new roll").font(SANS_SEMIBOLD).size(36),
             text(
                 "Inverso finds the frames, reads the film base, \
@@ -191,46 +247,52 @@ impl State {
             .size(15)
             .color(MUTED),
             loader,
+            photos,
             opener,
         ]
         .spacing(20)
-        .width(400)
-        .into()
+        .width(START_PANEL_WIDTH);
+        // A low window cannot show the three cards.
+        scrollable(cards).into()
     }
 
-    fn recent_rolls(&self) -> Element<'_, Message> {
+    fn recent_projects_view(&self) -> Element<'_, Message> {
         let mut cards = column![].spacing(20);
         for chunk in self.recent.chunks(CARDS_PER_ROW) {
             cards = cards.push(row(chunk.iter().map(recent_card)).spacing(20));
         }
         let content: Element<'_, Message> = if self.recent.is_empty() {
-            text("Rolls that you open or save show here.")
+            text("Rolls and digital prints that you open or save show here.")
                 .color(MUTED)
                 .into()
         } else {
             scrollable(cards).height(Fill).into()
         };
-        column![section_label("Recent rolls"), content]
+        column![section_label("Recent projects"), content]
             .spacing(16)
             .width(Fill)
             .into()
     }
 }
 
-/// A panel of the start screen: a picture, a hint, and the button that
-/// starts the action.
+/// A panel of the start screen: a picture at the left, and a hint and the
+/// button that starts the action at the right. Three panels fit in the
+/// default window height.
 fn section<'a>(
     picture: Element<'a, Message>,
     hint: &'a str,
     action: impl Into<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     container(
-        column![picture, text(hint).size(13).color(MUTED), action.into()]
-            .spacing(16)
-            .align_x(Center),
+        row![
+            picture,
+            column![text(hint).size(13).color(MUTED), action.into()].spacing(16),
+        ]
+        .spacing(16)
+        .align_y(Center),
     )
     .padding(24)
-    .center_x(Fill)
+    .width(Fill)
     .style(drop_zone)
     .into()
 }
@@ -247,11 +309,7 @@ fn film_format(roll: &Roll) -> String {
     }
 }
 
-fn recent_card(recent: &RecentRoll) -> Element<'_, Message> {
-    let label = recent
-        .details
-        .as_ref()
-        .map_or_else(|| "?".to_owned(), |details| details.film.to_string());
+fn recent_card(recent: &RecentProject) -> Element<'_, Message> {
     // Each card has the same three lines of text that do not wrap, so the
     // cards of one row have the same height. The blank line is a space,
     // so it keeps its height.
@@ -259,7 +317,7 @@ fn recent_card(recent: &RecentRoll) -> Element<'_, Message> {
         .details
         .as_ref()
         .map_or(("Not found", " "), |details| {
-            (details.film_format.as_str(), details.frames.as_str())
+            (details.film.as_str(), details.count.as_str())
         });
     let band = recent.band();
     let box_end = container(
@@ -282,7 +340,7 @@ fn recent_card(recent: &RecentRoll) -> Element<'_, Message> {
     .width(Fill)
     .clip(true)
     .style(move |_theme: &Theme| box_end_card(band));
-    let open = button(column![canister(band, label), box_end].spacing(12))
+    let open = button(column![recent.picture(), box_end].spacing(12))
         .padding(16)
         .width(Fill)
         .style(card)
@@ -391,9 +449,8 @@ fn card(theme: &Theme, status: button::Status) -> button::Style {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use inverso_project::FilmFormat;
+    use inverso_engine::PRINT_ENGINE;
+    use inverso_project::{FilmFormat, SessionPhoto};
 
     use super::*;
 
@@ -431,8 +488,25 @@ mod tests {
 
     #[test]
     fn missing_project_shows_as_not_found() {
-        let recent = RecentRoll::load(PathBuf::from("/no/such/roll/inverso.toml"));
+        let recent = RecentProject::load(PathBuf::from("/no/such/roll/inverso.toml"));
         assert!(recent.details.is_none());
         assert_eq!(recent.band(), MISSING_BAND);
+    }
+
+    #[test]
+    fn a_session_card_shows_the_film_and_the_digital_prints_mark() {
+        let dir = std::env::temp_dir().join(format!("inverso-card-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("renamed.toml");
+        let mut session = PrintSession::new(PRINT_ENGINE, vec![SessionPhoto::new("a.raf")]);
+        session.settings.print.film = "kodak_ektar_100".into();
+        inverso_project::save_session(&session, &file).unwrap();
+
+        let details = RecentProject::load(file).details.unwrap();
+
+        assert_eq!(details.media, Media::Digital);
+        assert!(details.film.contains("Ektar 100"), "{}", details.film);
+        assert_eq!(details.count, "Digital prints · 1 photo(s)");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -15,6 +15,7 @@ pub mod fringe;
 pub mod image;
 pub mod negative;
 pub mod output;
+pub mod print_settings;
 pub mod resample;
 pub mod robust;
 pub mod slide;
@@ -46,6 +47,7 @@ pub use fringe::remove_fringes;
 pub use image::{CHANNELS, CameraImage, ImageError, LinearImage};
 pub use negative::NegativeParams;
 pub use output::{OutputColorSpace, OutputTransform, TransferCurve};
+pub use print_settings::PrintSettings;
 pub use resample::{
     ColorShift, CropGeometry, NormRect, crop_rotate, crop_with_geometry, downscale, orient,
     orient_pixels,

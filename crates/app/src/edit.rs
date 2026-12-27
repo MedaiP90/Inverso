@@ -1,11 +1,5 @@
-//! Undoable edits of the roll parameters: the edit command and the history.
-//!
-//! A command swaps its values with the values in the roll. After the swap
-//! the command holds the old values, so the next swap reverts it. Thus one
-//! operation does both apply and revert, and the old value is always the
-//! one from the moment of the apply.
+//! Undoable edits of the roll parameters.
 
-use std::collections::VecDeque;
 use std::mem;
 
 use inverso_core::{EndPoints, FilmBase, ToneCurve};
@@ -14,8 +8,7 @@ use inverso_project::{
     CropOffset, FrameOverrides, FringeRemoval, NormRect, Orientation, Roll, RollMetadata,
 };
 
-/// Largest number of commands that undo can go back.
-pub const MAX_HISTORY: usize = 100;
+use crate::history::Edit;
 
 /// The roll-level values that the commands change.
 #[derive(Clone, Debug, PartialEq)]
@@ -162,7 +155,7 @@ impl Turn {
 
     /// The mirror and the orientation of a frame with `mirror` and
     /// `orientation` after this change.
-    fn apply(self, mirror: bool, orientation: Orientation) -> (bool, Orientation) {
+    pub(crate) fn apply(self, mirror: bool, orientation: Orientation) -> (bool, Orientation) {
         let (flip, turns) = self.on_screen();
         let own = i32::from(orientation.quarter_turns());
         // The engine mirrors first, then turns: a flip of the turned frame
@@ -565,14 +558,6 @@ impl Command {
         }
     }
 
-    /// Writes the old values back to `roll` and keeps the new values, so
-    /// the command can apply again.
-    pub fn revert(&mut self, roll: &mut Roll) {
-        for change in self.changes.iter_mut().rev() {
-            change.swap(roll);
-        }
-    }
-
     /// Indices of the frames whose image the command changes. A roll-level
     /// change changes all frames of `roll`.
     pub fn affected_frames(&self, roll: &Roll) -> Vec<usize> {
@@ -590,93 +575,22 @@ impl Command {
     fn targets(&self) -> impl Iterator<Item = Target> + '_ {
         self.changes.iter().map(Change::target)
     }
+}
+
+impl Edit for Command {
+    type Document = Roll;
+
+    fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    fn swap(&mut self, roll: &mut Roll) -> Vec<usize> {
+        self.apply(roll);
+        self.affected_frames(roll)
+    }
 
     fn has_targets_of(&self, other: &Self) -> bool {
         self.targets().eq(other.targets())
-    }
-}
-
-/// Undo and redo of the commands on one roll.
-#[derive(Debug, Default)]
-pub struct History {
-    undo: VecDeque<Command>,
-    redo: Vec<Command>,
-    /// The last command is a drag that has not ended.
-    dragging: bool,
-}
-
-impl History {
-    /// Applies `command` to `roll` as a new undo step. Returns the affected
-    /// frames, or `None` if the command is empty and changes nothing.
-    pub fn apply(&mut self, roll: &mut Roll, command: Command) -> Option<Vec<usize>> {
-        self.dragging = false;
-        self.push(roll, command)
-    }
-
-    /// Applies one step of a continuous drag (a slider or a handle). All
-    /// steps until [`Self::end_drag`] become one undo step, which goes back
-    /// to the values from before the drag. Returns the affected frames, or
-    /// `None` if the command is empty.
-    pub fn drag(&mut self, roll: &mut Roll, mut command: Command) -> Option<Vec<usize>> {
-        match self.undo.back() {
-            Some(last) if self.dragging && last.has_targets_of(&command) => {
-                // The undo step keeps the values from before the drag; the
-                // values between the steps are not needed.
-                command.apply(roll);
-                Some(command.affected_frames(roll))
-            }
-            _ => {
-                self.dragging = true;
-                self.push(roll, command)
-            }
-        }
-    }
-
-    /// Ends the drag, so the next command is a new undo step.
-    pub fn end_drag(&mut self) {
-        self.dragging = false;
-    }
-
-    /// Reverts the last command. Returns the affected frames, or `None` if
-    /// there is nothing to undo.
-    pub fn undo(&mut self, roll: &mut Roll) -> Option<Vec<usize>> {
-        self.dragging = false;
-        let mut command = self.undo.pop_back()?;
-        command.revert(roll);
-        let affected = command.affected_frames(roll);
-        self.redo.push(command);
-        Some(affected)
-    }
-
-    /// Applies the last undone command again. Returns the affected frames,
-    /// or `None` if there is nothing to redo.
-    pub fn redo(&mut self, roll: &mut Roll) -> Option<Vec<usize>> {
-        self.dragging = false;
-        let mut command = self.redo.pop()?;
-        command.apply(roll);
-        let affected = command.affected_frames(roll);
-        self.undo.push_back(command);
-        Some(affected)
-    }
-
-    /// Forgets all commands, for example when another roll opens.
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    fn push(&mut self, roll: &mut Roll, mut command: Command) -> Option<Vec<usize>> {
-        // An empty command, for example a reset of no frames, is no undo step.
-        if command.changes.is_empty() {
-            return None;
-        }
-        command.apply(roll);
-        let affected = command.affected_frames(roll);
-        self.redo.clear();
-        self.undo.push_back(command);
-        if self.undo.len() > MAX_HISTORY {
-            self.undo.pop_front();
-        }
-        Some(affected)
     }
 }
 
@@ -687,6 +601,7 @@ mod tests {
     use inverso_project::{FilmFormat, FilmType, Frame};
 
     use super::*;
+    use crate::history::{History, MAX_HISTORY};
 
     fn roll(frames: u32) -> Roll {
         let frames = (1..=frames)
@@ -771,7 +686,7 @@ mod tests {
         history.end_drag();
 
         assert_eq!(roll.frames[0].overrides.exposure, Some(2.0));
-        assert_eq!(history.undo.len(), 2);
+        assert_eq!(history.undo_steps(), 2);
         history.undo(&mut roll);
         assert_eq!(roll.frames[0].overrides.exposure, Some(0.25));
         history.redo(&mut roll);
@@ -788,7 +703,7 @@ mod tests {
         history.end_drag();
         history.drag(&mut roll, exposure(1, 0.2));
 
-        assert_eq!(history.undo.len(), 3);
+        assert_eq!(history.undo_steps(), 3);
     }
 
     #[test]

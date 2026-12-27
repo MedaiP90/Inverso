@@ -1,0 +1,26 @@
+[package]
+name = "inverso-film-engine"
+description = "Spectral simulation of film and paper."
+# Session files store this version, and the app shows "The colors can change" for a
+# session of another version. Change it only when the colors of a print change.
+version = "1.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-only"
+repository.workspace = true
+publish = false
+
+[dependencies]
+half.workspace = true
+libm.workspace = true
+rand.workspace = true
+rand_distr.workspace = true
+rand_mt.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true
