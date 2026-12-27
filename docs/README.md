@@ -298,6 +298,7 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-268 | The reference renders of all 20 color films (2.2 MB) are in `crates/film-engine/tests/reference` (user choice, M13-01). `inverso-print` reads its 3 films from there and has no copies. | film engine plan 2 |
 | D-269 | Unused effects of the film engine (user choice, M13-02). Removed: the diffusion filters, the enlarger preflash, the active print curve morph, the choice of the development time, the white and black correction of the scanner, and all light meter modes except center-weighted. The code stays in the git history. The highlight boost and the lens blur stay in the engine for a future feature, although nothing uses them now. | film engine plan 2, 5 |
 | D-270 | GPU vs CPU limit of the film chain (user choice, M13-03). Without grain and glare, the encoded picture on the GPU can differ from the CPU by at most a mean of 0.01 and a maximum of 1 of 255. Measured on the GTX 1650 Max-Q with a color negative on paper, a slide film, and a black-and-white film, in 3 color spaces: worst mean 0.0029; worst maximum 0.055 for colors, halation, and coupler diffusion, 0.262 for the sharpening of the app, and 0.875 for a very wide sharpening that the app does not use. The two high values are almost black pixels in Adobe RGB, where the curve is very steep. For grain and glare, the noise level can differ by 5% (measured 1.8%) and the mean by 3% of the noise level. Test: `crates/gpu/tests/film_chain.rs`. | film engine plan 3 |
+| D-271 | Credit of the film data (M12-12, text from the digital prints plan). One constant, `inverso_film_engine::CREDIT`, gives the text to the About dialog and to `inverso-cli print --help`; `README.md` has a copy. The packages and `THIRD-PARTY-NOTICES.txt` contain `SPEKTRAFILM_LICENSE.txt` without a change. The full app is under version 3 of the GPL only, because the film engine is `GPL-3.0-only`; the metainfo has `GPL-3.0-or-later AND GPL-3.0-only AND CC-BY-SA-4.0`. Checked against the upstream repositories on 2026-12-27: all 31 profiles are identical to the files of the author (3 black-and-white profiles are only in the branch `dev`), so "not changed" is correct for them. `neutral_print_filters.json` is not a profile: the port added the entry `kodak_2302`. | digital prints plan 7 |
 
 ## Progress
 
@@ -501,7 +502,7 @@ Plan: [inverso-digital-prints-plan.md](inverso-digital-prints-plan.md). Read als
 
   There is no downscale at full size. A 16-bit TIFF with Deflate needs 4.7 s in place of the JPEG step.
 
-- [ ] [M12-12 Credits, documentation, and beta of 1.2.0](prompts/m12-digital-prints/12-credits-docs-release.md) — part A (credits) must be done before any release. It starts after M13-04 and ends with `v1.2.0-beta.1` (D-267).
+- [ ] [M12-12 Credits, documentation, and beta of 1.2.0](prompts/m12-digital-prints/12-credits-docs-release.md) — part A (credits) must be done before any release. It starts after M13-04 and ends with `v1.2.0-beta.1` (D-267). Parts A and B are done. Part C: the checks and the metrics are done, and the detection and defect metrics are the same as D-137 and D-209. The version is `1.2.0-beta.1`. Open: the tag, the screenshots, and the tests of the beta packages by the user.
 
 ### M13 — Film engine and GPU for digital prints
 
@@ -536,6 +537,12 @@ Plan: [inverso-film-engine-plan.md](inverso-film-engine-plan.md). Order: M13-01 
 
 ## Open items
 
+- Digital prints on Windows and macOS (from M12-01 to M13-04): the user did not test the app there. The checklist of the beta covers this.
+- GPU time limit on Windows (from D-267, for M13-05): the driver can stop a slow GPU after about 2 s. The CPU must then finish the photo. The beta checklist has a test.
+- Digital prints, checks that are not done: a photo in tungsten light with the "as shot" white balance (M12-02), and "Preview effects" on a screen with a scale factor above 1 (M12-10).
+- Digital prints from CR3 files lose the description and the 35 mm focal length of the photo (D-260).
+- GPU error scopes (M13-03): the scopes of the roll frames and of the dust detection can mix when both run at the same time, so an error can be reported for the wrong one. This was also so before M13.
+- Security advisories (`cargo deny check`, 2026-12-27; the CI checks only the licenses). `quick-xml` 0.37.5 (RUSTSEC-2026-0194 and -0195, slow or large memory use with a prepared XML file) comes from `little_exif`; `zbus` 5.19.0 (RUSTSEC-2026-0724, a message can cut the app off from D-Bus) comes from `iced_winit`. Both need a new version of the parent crate. `owned_ttf_parser` 0.25.1 is yanked; `cargo update -p owned_ttf_parser` gives 0.25.3.
 - Fringe rule on real scans (from M11-04, for M11-05): no scan with strong purple fringing exists yet. `c41-35mm-unknown`, `c41-35mm-xtra400`, `c41-35mm-portra160`, and `c41-35mm-Cinestill400d` were checked with the shift correction and then `remove_fringes` at strength 1.0. So the correction of strong purple fringing is proven only on synthetic edges. Test frames:
   - `c41-35mm-Cinestill400d` `DSCF1834`: weak positive example, a faint purple-blue edge around a dark shape. The rule reduces it.
   - `c41-35mm-Cinestill400d` `DSCF1827` and `DSCF1831`: side effect, the orange glow around a small lamp turns yellow-green (`DSCF1831` less). The glow is probably halation, a real property of the film, and the rule cannot tell it from a lens fringe.
