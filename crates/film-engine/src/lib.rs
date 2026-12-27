@@ -29,6 +29,16 @@ mod spectral_service;
 /// Files store it, because another version can give other colors.
 pub const NAME_AND_VERSION: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"));
 
+/// The credit for the film data and the engine, as text lines without a line end.
+///
+/// The license of the data asks for this credit in each application that contains it.
+pub const CREDIT: &str = "\
+Film and paper data from spektrafilm by Andrea Volpato
+https://github.com/andreavolpato/spektrafilm
+Licensed CC BY-SA 4.0
+Film engine: spektrafilm-rs by turbasvin, GPL-3.0
+https://github.com/turbasvin/spektrafilm-rs";
+
 /// The reason why the engine cannot load its data or build a pipeline.
 ///
 /// The text of an error does not contain the text of its source. Use

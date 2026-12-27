@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use clap::builder::PossibleValuesParser;
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use inverso_engine::{
-    BitDepth, FileFormat, FileNameTemplate, Film, GpuMode, OutputColorSpace, Paper, PrintSettings,
-    WHITE_BALANCE_RANGE, films, papers,
+    BitDepth, FileFormat, FileNameTemplate, Film, GpuMode, OutputColorSpace, PRINT_ENGINE_CREDIT,
+    Paper, PrintSettings, WHITE_BALANCE_RANGE, films, papers,
 };
 use inverso_project::{FilmFormat, NormRect, Sensitivity};
 
@@ -40,6 +40,7 @@ pub enum Command {
     /// Print digital photos on a simulated film and paper.
     ///
     /// In the file names, {film} is the simulated film and {roll} is empty.
+    #[command(after_long_help = PRINT_ENGINE_CREDIT)]
     Print(Box<PrintArgs>),
     /// Detect the rotation and the crop of each frame, without a conversion.
     Detect(DetectArgs),

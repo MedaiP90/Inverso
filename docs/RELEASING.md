@@ -47,7 +47,7 @@ A manual run of the workflow ("Run workflow" in the Actions tab) builds all pack
 
 ## Third-party notices
 
-`THIRD-PARTY-NOTICES.txt` lists the licenses of all crates and fonts in the binaries. The app shows it in Settings → About and every package contains it. After a change of `Cargo.lock`, make it again and commit it:
+`THIRD-PARTY-NOTICES.txt` lists the licenses of all crates, the film data, and the fonts in the binaries. The app shows it in Settings → About and every package contains it. Every package also contains `LICENSE` and `SPEKTRAFILM_LICENSE.txt`, the license of the film data. After a change of `Cargo.lock`, make it again and commit it:
 
 ```sh
 cargo install cargo-about --version 0.9.3 --locked --features cli   # one time

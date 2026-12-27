@@ -29,6 +29,9 @@ use inverso_core::image::ImageError;
 /// Files store it, because another version can give other colors.
 pub const ENGINE: &str = inverso_film_engine::NAME_AND_VERSION;
 
+/// The credit for the film data and the engine, which each application must show.
+pub const ENGINE_CREDIT: &str = inverso_film_engine::CREDIT;
+
 /// Error of the film simulation.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

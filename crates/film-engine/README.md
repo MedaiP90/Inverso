@@ -22,9 +22,14 @@ the author of [vkdt](https://github.com/hanatos/vkdt).
 
 - **Code:** `GPL-3.0-only`. The text is in `LICENSE` in the root of the repository. The other Inverso
   crates have `GPL-3.0-or-later`, but this crate does not.
-- **Data in `data/`:** the film and paper profiles are the work of Andrea Volpato, CC BY-SA 4.0. The
+- **Profiles in `data/profiles/`:** the film and paper profiles are the work of Andrea Volpato, CC BY-SA 4.0. The
   text is in `data/SPEKTRAFILM_LICENSE.txt`. The binary contains the data, so the application must
-  show this license and the credit.
+  show this license and the credit (`CREDIT`). The 31 files are identical to the files of the author:
+  the black-and-white profiles (`kodak_2302`, `kodak_doublex`, `kodak_trix`) to the branch `dev` of
+  spektrafilm at commit `6cd00c8`, all others to the commit in the table above.
+- **Other data:** `neutral_print_filters.json` and `irradiance_xy_tc.npy` come from the spektrafilm
+  repository too. The port added one entry, for `kodak_2302`, to the filters. The other entries and
+  the spectral table are not changed.
 
 ## Version
 
@@ -45,7 +50,7 @@ when the colors of a print change. It does not follow the version of Inverso.
 - The data is always in the binary: the feature `embedded-data` does not exist. `data/` has only the
   files that the binary contains.
 - The tests read the data from the binary.
-- `NAME_AND_VERSION` is new.
+- `NAME_AND_VERSION` and `CREDIT` are new.
 - Code that Inverso does not use is removed. The output did not change, bit for bit:
   - the debug output and the stage timings;
   - the Mallett and `arctic2026alpha02` upsampling. Only Hanatos2025 stays;

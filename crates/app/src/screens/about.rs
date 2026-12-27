@@ -5,6 +5,8 @@
 use iced::widget::{Column, button, column, container, row, scrollable, text};
 use iced::{Element, Fill, clipboard};
 
+use inverso_engine::PRINT_ENGINE_CREDIT;
+
 use super::{Action, Destination};
 use crate::theme::{self, Icon, MONO, MUTED, SANS_SEMIBOLD, icon_button, section_label};
 
@@ -12,16 +14,23 @@ use crate::theme::{self, Icon, MONO, MUTED, SANS_SEMIBOLD, icon_button, section_
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The source code repository.
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
-/// The licenses of the crates and fonts in the app. scripts/third_party_notices.sh makes the file.
+/// The licenses of the crates, the film data, and the fonts in the app.
+/// scripts/third_party_notices.sh makes the file.
 const NOTICES: &str = include_str!("../../../../THIRD-PARTY-NOTICES.txt");
 /// The line between two licenses in `NOTICES`.
 const SECTION_RULE: &str =
     "--------------------------------------------------------------------------------";
 
+const LICENSE: &str = "Inverso is free software under the GNU General Public License v3.0 or \
+    later, with no warranty. The film engine is under version 3.0 only, so this also applies to \
+    the full app.";
+const FILM_DATA_NOTE: &str = "The film and paper profiles are not changed. Kodak and Fujifilm are \
+    trademarks of their owners. Inverso has no connection with them.";
+
 /// Width of the dialog.
 const WIDTH: f32 = 680.0;
 /// Height of the scroll area with the notices.
-const NOTICES_HEIGHT: f32 = 360.0;
+const NOTICES_HEIGHT: f32 = 220.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -48,9 +57,7 @@ pub fn view<'a>() -> Element<'a, Message> {
         ]
         .spacing(10)
         .align_y(iced::Center),
-        text("Free software under the GNU General Public License v3.0 or later, with no warranty.")
-            .size(12)
-            .color(MUTED),
+        text(LICENSE).size(12).color(MUTED),
         row![
             text(REPOSITORY).font(MONO).size(12).width(Fill),
             icon_button(Icon::Copy, "Copy link", Some(Message::CopyLink)),
@@ -58,6 +65,10 @@ pub fn view<'a>() -> Element<'a, Message> {
         .spacing(12)
         .align_y(iced::Center)
         .padding([8, 0]),
+        theme::rule(),
+        section_label("Digital prints"),
+        text(PRINT_ENGINE_CREDIT).size(12),
+        text(FILM_DATA_NOTE).size(12).color(MUTED),
         theme::rule(),
         section_label("Third-party notices"),
         container(scrollable(notices()).spacing(8)).height(NOTICES_HEIGHT),
@@ -111,6 +122,12 @@ mod tests {
             sections
                 .iter()
                 .any(|section| section.contains("SIL OPEN FONT LICENSE"))
+        );
+        assert!(
+            sections
+                .iter()
+                .any(|section| section.contains("BEGIN CC BY-SA 4.0 LICENSE TEXT")),
+            "the license of the film data is missing"
         );
     }
 }

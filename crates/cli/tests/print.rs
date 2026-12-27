@@ -62,6 +62,14 @@ fn list_films_shows_each_film_with_its_papers() {
     assert!(list.contains("scan of the film, no paper"));
 }
 
+#[test]
+fn long_help_shows_the_credit_of_the_film_data() {
+    let output = print_command().arg("--help").assert().success();
+    let help = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    assert!(help.contains("spektrafilm by Andrea Volpato"), "{help}");
+    assert!(help.contains("CC BY-SA 4.0"), "{help}");
+}
+
 /// Prints one photo with the `--gpu` value `mode` and returns the log.
 fn log_of_print(mode: &str) -> String {
     let (dir, photos) = test_dir(&format!("gpu-{mode}"));
