@@ -571,7 +571,9 @@ fn part_with_effects(
     session: &PrintSession,
     part: PrintPart,
 ) -> LinearImage {
-    let view = engine.effects_view(session, 0, part, 1.0).unwrap();
+    let view = engine
+        .effects_view(session, 0, part, 1.0, &AtomicBool::new(false))
+        .unwrap();
     let inner = PrintPart {
         x: part.x - view.part.x,
         y: part.y - view.part.y,
@@ -687,9 +689,28 @@ fn a_part_outside_the_crop_is_an_error() {
         height: 16,
     };
 
-    let result = SessionEngine::default().effects_view(&session, 0, part, 1.0);
+    let result =
+        SessionEngine::default().effects_view(&session, 0, part, 1.0, &AtomicBool::new(false));
 
     assert!(matches!(result, Err(EngineError::PrintPart)));
+}
+
+#[test]
+fn a_cancelled_effects_view_gives_no_picture() {
+    let path = test_dir("effects-cancel").join("photo.tif");
+    write_gray(&path, (32, 16));
+    let part = PrintPart {
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 16,
+    };
+
+    let cancel = AtomicBool::new(true);
+    let result =
+        SessionEngine::default().effects_view(&slide_session([path]), 0, part, 1.0, &cancel);
+
+    assert!(matches!(result, Err(EngineError::Cancelled)));
 }
 
 /// The full print of the first photo at `scale`, and the export with the same
@@ -707,7 +728,7 @@ fn small_print_and_export(
         height,
     };
     let view = SessionEngine::default()
-        .effects_view(session, 0, whole, scale)
+        .effects_view(session, 0, whole, scale, &AtomicBool::new(false))
         .unwrap();
     assert_eq!(view.part, whole, "the full print has no border");
     let mut job = job(folder);
@@ -742,7 +763,9 @@ fn an_export_and_an_effects_preview_on_the_gpu_agree_with_the_cpu() {
             .export(&session, &[0], &job, |_| {}, &AtomicBool::new(false))
             .unwrap();
         assert_eq!(report.gpu_notice, None);
-        let preview = engine.effects_view(&session, 0, part, 1.0).unwrap();
+        let preview = engine
+            .effects_view(&session, 0, part, 1.0, &AtomicBool::new(false))
+            .unwrap();
         assert_eq!(preview.gpu_notice, None);
         [read_encoded(&report.written[0]), preview.picture]
     });
@@ -869,7 +892,9 @@ fn print_times(engine: &SessionEngine, session: &PrintSession, device: &str) {
         };
         for _ in 0..3 {
             let start = Instant::now();
-            engine.effects_view(session, 0, part, 1.0).unwrap();
+            engine
+                .effects_view(session, 0, part, 1.0, &AtomicBool::new(false))
+                .unwrap();
             println!("{device}, {width} × {height}: {:.2?}", start.elapsed());
         }
     }
@@ -882,7 +907,9 @@ fn print_times(engine: &SessionEngine, session: &PrintSession, device: &str) {
     for long_side in [1600.0, 2220.0] {
         let start = Instant::now();
         let scale = long_side / 6000.0;
-        engine.effects_view(session, 0, whole, scale).unwrap();
+        engine
+            .effects_view(session, 0, whole, scale, &AtomicBool::new(false))
+            .unwrap();
         println!(
             "{device}, full photo, {long_side} pixels: {:.2?}",
             start.elapsed()

@@ -246,7 +246,7 @@ With `--gpu auto` or `--gpu on`, the GPU makes the print. If the photo is too la
 
 ### Stop and exit codes
 
-The output folder must not be a folder with input scans or photos. Press Ctrl-C one time to stop after the frames in work, two times to quit at once.
+The output folder must not be a folder with input scans or photos. Press Ctrl-C one time to stop after the frames in work, two times to quit at once. A digital print on the GPU stops at once.
 
 Exit codes: `0` all frames converted, `1` some frames failed or were cancelled (the command lists them), `2` invalid arguments or a fatal error.
 
@@ -271,7 +271,7 @@ Exit codes: `0` all frames converted, `1` some frames failed or were cancelled (
 - The grain is random. It has the same strength on the GPU and on the CPU, but another pattern. Thus the same session can have a different grain pattern on another computer.
 - The exported files have no GPS position, so that a published photo does not show a private place.
 - The largest print has 100 megapixels after the crop.
-- On Windows, the driver can stop a slow GPU during a large photo. Then the CPU makes the photo, and the app shows a message.
+- On Windows, the driver can stop a very slow GPU. Then the CPU makes the photo, and the app shows a message.
 
 ### Time and memory of a digital print
 
@@ -280,7 +280,7 @@ Export of a RAW photo with 24 megapixels as JPEG, with all effects, on a laptop 
 | GPU processing | Time | Memory |
 |---|---|---|
 | Off | 18 to 19 s | 3.1 GB |
-| Auto or On | 4 s | 1.9 GB of GPU memory, and the memory for the photo |
+| Auto or On | 4 s | 0.8 GB of GPU memory, and the memory for the photo |
 
 ## Report a bug
 

@@ -512,7 +512,7 @@ impl State {
     /// Starts the render of the visible area with all effects, if the user waits
     /// for one and no other one runs.
     fn start_effects(&mut self) -> Task<Message> {
-        let Some(request) = self.effects.start() else {
+        let Some((request, cancel)) = self.effects.start() else {
             return Task::none();
         };
         let (engine, session) = (self.engine.clone(), self.session.clone());
@@ -522,7 +522,7 @@ impl State {
                     photo, part, scale, ..
                 } = request;
                 let view = engine
-                    .effects_view(&session, photo, part, scale)
+                    .effects_view(&session, photo, part, scale, &cancel)
                     .map_err(error_text)?;
                 Ok(effects::Rendered {
                     part: view.part,

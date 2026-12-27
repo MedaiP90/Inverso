@@ -74,7 +74,7 @@ fn interp_channel(xq: f32, channel: u32) -> f32 {
 
 @compute @workgroup_size(WORKGROUP_SIZE)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let pixel_idx = gid.x;
+    let pixel_idx = item_index(gid);
     let total = params.width * params.height;
     if pixel_idx >= total {
         return;

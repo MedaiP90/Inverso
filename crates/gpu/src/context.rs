@@ -5,6 +5,7 @@
 //! so the compute code takes a `Device` and a `Queue`, not a `GpuContext`.
 
 use std::fmt;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use inverso_core::{DefectFilters, FilterError, FilterJob, FilterPlanes, LinearImage};
@@ -205,9 +206,13 @@ impl DefectFilters for GpuContext {
 /// The film simulation of a digital print on this device; see
 /// [`FilmPipeline::run`].
 impl FilmChain for GpuContext {
-    fn run(&self, params: &FilmChainParams<'_>) -> Result<ImageBuf, FilmChainError> {
+    fn run(
+        &self,
+        params: &FilmChainParams<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<ImageBuf, FilmChainError> {
         self.film
-            .run(&self.device, &self.queue, &self.scopes, params)
+            .run(&self.device, &self.queue, &self.scopes, params, cancel)
     }
 }
 

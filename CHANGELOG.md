@@ -31,7 +31,9 @@ photos of your digital camera. The work with film rolls does not change.
   saves it automatically and opens it again like a roll.
 - GPU processing for the export and for "Preview effects" of digital prints.
   If a photo is too large for the GPU, the CPU prints it. The grain pattern
-  of the GPU is different from the pattern of the CPU.
+  of the GPU is different from the pattern of the CPU. The GPU works in short
+  parts, so the window stays usable, and "Cancel" stops the print of the
+  current photo. A 24-megapixel print needs about 0.8 GB of GPU memory.
 - The command `inverso-cli print` for digital prints without the app.
   `inverso-cli print --list-films` shows the films and papers.
 - The credit for the film and paper data by Andrea Volpato and for the film

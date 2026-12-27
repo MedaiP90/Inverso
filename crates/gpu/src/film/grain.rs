@@ -1,24 +1,18 @@
 //! Grain of the film.
 
 use inverso_film_engine::film_chain::GrainGpuParams;
-use wgpu::CommandEncoder;
 
 use crate::film::blur::MixtureBuffers;
 use crate::film::compute_pass::ComputePass;
-use crate::film::{ChainImages, Recorder};
+use crate::film::{ChainImages, ChainRunner, Result};
 use crate::pixels::vec4;
 use crate::shaders::film as shaders;
 
-impl Recorder<'_> {
+impl ChainRunner<'_> {
     /// Grain in place in `a` (density). `b` is the scratch image of the blur.
     ///
     /// CPU equivalent: `apply_grain_to_density`.
-    pub(super) fn encode_grain(
-        &self,
-        encoder: &mut CommandEncoder,
-        grain: &GrainGpuParams,
-        images: &ChainImages,
-    ) {
+    pub(super) fn run_grain(&self, grain: &GrainGpuParams, images: &ChainImages) -> Result {
         #[repr(C)]
         #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
         struct Params {
@@ -47,10 +41,11 @@ impl Recorder<'_> {
             buffers: &[&images.a],
             workgroups: self.item_workgroups(images.pixels()),
         };
-        self.encode_pass(encoder, &pass);
+        self.run_pass(&pass)?;
         if grain.blur_px > 0.0 {
             let buffers = MixtureBuffers::in_place(&images.a, &images.b);
-            self.encode_blur(encoder, images, buffers, grain.blur_px);
+            self.run_blur(images, buffers, grain.blur_px)?;
         }
+        Ok(())
     }
 }

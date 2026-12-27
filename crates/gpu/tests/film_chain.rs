@@ -1,6 +1,8 @@
 //! The film chain on the GPU against the CPU path. Without a usable GPU the tests
 //! skip themselves (they pass), so the CI needs no GPU.
 
+use std::sync::atomic::AtomicBool;
+
 use inverso_core::{LinearImage, OutputColorSpace};
 use inverso_film_engine::data_source::EmbeddedSource;
 use inverso_film_engine::film_chain::FilmChainError;
@@ -22,6 +24,8 @@ const NOISE_LIMIT: f64 = 0.05;
 /// Largest permitted difference of the mean of a noisy picture, as a part of the
 /// noise level: about 4 standard errors of the mean for the test image.
 const NOISE_MEAN_LIMIT: f64 = 0.03;
+
+static NO_CANCEL: AtomicBool = AtomicBool::new(false);
 
 const WIDTH: u32 = 600;
 const HEIGHT: u32 = 400;
@@ -159,7 +163,7 @@ fn the_gpu_gives_the_picture_of_the_cpu() {
                 set_effects(&mut params);
                 let pipeline = pipeline(film, paper, params);
                 let expected = pipeline.process(photo.clone());
-                let actual = pipeline.process_with(&photo, &gpu).unwrap();
+                let actual = pipeline.process_with(&photo, &gpu, &NO_CANCEL).unwrap();
                 let (mean, max) = differences(&actual, &expected, space);
                 let result =
                     format!("{film}, {space_name}, {effect}: mean {mean:.4}, max {max:.3}");
@@ -207,7 +211,7 @@ fn grain_and_glare_have_the_strength_of_the_cpu() {
                     vec![exposure; (WIDTH * HEIGHT * 3) as usize],
                 );
                 let expected = pipeline.process(flat.clone());
-                let actual = pipeline.process_with(&flat, &gpu).unwrap();
+                let actual = pipeline.process_with(&flat, &gpu, &NO_CANCEL).unwrap();
                 for channel in 0..3 {
                     let (cpu_mean, cpu_noise) = statistics(&expected, channel);
                     let (gpu_mean, gpu_noise) = statistics(&actual, channel);
@@ -247,7 +251,7 @@ fn a_photo_above_the_limit_of_the_gpu_is_too_large() {
         data: Vec::new(),
     };
 
-    let result = pipeline.process_with(&photo, &gpu);
+    let result = pipeline.process_with(&photo, &gpu, &NO_CANCEL);
 
     assert!(matches!(result, Err(FilmChainError::TooLarge(_))));
 }
@@ -257,7 +261,7 @@ fn a_lost_device_gives_an_error() {
     let Some(gpu) = usable_gpu() else { return };
     let pipeline = pipeline(FILMS[0].0, FILMS[0].1, colors_only("sRGB", false));
     let photo = photo();
-    pipeline.process_with(&photo, &gpu).unwrap();
+    pipeline.process_with(&photo, &gpu, &NO_CANCEL).unwrap();
 
     let frame = LinearImage::try_new(8, 8, vec![0.5; 8 * 8 * 3]).unwrap();
     let roll_job = FrameJob {
@@ -269,7 +273,7 @@ fn a_lost_device_gives_an_error() {
     gpu.run(&roll_job).unwrap();
 
     gpu.device().destroy();
-    let print = pipeline.process_with(&photo, &gpu);
+    let print = pipeline.process_with(&photo, &gpu, &NO_CANCEL);
     let roll_frame = gpu.run(&roll_job);
 
     assert!(matches!(print, Err(FilmChainError::Failed(_))));

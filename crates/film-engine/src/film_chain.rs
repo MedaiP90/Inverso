@@ -1,18 +1,25 @@
 //! The interface to a GPU that runs the full film chain, from the photo to the
 //! finished picture.
 
+use std::sync::atomic::AtomicBool;
+
 use crate::math::image::ImageBuf;
 use crate::math::spectral::TcLut;
 
 /// Runs the film chain on another device than the CPU.
 pub trait FilmChain {
-    /// Runs all steps of `params` and returns the finished picture.
+    /// Runs all steps of `params` and returns the finished picture. It stops as soon
+    /// as possible after `cancel` is set.
     ///
     /// # Errors
     ///
     /// Returns an error if the picture is not complete and correct. The
     /// implementation does not start the CPU path itself.
-    fn run(&self, params: &FilmChainParams<'_>) -> Result<ImageBuf, FilmChainError>;
+    fn run(
+        &self,
+        params: &FilmChainParams<'_>,
+        cancel: &AtomicBool,
+    ) -> Result<ImageBuf, FilmChainError>;
 }
 
 /// Why a [`FilmChain`] gives no picture.
@@ -24,6 +31,9 @@ pub enum FilmChainError {
     /// The device cannot run the chain, or an operation failed.
     #[error("the GPU failed: {0}")]
     Failed(String),
+    /// The caller stopped the chain. The device works.
+    #[error("the print was cancelled")]
+    Cancelled,
 }
 
 /// All inputs of a [`FilmChain`]. An optional step that is `None` does not run.

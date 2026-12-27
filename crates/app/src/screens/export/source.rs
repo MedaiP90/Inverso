@@ -167,6 +167,15 @@ impl Source {
         matches!(self, Self::Session { .. })
     }
 
+    /// The image that is in work at a cancel is completed first. The GPU can stop
+    /// in the middle of a digital print.
+    pub fn completes_image_on_cancel(&self) -> bool {
+        match self {
+            Self::Roll { .. } => true,
+            Self::Session { engine, .. } => engine.backend().gpu().is_none(),
+        }
+    }
+
     /// Exports the images at `indices`. This blocks the thread until the end.
     pub fn export(
         &self,

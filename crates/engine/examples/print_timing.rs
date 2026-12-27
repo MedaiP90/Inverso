@@ -6,6 +6,7 @@
 
 use std::error::Error;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use inverso_core::{CameraImage, NormRect, PrintSettings, crop_rotate, orient};
@@ -68,7 +69,7 @@ fn time_export(path: &Path, backend: &Backend) -> Result<(), Box<dyn Error>> {
     lap("auto exposure and printer setup");
     let print = match backend.gpu() {
         Some(gpu) => {
-            let (print, error) = printer.print_on(gpu, photo, exposure)?;
+            let (print, error) = printer.print_on(gpu, photo, exposure, &AtomicBool::new(false))?;
             if let Some(error) = error {
                 return Err(error.into());
             }

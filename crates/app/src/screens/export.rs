@@ -772,6 +772,9 @@ impl State {
     /// The status line of the running export of `images`.
     fn status(&self, images: &[usize], done: usize, cancelling: bool) -> String {
         let sequential = self.source.is_sequential();
+        if cancelling && !self.source.completes_image_on_cancel() {
+            return "Cancelling…".to_owned();
+        }
         if cancelling && sequential {
             return "Cancelling… The print of the current photo must end first.".to_owned();
         }

@@ -56,6 +56,9 @@ pub enum PrintError {
     /// The source has no fixed type, because no public item shows a type of the engine.
     #[error("film simulation failed")]
     Engine(#[source] Box<dyn Error + Send + Sync>),
+
+    #[error("the print was cancelled")]
+    Cancelled,
 }
 
 #[cfg(test)]

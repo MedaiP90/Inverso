@@ -4,6 +4,8 @@
 //! used only if the user allows it and the device passes its self-test. Any
 //! GPU failure gives a CPU result and a message, never a crash.
 
+use std::sync::atomic::AtomicBool;
+
 use inverso_core::{CameraImage, LinearImage};
 use inverso_gpu::{GpuContext, GpuError};
 use inverso_print::{FilmChain, FilmChainError, PrintError, Printer};
@@ -150,19 +152,20 @@ fn operation_failed(error: &GpuError) -> GpuNotice {
 
 /// Prints `photo` on `chain`, or on the CPU without one. If `chain` gives no
 /// picture, the CPU makes it. Only a failure gives a message: a photo that is too
-/// large for the GPU is normal.
+/// large for the GPU is normal. `cancel` stops a print on `chain`.
 pub(crate) fn print_photo(
     chain: Option<&dyn FilmChain>,
     printer: &Printer,
     photo: CameraImage,
     auto_exposure: f32,
+    cancel: &AtomicBool,
 ) -> Result<(LinearImage, Option<GpuNotice>), PrintError> {
     let Some(chain) = chain else {
         return Ok((printer.print(photo, auto_exposure)?, None));
     };
-    let (print, error) = printer.print_on(chain, photo, auto_exposure)?;
+    let (print, error) = printer.print_on(chain, photo, auto_exposure, cancel)?;
     let notice = match error {
-        None => None,
+        None | Some(FilmChainError::Cancelled) => None,
         Some(FilmChainError::TooLarge(reason)) => {
             tracing::info!("the photo is too large for the GPU, the CPU printed it: {reason}");
             None

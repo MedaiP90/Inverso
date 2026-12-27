@@ -25,15 +25,16 @@ struct Params {
 
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if gid.x >= params.width || gid.y >= params.height {
+    let pixel = gid.xy + first_workgroup * 16u;
+    if pixel.x >= params.width || pixel.y >= params.height {
         return;
     }
     let row_stride = params.width * 3u;
     let vertical = params.vertical != 0u;
-    let position = i32(select(gid.x, gid.y, vertical));
+    let position = i32(select(pixel.x, pixel.y, vertical));
     let last = i32(select(params.width, params.height, vertical)) - 1i;
     let stride = select(3u, row_stride, vertical);
-    let line_start = select(gid.y * row_stride, gid.x * 3u, vertical);
+    let line_start = select(pixel.y * row_stride, pixel.x * 3u, vertical);
     let radius = i32(params.radius);
 
     var sum = vec3<f32>(0.0, 0.0, 0.0);
@@ -43,7 +44,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         sum += weight * vec3<f32>(input[idx], input[idx + 1u], input[idx + 2u]);
     }
 
-    let out_idx = gid.y * row_stride + gid.x * 3u;
+    let out_idx = pixel.y * row_stride + pixel.x * 3u;
     if params.accumulate != 0u {
         sum += vec3<f32>(output[out_idx], output[out_idx + 1u], output[out_idx + 2u]);
     }
