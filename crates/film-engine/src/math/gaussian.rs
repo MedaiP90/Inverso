@@ -6,7 +6,7 @@ const RECURSIVE_MIN_SIGMA: f64 = 3.0;
 /// Prevents a division by zero. A kernel this narrow does not blur.
 const MIN_KERNEL_SIGMA: f32 = 1e-6;
 
-/// The filter that `gaussian_blur_channel` uses for a sigma. A GPU backend can
+/// The filter that `gaussian_blur_channel` uses for a sigma. A GPU can
 /// run the same filter to get the same result.
 pub enum GaussianFilter {
     /// Convolution with a kernel of odd length.

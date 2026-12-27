@@ -1,7 +1,6 @@
 //! Access to the simulation engine.
 
 use inverso_core::image::LinearImage;
-use inverso_film_engine::backend::cpu_backend::CpuBackend;
 use inverso_film_engine::data_source::EmbeddedSource;
 use inverso_film_engine::math::image::ImageBuf;
 use inverso_film_engine::params::RuntimeParams;
@@ -31,7 +30,7 @@ impl Simulation {
 
     /// Exposes `image` and returns the finished picture in linear light.
     pub(crate) fn run(&self, image: LinearImage) -> Result<LinearImage, PrintError> {
-        with_engine_image(image, |input| self.0.process(input, &CpuBackend))
+        with_engine_image(image, |input| self.0.process(input))
     }
 }
 

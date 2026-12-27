@@ -1,7 +1,7 @@
-use crate::backend::ComputeBackend;
 use crate::math::colorspace::ColorSpace;
 use crate::math::image::ImageBuf;
-use crate::math::spectral::TcLut;
+use crate::math::interp::fast_interp_image_f64;
+use crate::math::spectral::{TcLut, hanatos2025_rgb_to_raw};
 /// Filming stage: expose the digital image onto virtual film.
 ///
 /// Full Hanatos2025 path: RGB → XYZ → xy chromaticity → tc coordinates →
@@ -19,7 +19,7 @@ pub fn pixel_size_um(film_format_mm: f32, width: u32, height: u32) -> f32 {
     film_format_mm * 1000.0 / width.max(height) as f32
 }
 
-/// What the film exposure needs, in addition to the image and the backend.
+/// What the film exposure needs, in addition to the image.
 #[derive(Clone, Copy)]
 pub struct ExposeInputs<'a> {
     pub params: &'a RuntimeParams,
@@ -31,19 +31,15 @@ pub struct ExposeInputs<'a> {
 }
 
 /// Expose: convert RGB to the log10 of the film raw exposure.
-pub fn expose(
-    image: &ImageBuf,
-    inputs: &ExposeInputs<'_>,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
+pub fn expose(image: &ImageBuf, inputs: &ExposeInputs<'_>) -> ImageBuf {
     let params = inputs.params;
-    let raw = backend.hanatos2025_rgb_to_raw(
+    let raw = hanatos2025_rgb_to_raw(
         image,
         inputs.tc_lut,
         inputs.input_color_space,
         inputs.front_illuminant,
     );
-    let mut raw = apply_optical_effects(raw, params, backend);
+    let mut raw = apply_optical_effects(raw, params);
     to_log_exposure(&mut raw);
     raw
 }
@@ -51,11 +47,7 @@ pub fn expose(
 /// Apply the effects of the camera lens and of the film base on the linear exposure.
 ///
 /// Order mirrors Python filming: boost → lens_blur → halation.
-fn apply_optical_effects(
-    mut raw: ImageBuf,
-    params: &RuntimeParams,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
+fn apply_optical_effects(mut raw: ImageBuf, params: &RuntimeParams) -> ImageBuf {
     let camera = &params.camera;
     let halation = &params.film_render.halation;
     let pix_um = pixel_size_um(camera.film_format_mm, raw.width, raw.height);
@@ -71,12 +63,7 @@ fn apply_optical_effects(
         );
     }
     if camera.lens_blur_um > 0.0 {
-        raw = crate::model::diffusion::apply_gaussian_blur_um(
-            &raw,
-            camera.lens_blur_um,
-            pix_um,
-            backend,
-        );
+        raw = crate::model::diffusion::apply_gaussian_blur_um(&raw, camera.lens_blur_um, pix_um);
     }
     if halation.active {
         raw = crate::model::diffusion::apply_halation_um(&raw, pix_um, &halation.to_model());
@@ -97,32 +84,15 @@ fn to_log_exposure(raw: &mut ImageBuf) {
 }
 
 /// Develop: log_raw → density_cmy via density curves + DIR couplers + grain.
-pub fn develop(
-    log_raw: &ImageBuf,
-    film: &Profile,
-    params: &RuntimeParams,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
+pub fn develop(log_raw: &ImageBuf, film: &Profile, params: &RuntimeParams) -> ImageBuf {
     let pix_um = pixel_size_um(params.camera.film_format_mm, log_raw.width, log_raw.height);
     // f64 chain for Python parity — curves are f64 in the profile JSON.
     // Filming.develop uses NORMALIZED curves (Python `develop` subtracts nanmin).
     let norm_curves = normalize_density_curves(&film.density_curves_f64());
-    let mut density_cmy = backend.density_curve_interp(
-        log_raw,
-        &film.log_exposure_f64(),
-        &norm_curves,
-        params.film_render.density_curve_gamma as f64,
-    );
+    let mut density_cmy = fast_interp_image_f64(log_raw, &film.log_exposure_f64(), &norm_curves);
 
     if params.film_render.dir_couplers.active {
-        density_cmy = apply_dir_couplers(
-            &density_cmy,
-            log_raw,
-            film,
-            &params.film_render,
-            pix_um,
-            backend,
-        );
+        density_cmy = apply_dir_couplers(&density_cmy, log_raw, film, &params.film_render, pix_um);
     }
 
     let grain = &params.film_render.grain;
@@ -132,7 +102,6 @@ pub fn develop(
             pix_um,
             &grain.to_model(),
             max_density(&norm_curves),
-            backend,
         );
     }
 
@@ -146,7 +115,6 @@ fn apply_dir_couplers(
     film: &Profile,
     film_render: &FilmRenderingParams,
     pix_um: f32,
-    backend: &dyn ComputeBackend,
 ) -> ImageBuf {
     let dir = &film_render.dir_couplers;
     let correction = DensityCorrection {
@@ -165,13 +133,6 @@ fn apply_dir_couplers(
         diffusion_tail_um: dir.diffusion_tail_um,
         diffusion_tail_weight: dir.diffusion_tail_weight,
         positive: film.is_positive(),
-        gamma_factor: film_render.density_curve_gamma,
     };
-    crate::model::couplers::apply_density_correction(
-        density_cmy,
-        log_raw,
-        pix_um,
-        &correction,
-        backend,
-    )
+    crate::model::couplers::apply_density_correction(density_cmy, log_raw, pix_um, &correction)
 }

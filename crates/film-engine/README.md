@@ -1,7 +1,8 @@
 # inverso-film-engine
 
 The spectral simulation of film and paper, on the CPU. `inverso-print` uses it for the prints of
-digital photos. This crate has no GPU code.
+digital photos. This crate has no GPU code: the module `film_chain` has only the interface, and
+`inverso-gpu` implements it.
 
 ## Source
 
@@ -33,8 +34,12 @@ when the colors of a print change. It does not follow the version of Inverso.
 ## Changes since the copy
 
 - The packages `spektrafilm-core`, `-math`, `-model`, and `-gpu` are one crate. The modules of
-  `-core` are in the root, and the others are `math`, `model`, and `backend`.
-- The wgpu and CUDA backends, the shaders, `select_backend`, and the tests of the GPU are not here.
+  `-core` are in the root, and the others are `math` and `model`.
+- The wgpu film chain and its shaders are in `crates/gpu`. The CUDA backend, `select_backend`, and
+  the GPU tests of the fork are not in Inverso.
+- The trait `ComputeBackend` and its CPU implementation do not exist. The stages call the CPU
+  functions directly. The trait `FilmChain` runs the full chain on a GPU.
+- `density_curve_gamma` is removed, because it was always 1.
 - The Accelerate code for macOS is removed. All systems use the same Rust loops, so the crate has no
   unsafe code. `math/vforce.rs` is now `math/exp10.rs`.
 - The data is always in the binary: the feature `embedded-data` does not exist. `data/` has only the
@@ -57,5 +62,4 @@ when the colors of a print change. It does not follow the version of Inverso.
   - the color spaces Rec. 2020 and ACES2065-1, and the light source D65;
   - the `precision-f64` feature. Pixels are always `f32`, so the type `Scalar` does not exist.
 - Modules that no other crate needs are private.
-- The parameters of the GPU film chain and `pipeline/resident.rs` stay, although no backend uses
-  them now. The highlight boost and the lens blur also stay, for a future feature.
+- The highlight boost and the lens blur stay for a future feature, although nothing uses them now.

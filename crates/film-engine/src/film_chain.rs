@@ -1,131 +1,38 @@
-pub mod cpu_backend;
+//! The interface to a GPU that runs the full film chain, from the photo to the
+//! finished picture.
 
 use crate::math::image::ImageBuf;
+use crate::math::spectral::TcLut;
 
-/// Compute backend abstraction. Each method corresponds to a GPU-friendly
-/// operation in the film simulation pipeline.
-///
-/// Default implementations fall back to CPU. GPU backends override the
-/// spectral methods for massive speedups.
-pub trait ComputeBackend: Send + Sync {
-    fn gaussian_blur(&self, img: &ImageBuf, sigma: f32) -> ImageBuf;
-
-    /// Spectral scanning: density CMY → RGB via spectral integration.
-    /// GPU backends override this with a compute shader.
-    fn scan_spectral(&self, density_cmy: &ImageBuf, scan: &SpectralScan<'_>) -> ImageBuf {
-        cpu_backend::scan_spectral_cpu(density_cmy, scan)
-    }
-
-    /// Spectral printing: film density CMY → print log-exposure via spectral integration.
-    /// GPU backends override this with a compute shader.
-    fn print_spectral(&self, density_cmy: &ImageBuf, exposure: &PrintExposure<'_>) -> ImageBuf {
-        cpu_backend::print_spectral_cpu(density_cmy, exposure)
-    }
-
-    /// Hanatos2025 RGB → film raw exposure (the per-pixel bicubic LUT lookup).
+/// Runs the film chain on another device than the CPU.
+pub trait FilmChain {
+    /// Runs all steps of `params` and returns the finished picture.
     ///
-    /// CPU implementation does the two-step CAT16 adaptation (RGB → native
-    /// XYZ, then CAT16 adapt) per pixel for bit-exact Python parity —
-    /// fusing both matrices into a single matmul gives a different ULP than
-    /// applying them sequentially. GPU backends override and may collapse
-    /// the two into a single matrix per the precision budget for live preview.
-    fn hanatos2025_rgb_to_raw(
-        &self,
-        image: &ImageBuf,
-        tc_lut: &crate::math::spectral::TcLut,
-        color_space: crate::math::colorspace::ColorSpace,
-        ref_illuminant: &[f32],
-    ) -> ImageBuf {
-        crate::math::spectral::hanatos2025_rgb_to_raw(image, tc_lut, color_space, ref_illuminant)
-    }
-
-    /// log_raw → density_cmy via per-channel curve interpolation.
+    /// # Errors
     ///
-    /// Called twice per render (filming.develop + printing.develop). GPU
-    /// backends override with `density_curve_interp.wgsl`; CPU falls back to
-    /// the f64 reference (`fast_interp_image_f64`).
-    fn density_curve_interp(
-        &self,
-        log_raw: &ImageBuf,
-        log_exposure: &[f64],
-        density_curves: &[[f64; 3]],
-        gamma_factor: f64,
-    ) -> ImageBuf {
-        // CPU fallback — uses the f64 reference (`fast_interp_image_f64`).
-        // Scalar gamma is broadcast to all channels; we just stretch the x-axis once.
-        let scaled: Vec<f64> = if (gamma_factor - 1.0).abs() < 1e-12 {
-            log_exposure.to_vec()
-        } else {
-            log_exposure.iter().map(|&v| v / gamma_factor).collect()
-        };
-        crate::math::interp::fast_interp_image_f64(log_raw, &scaled, density_curves)
-    }
-
-    /// Optional fused fast-path: runs filming + printing + scanning as a single
-    /// GPU-resident command buffer (one upload at start, one readback at end).
-    /// Returns `None` to fall back to per-stage trait methods. CPU backend
-    /// always returns `None`.
-    fn try_run_film_chain(&self, _params: &FilmChainParams<'_>) -> Option<ImageBuf> {
-        None
-    }
-
-    /// True when `try_run_film_chain` returns the same post-scan output that
-    /// `Pipeline::apply_post_scan` would produce (final clamp and optional
-    /// sRGB encoding). Backends default to returning linear RGB and letting
-    /// the pipeline apply the final CPU pass.
-    fn resident_chain_applies_post_scan(&self) -> bool {
-        false
-    }
-
-    fn name(&self) -> &str;
+    /// Returns an error if the picture is not complete and correct. The
+    /// implementation does not start the CPU path itself.
+    fn run(&self, params: &FilmChainParams<'_>) -> Result<ImageBuf, FilmChainError>;
 }
 
-/// Spectral density of the dyes and of the base.
-#[derive(Debug, Clone, Copy)]
-pub struct SpectralDensity<'a> {
-    pub channels: &'a [[f64; 3]],
-    pub base: &'a [f64],
+/// Why a [`FilmChain`] gives no picture.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum FilmChainError {
+    /// The device works, but it cannot hold this photo. A smaller photo can work.
+    #[error("the photo is too large for the GPU: {0}")]
+    TooLarge(String),
+    /// The device cannot run the chain, or an operation failed.
+    #[error("the GPU failed: {0}")]
+    Failed(String),
 }
 
-/// What `print_spectral` needs, in addition to the film density.
-#[derive(Debug, Clone, Copy)]
-pub struct PrintExposure<'a> {
-    pub film: SpectralDensity<'a>,
-    /// Filtered light of the enlarger.
-    pub illuminant: &'a [f64],
-    pub sensitivity: &'a [[f64; 3]],
-    pub normalization_factor: f64,
-}
-
-/// What `scan_spectral` needs, in addition to the density of the film or print.
-///
-/// The `cat` and `xyz_to_rgb` matrices are kept separate so the CPU
-/// path can apply them as two sequential matmuls (matching Python's
-/// `colour.XYZ_to_RGB` step-by-step). Pre-combining loses ~1 ULP per
-/// output channel which compounds to ~5e-6 of drift in the bare
-/// chain. GPU may collapse for performance.
-#[derive(Debug, Clone, Copy)]
-pub struct SpectralScan<'a> {
-    /// The scanned film or print.
-    pub medium: SpectralDensity<'a>,
-    /// Viewing light source.
-    pub illuminant: &'a [f64],
-    pub normalization: f64,
-    /// Adaptation from the viewing light source to the output white.
-    pub cat: &'a [[f64; 3]; 3],
-    pub xyz_to_rgb: &'a [[f64; 3]; 3],
-}
-
-/// All inputs to the GPU-resident film chain. Bundled into a struct so the
-/// trait method stays object-safe and adding more optional stages (halation,
-/// DIR couplers, …) doesn't churn every callsite.
+/// All inputs of a [`FilmChain`]. An optional step that is `None` does not run.
 pub struct FilmChainParams<'a> {
     pub image: &'a ImageBuf,
     /// RGB → film-raw front pass (the spectral upsampler).
     pub front: FrontPass<'a>,
     pub film_log_exposure: &'a [f64],
     pub film_density_curves_normalized: &'a [[f64; 3]],
-    pub film_gamma: f64,
     pub film_channel_density: &'a [[f64; 3]],
     pub film_base_density: &'a [f64],
     pub print_illuminant: &'a [f64],
@@ -133,7 +40,6 @@ pub struct FilmChainParams<'a> {
     pub print_normalization_factor: f64,
     pub print_log_exposure: &'a [f64],
     pub print_density_curves: &'a [[f64; 3]],
-    pub print_gamma: f64,
     pub print_channel_density: &'a [[f64; 3]],
     pub print_base_density: &'a [f64],
     pub viewing_illuminant: &'a [f64],
@@ -164,8 +70,7 @@ pub struct FilmChainParams<'a> {
     pub glare: Option<GlareGpuParams>,
     /// Optional output gamut compression pass — applied after glare on
     /// the final RGB buffer, before unsharp (matching the CPU scanning
-    /// order). When set, scan_spectral skips its [0,1] clamp so the
-    /// compressor sees the out-of-gamut values it needs.
+    /// order).
     pub gamut: Option<GamutGpuParams<'a>>,
     /// Optional unsharp mask pass — applied after glare (last step
     /// before readback). Blur σ in pixels + amount scalar; both come
@@ -185,11 +90,11 @@ pub struct FilmChainParams<'a> {
     pub output_cctf_encoding: bool,
 }
 
-/// RGB → film-raw front pass of the GPU-resident chain: Hanatos2025 spectral
+/// RGB → film-raw front pass of the chain: Hanatos2025 spectral
 /// upsampling with one chromaticity LUT lookup per pixel. It is homogeneous in
 /// the input RGB, so the matrix can hold an exposure scale.
 pub struct FrontPass<'a> {
-    pub tc_lut: &'a crate::math::spectral::TcLut,
+    pub tc_lut: &'a TcLut,
     /// Combined input-RGB → CAT-adapted-XYZ matrix (row-major).
     pub rgb_to_adapted_xyz: [[f64; 3]; 3],
 }
@@ -201,7 +106,7 @@ pub struct HighlightBoostGpuParams {
     pub protect_ev: f32,
 }
 
-/// DIR couplers parameters for the GPU-resident matmul + diffusion + final
+/// DIR couplers parameters for the matmul + diffusion + final
 /// density-curve re-interpolation pass. Mirrors the CPU
 /// `apply_density_correction`.
 #[derive(Debug, Clone, Copy)]
@@ -219,13 +124,9 @@ pub struct DirCouplersGpuParams<'a> {
     /// pass with the corrected log-exposure.
     pub density_curves_0: &'a [[f64; 3]],
     pub log_exposure: &'a [f64],
-    pub gamma_factor: f64,
 }
 
-/// A narrower grain blur has no visible effect.
-pub const MIN_GRAIN_BLUR_PX: f32 = 0.4;
-
-/// Grain parameters for the GPU-resident Poisson-binomial particle model.
+/// Grain parameters for the Poisson-binomial particle model.
 /// Mirrors `apply_grain_to_density`: per-channel n_particles_per_pixel
 /// already divided by `n_sub_layers`, density_max already includes
 /// `density_min`, etc.
@@ -237,27 +138,25 @@ pub struct GrainGpuParams {
     pub grain_uniformity: [f32; 3],
     pub n_sub_layers: u32,
     pub base_seed: u32,
-    pub grain_blur: f32,
+    /// Width of the final blur in pixels. 0 means no blur.
+    pub blur_px: f32,
     /// One shared noise field across all channels (B&W single emulsion)
     /// instead of independent per-channel RNG streams.
     pub monochrome: bool,
 }
 
-/// Output gamut compression parameters for the GPU-resident per-pixel pass.
+/// Output gamut compression parameters for the per-pixel pass.
 /// CPU equivalent: `OutputGamutCompress::compress`. The `C_max(L, h)` table
 /// is baked once on the CPU (bisection against the output cube) and uploaded
 /// as a storage buffer; the shader only does the per-pixel forward/inverse
 /// perceptual transform + Reinhard knee.
 #[derive(Debug, Clone, Copy)]
 pub struct GamutGpuParams<'a> {
-    /// 0 = aces_rgc, 1 = oklch, 2 = oklrab, 3 = cam16ucs — must match the
-    /// mode dispatch in `gamut_compress.wgsl`.
-    pub mode: u32,
     /// Reinhard knee on normalized chroma: (threshold, limit, power).
     pub knee: [f32; 3],
     /// One-sided lightness compression (threshold, limit, power); `None` off.
     pub lightness: Option<[f32; 3]>,
-    /// Perceptual lightness of the output white (1.0 OkLab, ~100 CAM16-UCS).
+    /// CAM16-UCS lightness of the output white (~100).
     pub l_white: f32,
     /// Lightness-axis bounds of the `C_max` table grid.
     pub l_min: f32,
@@ -278,7 +177,7 @@ pub struct UnsharpGpuParams {
     pub amount: f32,
 }
 
-/// Viewing glare parameters for the GPU-resident lognormal + blur + apply
+/// Viewing glare parameters for the lognormal + blur + apply
 /// pass. CPU equivalent: `compute_random_glare_amount` followed by
 /// `add_glare_with_amount`.
 #[derive(Debug, Clone, Copy)]
@@ -293,7 +192,7 @@ pub struct GlareGpuParams {
     pub rgb_offset: [f32; 3],
 }
 
-/// Halation parameters for the GPU-resident scatter + multi-bounce pass.
+/// Halation parameters for the scatter + multi-bounce pass.
 /// Mirrors the CPU `apply_halation_um`, with the blur widths in pixels. The
 /// arrays have one value for each channel.
 #[derive(Debug, Clone, Copy)]

@@ -1,4 +1,5 @@
-//! Spectral simulation of film and paper, on the CPU.
+//! Spectral simulation of film and paper, on the CPU. The module [`film_chain`] has
+//! the interface for a GPU.
 //!
 //! `README.md` has the source of the code and of the film data, and their licenses.
 
@@ -7,8 +8,8 @@
     reason = "the constant tables keep the digits of their source"
 )]
 
-pub mod backend;
 pub mod data_source;
+pub mod film_chain;
 pub mod math;
 pub mod params;
 pub mod pipeline;

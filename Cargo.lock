@@ -1952,6 +1952,8 @@ version = "1.1.0"
 dependencies = [
  "bytemuck",
  "inverso-core",
+ "inverso-film-engine",
+ "inverso-gpu",
  "naga",
  "pollster",
  "thiserror 2.0.21",

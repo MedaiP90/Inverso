@@ -1,29 +1,50 @@
+//! Spectral integration of the light through a film or a print.
+
+use rayon::prelude::*;
+
+use crate::math::exp10::{exp10, exp10_inplace};
 use crate::math::gemm::{Transpose, dgemm};
 use crate::math::image::ImageBuf;
 use crate::math::matrix::matrix_vector_product;
 use crate::math::spectral;
-use rayon::prelude::*;
 
-use crate::backend::{ComputeBackend, PrintExposure, SpectralScan};
-
-use crate::math::exp10::{exp10, exp10_inplace};
-
-pub struct CpuBackend;
-
-impl ComputeBackend for CpuBackend {
-    fn gaussian_blur(&self, img: &ImageBuf, sigma: f32) -> ImageBuf {
-        if sigma <= 0.0 {
-            return img.clone();
-        }
-        crate::math::gaussian::gaussian_blur(img, sigma)
-    }
-
-    fn name(&self) -> &str {
-        "CPU (rayon)"
-    }
+/// Spectral density of the dyes and of the base.
+#[derive(Debug, Clone, Copy)]
+pub struct SpectralDensity<'a> {
+    pub channels: &'a [[f64; 3]],
+    pub base: &'a [f64],
 }
 
-/// Tiled spectral integration shared by the print and scan CPU paths.
+/// What [`print_spectral`] needs, in addition to the film density.
+#[derive(Debug, Clone, Copy)]
+pub struct PrintExposure<'a> {
+    pub film: SpectralDensity<'a>,
+    /// Filtered light of the enlarger.
+    pub illuminant: &'a [f64],
+    pub sensitivity: &'a [[f64; 3]],
+    pub normalization_factor: f64,
+}
+
+/// What [`scan_spectral`] needs, in addition to the density of the film or print.
+///
+/// The `cat` and `xyz_to_rgb` matrices are kept separate so the CPU
+/// path can apply them as two sequential matmuls (matching Python's
+/// `colour.XYZ_to_RGB` step-by-step). Pre-combining loses ~1 ULP per
+/// output channel which compounds to ~5e-6 of drift in the bare
+/// chain. The GPU chain uses one combined matrix.
+#[derive(Debug, Clone, Copy)]
+pub struct SpectralScan<'a> {
+    /// The scanned film or print.
+    pub medium: SpectralDensity<'a>,
+    /// Viewing light source.
+    pub illuminant: &'a [f64],
+    pub normalization: f64,
+    /// Adaptation from the viewing light source to the output white.
+    pub cat: &'a [[f64; 3]; 3],
+    pub xyz_to_rgb: &'a [[f64; 3]; 3],
+}
+
+/// Tiled spectral integration shared by the print and the scan.
 ///
 /// For each pixel: `proj · (10^(-(density·channel_densityᵀ + base)) · illuminant)`,
 /// i.e. GEMM(density, channel_densityᵀ) → `10^(-…)·illuminant` (NaN→0) →
@@ -115,7 +136,7 @@ fn cmf_rows() -> [[f64; 3]; spectral::N_WAVELENGTHS] {
     })
 }
 
-/// Same spectral-integration core as `scan_spectral_cpu`, but stops at
+/// Same spectral-integration core as `scan_spectral`, but stops at
 /// `log_xyz = log10(max(xyz / normalization, 0) + 1e-10)` — i.e. it
 /// mirrors Python's `cmy_to_log_xyz` *exactly*. Used to build the
 /// scanner LUT so the PCHIP-interpolated function is the same one
@@ -123,7 +144,7 @@ fn cmf_rows() -> [[f64; 3]; spectral::N_WAVELENGTHS] {
 /// would diverge sub-LSB from Python's output).
 ///
 /// Returns a flat `n_pix × 3` f64 row-major buffer of log10 XYZ values.
-pub fn scan_log_xyz_cpu(
+pub fn scan_log_xyz(
     density_cmy: &ImageBuf,
     channel_density: &[[f64; 3]],
     base_density: &[f64],
@@ -150,9 +171,7 @@ pub fn scan_log_xyz_cpu(
     xyz_flat
 }
 
-/// CPU spectral scanning: density CMY → RGB via 81-wavelength spectral integration.
-/// All inputs are f64 for Python parity. Python: `density_to_light` → einsum CMFs / norm.
-/// CPU spectral scanning: print/film density → final RGB via spectral
+/// Spectral scanning: print/film density → final RGB via spectral
 /// integration.
 ///
 /// Algorithm:
@@ -160,7 +179,7 @@ pub fn scan_log_xyz_cpu(
 ///   2. light             = 10^(-density_spectral) * illuminant   (NaN → 0)
 ///   3. xyz               = light @ CMF                            (CMF = [n_wl × 3] of X,Y,Z)
 ///   4. rgb               = (xyz / normalization) @ xyz_to_rgb.T
-pub fn scan_spectral_cpu(density_cmy: &ImageBuf, scan: &SpectralScan<'_>) -> ImageBuf {
+pub fn scan_spectral(density_cmy: &ImageBuf, scan: &SpectralScan<'_>) -> ImageBuf {
     // xyz = (10^(-(density·channel_densityᵀ + base)) · illuminant) @ CMF.
     let mut xyz_flat = spectral_to_proj_tiled(
         density_cmy,
@@ -223,7 +242,7 @@ pub fn scan_spectral_cpu(density_cmy: &ImageBuf, scan: &SpectralScan<'_>) -> Ima
     rgb
 }
 
-/// CPU spectral printing: film density → print log-exposure via spectral integration.
+/// Spectral printing: film density → print log-exposure via spectral integration.
 /// All inputs are f64 for Python parity.
 ///
 /// Algorithm (mirrors `spektrafilm/model/emulsion.py:compute_density_spectral`,
@@ -233,7 +252,7 @@ pub fn scan_spectral_cpu(density_cmy: &ImageBuf, scan: &SpectralScan<'_>) -> Ima
 ///   2. light             = 10^(-density_spectral) * illuminant   (NaN → 0)
 ///   3. raw               = light @ sensitivity
 ///   4. output            = log10(max(raw * normalization, 0) + 1e-10)
-pub fn print_spectral_cpu(density_cmy: &ImageBuf, exposure: &PrintExposure<'_>) -> ImageBuf {
+pub fn print_spectral(density_cmy: &ImageBuf, exposure: &PrintExposure<'_>) -> ImageBuf {
     // raw [n_pix × 3] = (10^(-(density·channel_densityᵀ + base)) · illuminant) @ sensitivity.
     let raw_flat = spectral_to_proj_tiled(
         density_cmy,

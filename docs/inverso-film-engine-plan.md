@@ -73,6 +73,8 @@ Release build of the fork, GTX 1650 Max-Q (4 GB), synthetic images, Portra 400 o
 | 24 MP | 1.5 s | 2.2 GB |
 | 45 MP | 5.1 s | 3.7 GB |
 
+The chain in `inverso-gpu` (M13-03), same GPU, film, and effects: 6 MP 0.3 s and 0.5 GB, 24 MP 1.4 s and 1.9 GB, 45 MP 3.4 s and 3.7 GB.
+
 The CPU needs about 14 s for 24 MP (D-261). An export of 24 MP takes 17 to 20 s now. The expected time with the GPU is 5 to 7 s. This is an estimate: M13-04 measures it.
 
 ### Where the GPU is used

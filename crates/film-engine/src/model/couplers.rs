@@ -1,9 +1,9 @@
 // DIR (Development Inhibitor Release) coupler model.
 // Handles same-layer and inter-layer inhibition with spatial diffusion.
 
-use crate::backend::ComputeBackend;
 use crate::math::gaussian::{exponential_filter_channel, gaussian_blur_channel};
 use crate::math::image::ImageBuf;
+use crate::math::interp::fast_interp_image_f64;
 use rayon::prelude::*;
 
 use crate::model::density_curves::{max_density, normalize_density_curves};
@@ -163,7 +163,6 @@ pub struct DensityCorrection<'a> {
     pub diffusion_tail_um: f64,
     pub diffusion_tail_weight: f64,
     pub positive: bool,
-    pub gamma_factor: f32,
 }
 
 /// Full DIR coupler density correction pipeline.
@@ -174,7 +173,6 @@ pub fn apply_density_correction(
     log_raw: &ImageBuf,
     pixel_size_um: f32,
     correction: &DensityCorrection<'_>,
-    backend: &dyn ComputeBackend,
 ) -> ImageBuf {
     let prepared = prepare_dir_couplers(
         correction.density_curves,
@@ -198,11 +196,10 @@ pub fn apply_density_correction(
     );
 
     let log_exposure_f64: Vec<f64> = correction.log_exposure.iter().map(|&v| v as f64).collect();
-    backend.density_curve_interp(
+    fast_interp_image_f64(
         &log_raw_corrected,
         &log_exposure_f64,
         &prepared.density_curves_0,
-        correction.gamma_factor as f64,
     )
 }
 

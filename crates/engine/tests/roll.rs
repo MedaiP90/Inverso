@@ -20,11 +20,10 @@ use inverso_engine::{
     Backend, Engine, EngineError, EngineOptions, ExportJob, ExportReport, ExportSettings,
     FileFormat, FrameError, Progress, RenderSize, Step, ViewPipeline,
 };
+use inverso_gpu::test_utils::usable_gpu;
 use inverso_gpu::{FrameImage, FrameJob};
 use inverso_io::ExportOptions;
 use inverso_project::{BwOutput, FilmFormat, FilmType, Frame, FringeRemoval, Orientation, Roll};
-
-mod common;
 
 const EXPOSURES: [f32; 3] = [1.0, 0.8, 0.6];
 /// Scan size, and the size of the holder opening and of the image area
@@ -920,7 +919,7 @@ const VIEW_MAX_DIFFERENCE: f32 = 1.0 / 1024.0;
 /// that render. Without a usable GPU the test skips itself.
 #[test]
 fn gpu_view_matches_the_cpu_render_for_every_film_type() {
-    let Some(gpu) = common::usable_gpu() else {
+    let Some(gpu) = usable_gpu() else {
         return;
     };
     let engine = Engine::default();
@@ -977,7 +976,7 @@ fn gpu_view_matches_the_cpu_render_for_every_film_type() {
 /// kept input). Without a usable GPU the test skips itself.
 #[test]
 fn gpu_renders_match_the_cpu_for_every_film_type() {
-    let Some(gpu) = common::usable_gpu() else {
+    let Some(gpu) = usable_gpu() else {
         return;
     };
     let cpu_engine = Engine::default();
@@ -1044,7 +1043,7 @@ fn assert_gpu_matches_cpu(cpu_engine: &Engine, gpu_engine: &Engine, roll: &Roll)
 /// itself.
 #[test]
 fn gpu_crop_with_a_color_shift_matches_the_cpu() {
-    let Some(gpu) = common::usable_gpu() else {
+    let Some(gpu) = usable_gpu() else {
         return;
     };
     let base = FilmBase::try_new([0.8, 0.5, 0.3]).unwrap();
@@ -1220,7 +1219,7 @@ fn fringe_removal_does_not_change_a_bw_roll() {
 /// without the fringe rule: without it, the full size is one GPU chain.
 #[test]
 fn gpu_fringe_removal_matches_the_cpu() {
-    let Some(gpu) = common::usable_gpu() else {
+    let Some(gpu) = usable_gpu() else {
         return;
     };
     let cpu_engine = Engine::default();

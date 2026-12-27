@@ -7,10 +7,9 @@ use std::time::Instant;
 use inverso_core::color::SRGB_TO_XYZ;
 use inverso_core::test_utils::{ChannelDifference, uniform_source};
 use inverso_core::{LinearImage, Matrix3, PrintSettings};
+use inverso_gpu::test_utils::usable_gpu;
 use inverso_gpu::{GpuContext, PrintConversion, ViewPipeline};
 use inverso_print::{LutSize, PreviewLut, digital_matrix, input_matrix};
-
-mod common;
 
 /// Largest difference between the GPU and the CPU: one level of 255.
 const MAX_DIFFERENCE: f32 = 1.0 / 255.0;
@@ -63,7 +62,7 @@ fn assert_same_picture(
 /// that stays on the GPU by mistake gives a wrong picture.
 #[test]
 fn gpu_print_matches_the_cpu_for_each_lut() {
-    let Some(gpu) = common::usable_gpu() else {
+    let Some(gpu) = usable_gpu() else {
         return;
     };
     let photo = random_photo(200, 150);
@@ -97,7 +96,7 @@ fn gpu_print_matches_the_cpu_for_each_lut() {
 
 #[test]
 fn gpu_digital_photo_matches_the_cpu() {
-    let Some(gpu) = common::usable_gpu() else {
+    let Some(gpu) = usable_gpu() else {
         return;
     };
     let photo = random_photo(64, 48);
@@ -111,7 +110,7 @@ fn gpu_digital_photo_matches_the_cpu() {
 
 #[test]
 fn a_lut_with_a_wrong_size_is_an_error_and_the_next_print_works() {
-    let Some(gpu) = common::usable_gpu() else {
+    let Some(gpu) = usable_gpu() else {
         return;
     };
     let photo = random_photo(32, 32);
@@ -138,7 +137,7 @@ fn a_lut_with_a_wrong_size_is_an_error_and_the_next_print_works() {
 #[ignore = "timing; run in release mode"]
 fn time_of_an_exposure_change() {
     const CHANGES: u32 = 100;
-    let Some(gpu) = common::usable_gpu() else {
+    let Some(gpu) = usable_gpu() else {
         return;
     };
     let photo = random_photo(1600, 1067);

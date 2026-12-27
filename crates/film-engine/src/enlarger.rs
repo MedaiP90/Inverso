@@ -302,7 +302,6 @@ pub fn midgray_raw_hanatos(
 pub fn midgray_density_spectral_from_raw(
     raw: [f64; 3],
     film: &crate::profile::Profile,
-    params: &crate::params::RuntimeParams,
 ) -> Vec<f64> {
     // Python: log_raw = np.log10(raw + 1e-10)
     let log_raw: [f64; 3] = [
@@ -311,17 +310,11 @@ pub fn midgray_density_spectral_from_raw(
         (raw[2] + 1e-10).log10(),
     ];
 
-    // Python: density_cmy = interpolate_exposure_to_density(log_raw, density_curves, log_exposure, gamma_factor)
-    // - density_curves is used RAW (not normalized) in the midgray path
-    // - gamma_factor scalar → broadcast to [gamma, gamma, gamma] per channel
-    // - x-axis per channel = log_exposure / gamma_factor[c]
+    // Python: density_cmy = interpolate_exposure_to_density(log_raw, density_curves, log_exposure, ...)
+    // density_curves is used RAW (not normalized) in the midgray path
     let log_exposure = film.log_exposure_f64();
     let density_curves = film.density_curves_f64();
-    let g = params.film_render.density_curve_gamma as f64;
-    let gamma = [g, g, g];
-
-    let density_cmy =
-        interp_density_curve_at_log_raw(&log_raw, &log_exposure, &density_curves, &gamma);
+    let density_cmy = interp_density_curve_at_log_raw(&log_raw, &log_exposure, &density_curves);
 
     // Python: compute_density_spectral — einsum + base_density. NaN propagates per wavelength.
     let n_wl = film.data.channel_density.len();
@@ -342,20 +335,16 @@ pub fn midgray_density_spectral_from_raw(
 /// Port of Python's `fast_interp` for a single point per channel, used in the midgray chain.
 ///
 /// Python (`utils/fast_interp.py`):
-///   - Per-channel x-axis: `log_exposure[:, None] / gamma_factor[None, :]` → shape (n, 3)
-///   - For each channel: bisect/searchsorted in xa[:, c], then linear interp into y[:, c]
+///   - For each channel: bisect/searchsorted in xa, then linear interp into y[:, c]
 ///   - Clamp to endpoints outside the range
 fn interp_density_curve_at_log_raw(
     log_raw: &[f64; 3],
-    log_exposure: &[f64],
+    xa: &[f64],
     density_curves: &[[f64; 3]],
-    gamma: &[f64; 3],
 ) -> [f64; 3] {
-    let n = log_exposure.len();
+    let n = xa.len();
     let mut out = [0.0f64; 3];
     for c in 0..3 {
-        // Per-channel stretched x-axis
-        let xa: Vec<f64> = log_exposure.iter().map(|&v| v / gamma[c]).collect();
         let xq = log_raw[c];
         if xq <= xa[0] {
             out[c] = density_curves[0][c];

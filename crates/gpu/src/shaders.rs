@@ -97,6 +97,52 @@ pub(crate) mod defects {
     ];
 }
 
+/// Shaders of the film chain. Most of them have an `override` for the workgroup
+/// size.
+pub(crate) mod film {
+    macro_rules! wgsl {
+        ($($name:literal),+) => {
+            concat!($(include_str!(concat!("shaders/film/", $name, ".wgsl"))),+)
+        };
+    }
+
+    pub(crate) const HANATOS: &str = wgsl!("workgroup_size", "hanatos2025_rgb_to_raw");
+    pub(crate) const MAX_REDUCE: &str = wgsl!("max_reduce");
+    pub(crate) const HIGHLIGHT_BOOST: &str = wgsl!("workgroup_size", "highlight_boost");
+    pub(crate) const LOG10: &str = wgsl!("workgroup_size", "convert_in_place", "log10_inplace");
+    pub(crate) const DENSITY_CURVES: &str = wgsl!("workgroup_size", "density_curve_interp");
+    pub(crate) const COUPLER_MATRIX: &str = wgsl!("workgroup_size", "dir_matmul");
+    pub(crate) const GRAIN: &str = wgsl!("workgroup_size", "random", "grain");
+    pub(crate) const PRINT: &str = wgsl!("workgroup_size", "spectral_light", "print_spectral");
+    pub(crate) const SCAN: &str = wgsl!("workgroup_size", "spectral_light", "scan_spectral");
+    pub(crate) const GLARE_NOISE: &str = wgsl!("workgroup_size", "random", "glare_gen");
+    pub(crate) const GAMUT: &str = wgsl!("workgroup_size", "gamut_compress");
+    pub(crate) const POST_SCAN: &str = wgsl!("workgroup_size", "convert_in_place", "post_scan");
+    pub(crate) const KERNEL_BLUR: &str = wgsl!("gaussian_blur");
+    pub(crate) const RECURSIVE_BLUR: &str = wgsl!("recursive_gaussian_blur");
+    pub(crate) const BLEND: &str = wgsl!("workgroup_size", "blend_per_channel");
+
+    /// Every shader with its name, for the validation test.
+    #[cfg(test)]
+    pub(crate) const ALL: [(&str, &str); 15] = [
+        ("hanatos", HANATOS),
+        ("max_reduce", MAX_REDUCE),
+        ("highlight_boost", HIGHLIGHT_BOOST),
+        ("log10", LOG10),
+        ("density_curves", DENSITY_CURVES),
+        ("coupler_matrix", COUPLER_MATRIX),
+        ("grain", GRAIN),
+        ("print", PRINT),
+        ("scan", SCAN),
+        ("glare_noise", GLARE_NOISE),
+        ("gamut", GAMUT),
+        ("post_scan", POST_SCAN),
+        ("kernel_blur", KERNEL_BLUR),
+        ("recursive_blur", RECURSIVE_BLUR),
+        ("blend", BLEND),
+    ];
+}
+
 #[cfg(test)]
 mod tests {
     use naga::valid::{Capabilities, ValidationFlags, Validator};
@@ -124,6 +170,7 @@ mod tests {
         ]
         .into_iter()
         .chain(defects::ALL)
+        .chain(film::ALL)
         {
             validate(name, source);
         }

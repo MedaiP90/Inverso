@@ -229,38 +229,16 @@ impl Default for GlareParams {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct FilmRenderingParams {
-    pub density_curve_gamma: f32,
     pub grain: GrainParams,
     pub halation: HalationParams,
     pub dir_couplers: DirCouplersParams,
 }
 
-impl Default for FilmRenderingParams {
-    fn default() -> Self {
-        Self {
-            density_curve_gamma: 1.0,
-            grain: GrainParams::default(),
-            halation: HalationParams::default(),
-            dir_couplers: DirCouplersParams::default(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PrintRenderingParams {
-    pub density_curve_gamma: f32,
     pub glare: GlareParams,
-}
-
-impl Default for PrintRenderingParams {
-    fn default() -> Self {
-        Self {
-            density_curve_gamma: 1.0,
-            glare: GlareParams::default(),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]

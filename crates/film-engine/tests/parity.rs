@@ -6,7 +6,6 @@
 use std::fs;
 use std::path::Path;
 
-use inverso_film_engine::backend::cpu_backend::CpuBackend;
 use inverso_film_engine::data_source::{DataSource, EmbeddedSource};
 use inverso_film_engine::math::image::ImageBuf;
 use inverso_film_engine::params::RuntimeParams;
@@ -108,7 +107,7 @@ fn cpu_matches_python_reference() {
         .flat_map(|film| OUTPUT_SPACES.par_iter().map(move |space| (film, space)))
         .map(|(film, (suffix, output_space))| {
             let expected = read_image(&format!("{film}.{suffix}.f32"));
-            let output = reference_pipeline(film, output_space).process(input.clone(), &CpuBackend);
+            let output = reference_pipeline(film, output_space).process(input.clone());
             let difference = max_difference(&output, &expected);
             (format!("{film}, {output_space}"), difference)
         })

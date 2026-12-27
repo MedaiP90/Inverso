@@ -45,8 +45,6 @@ const L_MIN: f64 = 1.0;
 const L_MAX: f64 = 110.0;
 /// Upper limit of the chroma search. It is above the chroma of all output cubes.
 const CHROMA_UPPER: f64 = 150.0;
-/// Number of the CAM16-UCS method in `gamut_compress.wgsl`.
-const CAM16UCS_GPU_MODE: u32 = 3;
 
 /// Smooth Reinhard knee on normalized distance: identity below `threshold`,
 /// asymptotic at `limit` above it. Matches the ACES RGC v1.3 reference.
@@ -168,10 +166,9 @@ impl OutputGamutCompress {
     /// `gamut_compress.wgsl`, knee/lightness coefficients, table geometry,
     /// the baked `C_max` table, and the matrices of the output space). `None`
     /// when the compressor does not support the output space.
-    pub fn gpu_params(&self) -> Option<crate::backend::GamutGpuParams<'_>> {
+    pub fn gpu_params(&self) -> Option<crate::film_chain::GamutGpuParams<'_>> {
         let cube = self.cube?;
-        Some(crate::backend::GamutGpuParams {
-            mode: CAM16UCS_GPU_MODE,
+        Some(crate::film_chain::GamutGpuParams {
             knee: [self.knee.0 as f32, self.knee.1 as f32, self.knee.2 as f32],
             lightness: self
                 .lightness

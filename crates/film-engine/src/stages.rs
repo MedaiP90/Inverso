@@ -4,6 +4,7 @@ pub mod metering;
 pub(crate) mod filming;
 pub(crate) mod printing;
 pub(crate) mod scanning;
+mod spectral;
 
 #[cfg(test)]
 mod integration_tests {
@@ -24,11 +25,10 @@ mod integration_tests {
         params.film_render.halation.active = false;
         params.film_render.dir_couplers.active = false;
 
-        let backend = crate::backend::cpu_backend::CpuBackend;
         let img = ImageBuf::from_data(8, 8, vec![MID_GRAY as f32; 8 * 8 * 3]);
 
         let pipeline = Pipeline::new_with_source(film, print, params, &EmbeddedSource).unwrap();
-        let result = pipeline.process(img, &backend);
+        let result = pipeline.process(img);
 
         assert_eq!(result.width, 8);
         assert_eq!(result.height, 8);
@@ -55,13 +55,12 @@ mod integration_tests {
         params.film_render.dir_couplers.active = false;
         params.io.input_color_space = "sRGB".to_string();
 
-        let backend = crate::backend::cpu_backend::CpuBackend;
         let img = ImageBuf::from_data(8, 8, vec![MID_GRAY as f32; 8 * 8 * 3]);
 
         let pipeline = Pipeline::new_with_source(film, print, params, &EmbeddedSource);
         match pipeline {
             Ok(p) => {
-                let result = p.process(img, &backend);
+                let result = p.process(img);
                 let mean: f32 = result.data.iter().copied().sum::<f32>() / result.data.len() as f32;
                 eprintln!("Spectral pipeline output mean: {mean}");
                 let px = result.get(4, 4);
@@ -94,7 +93,6 @@ mod integration_tests {
         params.print_render.glare.active = false;
         params.scanner.unsharp_mask = [0.0, 0.0];
 
-        let backend = crate::backend::cpu_backend::CpuBackend;
         let pipeline =
             Pipeline::new_with_source(film, print, params, &EmbeddedSource).expect("spectral LUT");
 
@@ -104,7 +102,7 @@ mod integration_tests {
 
         // 1×1 midgray.
         let img = ImageBuf::from_data(1, 1, vec![MID_GRAY as f32; 3]);
-        let out = pipeline.process(img, &backend);
+        let out = pipeline.process(img);
         let want = [
             0.17518024973220059,
             0.17883059767931708,
@@ -125,7 +123,7 @@ mod integration_tests {
             .map(|i| (0.05 + 0.5 * ((i * 37) % 256) as f64 / 255.0) as f32)
             .collect();
         let img = ImageBuf::from_data(w, h, data);
-        let out = pipeline.process(img, &backend);
+        let out = pipeline.process(img);
         #[rustfmt::skip]
         let want: [[f64; 3]; 16] = [
             [0.030140578894842104, 0.10482173080681569, 0.16323263024872359],
@@ -173,11 +171,10 @@ mod integration_tests {
         params.film_render.halation.active = false;
         params.film_render.dir_couplers.active = false;
 
-        let backend = crate::backend::cpu_backend::CpuBackend;
         let img = ImageBuf::from_data(4, 4, vec![MID_GRAY as f32; 4 * 4 * 3]);
 
         let pipeline = Pipeline::new_with_source(film, print, params, &EmbeddedSource).unwrap();
-        let result = pipeline.process(img, &backend);
+        let result = pipeline.process(img);
         let mean: f32 = result.data.iter().copied().sum::<f32>() / result.data.len() as f32;
         assert!(mean > 0.01, "film scan near-black: mean={mean}");
         assert!(mean < 0.99, "film scan near-white: mean={mean}");
@@ -191,7 +188,6 @@ mod integration_tests {
         let mut params = RuntimeParams::default();
         params.io.scan_film = true;
 
-        let backend = crate::backend::cpu_backend::CpuBackend;
         let mut data = Vec::with_capacity(64 * 64 * 3);
         for y in 0..64 {
             for x in 0..64 {
@@ -203,7 +199,7 @@ mod integration_tests {
         let img = ImageBuf::from_data(64, 64, data);
 
         let pipeline = Pipeline::new_with_source(film, print, params, &EmbeddedSource).unwrap();
-        let result = pipeline.process(img, &backend);
+        let result = pipeline.process(img);
         let mut clipped_low = 0usize;
         let mut clipped_high = 0usize;
         for c in 0..3 {
@@ -258,7 +254,7 @@ mod integration_tests {
         let img = ImageBuf::from_data(8, 8, vec![0.001; 8 * 8 * 3]);
         Pipeline::new_with_source(film, print, params, &EmbeddedSource)
             .unwrap()
-            .process(img, &crate::backend::cpu_backend::CpuBackend)
+            .process(img)
     }
 
     #[test]

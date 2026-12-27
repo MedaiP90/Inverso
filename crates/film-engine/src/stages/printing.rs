@@ -1,6 +1,6 @@
-use crate::backend::{ComputeBackend, PrintExposure, SpectralDensity};
 use crate::math::exp10::exp10_inplace;
 use crate::math::image::ImageBuf;
+use crate::math::interp::fast_interp_image_f64;
 use crate::math::pchip3d::prepare_pchip_3d;
 use crate::model::density_curves::max_density;
 /// Printing stage: enlarge the film negative onto virtual paper.
@@ -11,8 +11,9 @@ use rayon::prelude::*;
 use crate::params::RuntimeParams;
 use crate::profile::Profile;
 use crate::stages::cmy_lut::{LutRange, apply_pchip_lut, build_lut_grid};
+use crate::stages::spectral::{PrintExposure, SpectralDensity, print_spectral};
 
-/// What the printing stage needs, in addition to the film density and the backend.
+/// What the printing stage needs, in addition to the film density.
 #[derive(Clone, Copy)]
 pub struct PrintInputs<'a> {
     pub film: &'a Profile,
@@ -31,9 +32,8 @@ fn print_spectral_via_lut(
     cmy_film: &ImageBuf,
     exposure: &PrintExposure<'_>,
     range: &LutRange,
-    backend: &dyn ComputeBackend,
 ) -> ImageBuf {
-    let lut_image = backend.print_spectral(&build_lut_grid(range), exposure);
+    let lut_image = print_spectral(&build_lut_grid(range), exposure);
     // The PCHIP slopes are computed in f64 to match Python's f64 LUT type.
     let lut_f64: Vec<f64> = lut_image.data.iter().map(|&v| v as f64).collect();
     let prepared = prepare_pchip_3d(lut_f64, range.steps);
@@ -77,12 +77,8 @@ fn enlarger_lut_range(film: &Profile, params: &RuntimeParams) -> LutRange {
 /// print_exposure before the outer 1e-10 is added). The discrepancy
 /// is on the order of 1e-8 in log-space and is the seed of the print
 /// stage's remaining parity drift.
-pub fn expose_calibrated(
-    cmy_film: &ImageBuf,
-    inputs: &PrintInputs<'_>,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
-    let mut raw = integrate_print_exposure(cmy_film, inputs, backend);
+pub fn expose_calibrated(cmy_film: &ImageBuf, inputs: &PrintInputs<'_>) -> ImageBuf {
+    let mut raw = integrate_print_exposure(cmy_film, inputs);
 
     // With print_exposure=1 the operations still matter
     // because of the floor-and-add roundtrip noise.
@@ -104,11 +100,7 @@ fn floor_log10(value: f64) -> f64 {
 /// a `lut_resolution³` grid of cmy values (4913 nodes at the
 /// default resolution=17) and PCHIP-interpolate per pixel.
 /// Matches Python's `_lut_service.spectral_compute_enlarger`.
-fn integrate_print_exposure(
-    cmy_film: &ImageBuf,
-    inputs: &PrintInputs<'_>,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
+fn integrate_print_exposure(cmy_film: &ImageBuf, inputs: &PrintInputs<'_>) -> ImageBuf {
     let PrintInputs { film, params, .. } = *inputs;
     let exposure = PrintExposure {
         film: SpectralDensity {
@@ -121,9 +113,9 @@ fn integrate_print_exposure(
     };
     if params.settings.use_enlarger_lut {
         let range = enlarger_lut_range(film, params);
-        print_spectral_via_lut(cmy_film, &exposure, &range, backend)
+        print_spectral_via_lut(cmy_film, &exposure, &range)
     } else {
-        backend.print_spectral(cmy_film, &exposure)
+        print_spectral(cmy_film, &exposure)
     }
 }
 
@@ -144,51 +136,35 @@ fn scale_print_exposure(log_raw: &mut ImageBuf, inputs: &PrintInputs<'_>) {
     });
 }
 
-/// Select the print density curves and the gamma that goes with them.
+/// Select the print density curves.
 ///
 /// Mirrors Python `develop_print_morph` with an inactive morph: when the
 /// profile carries a fitted `density_curves_model`, the print density curves
-/// always come from evaluating it, interpolated at gamma 1. Upstream
+/// always come from evaluating it. Upstream
 /// 0.3.4 has no stored-curve print path at all; the fallback covers
 /// model-less custom profiles and evaluation errors. It uses the RAW
 /// (un-normalized) curves, with no nanmin subtraction.
-pub(crate) fn print_density_curves(
-    print: &Profile,
-    params: &RuntimeParams,
-    log_exposure: &[f64],
-) -> (Vec<[f64; 3]>, f64) {
+pub(crate) fn print_density_curves(print: &Profile, log_exposure: &[f64]) -> Vec<[f64; 3]> {
     if let Some(model) = print.data.density_curves_model.as_ref() {
         match crate::print_curves::evaluate_density_curves(log_exposure, model, print.is_positive())
         {
-            Ok(curves) => return (curves, 1.0),
+            Ok(curves) => return curves,
             Err(e) => {
                 tracing::error!(error = %e, "print-curve model eval failed; using stored curves")
             }
         }
     }
-    (
-        print.density_curves_f64(),
-        params.print_render.density_curve_gamma as f64,
-    )
+    print.density_curves_f64()
 }
 
-pub fn develop(
-    log_raw_print: &ImageBuf,
-    print: &Profile,
-    params: &RuntimeParams,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
+pub fn develop(log_raw_print: &ImageBuf, print: &Profile) -> ImageBuf {
     let log_exposure = print.log_exposure_f64();
-    let (curves, gamma) = print_density_curves(print, params, &log_exposure);
-    backend.density_curve_interp(log_raw_print, &log_exposure, &curves, gamma)
+    let curves = print_density_curves(print, &log_exposure);
+    fast_interp_image_f64(log_raw_print, &log_exposure, &curves)
 }
 
 /// Full printing stage with pre-calibrated enlarger.
-pub fn process_with_calibration(
-    cmy_film: &ImageBuf,
-    inputs: &PrintInputs<'_>,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
-    let log_raw = expose_calibrated(cmy_film, inputs, backend);
-    develop(&log_raw, inputs.print, inputs.params, backend)
+pub fn process_with_calibration(cmy_film: &ImageBuf, inputs: &PrintInputs<'_>) -> ImageBuf {
+    let log_raw = expose_calibrated(cmy_film, inputs);
+    develop(&log_raw, inputs.print)
 }

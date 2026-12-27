@@ -1,19 +1,20 @@
-//! The GPU-resident path: prepares the data of each pass and sends the full
-//! chain to the backend in one call.
+//! The data of each step for a GPU that runs the full film chain.
 
-use crate::backend::{
-    ComputeBackend, DirCouplersGpuParams, FilmChainParams, FrontPass, GlareGpuParams,
-    GrainGpuParams, HalationGpuParams, HighlightBoostGpuParams, UnsharpGpuParams,
+use crate::film_chain::{
+    DirCouplersGpuParams, FilmChainParams, FrontPass, GlareGpuParams, GrainGpuParams,
+    HalationGpuParams, HighlightBoostGpuParams, UnsharpGpuParams,
 };
+use crate::math::colorspace::chromatic_adaptation_matrix_f64;
 use crate::math::image::ImageBuf;
 use crate::math::matrix::{matrix_product, matrix_vector_product};
 use crate::model::couplers::{PreparedDirCouplers, prepare_dir_couplers};
 use crate::model::density_curves::{max_density, normalize_density_curves};
+use crate::model::grain::MIN_GRAIN_BLUR_PX;
 
 use super::Pipeline;
 use crate::params::{FilmRenderingParams, GrainParams, HalationParams};
 use crate::profile::Profile;
-use crate::stages;
+use crate::stages::{self, scanning};
 
 /// First seed of the grain noise.
 const GRAIN_BASE_SEED: u32 = 0;
@@ -21,14 +22,12 @@ const GRAIN_BASE_SEED: u32 = 0;
 const GLARE_BASE_SEED: u32 = 42;
 
 impl Pipeline {
-    /// Try the GPU-resident fast path. Builds all the per-stage data and
-    /// hands it to the backend's `try_run_film_chain`. The output is linear RGB
-    /// (clipped to [0,1]) — sRGB encoding is applied by `apply_post_scan`.
-    pub(super) fn try_gpu_resident(
+    /// Prepare the data of each step for `image` and give it to `run`.
+    pub(super) fn with_film_chain_params<T>(
         &self,
         image: &ImageBuf,
-        backend: &dyn ComputeBackend,
-    ) -> Option<ImageBuf> {
+        run: impl FnOnce(&FilmChainParams<'_>) -> T,
+    ) -> T {
         let params = &self.params;
         let film_render = &params.film_render;
         let scan_film = params.io.scan_film;
@@ -40,29 +39,24 @@ impl Pipeline {
         let film_curves = normalize_density_curves(&self.film.density_curves_f64());
         let film_channel_density = self.film.channel_density_f64();
         let print_log_exposure = self.print.log_exposure_f64();
-        // Computed once on the CPU, so the resident print density pass needs no
-        // shader change.
-        let (print_curves, print_gamma) =
-            stages::printing::print_density_curves(&self.print, params, &print_log_exposure);
+        let print_curves = stages::printing::print_density_curves(&self.print, &print_log_exposure);
         let print_channel_density = self.print.channel_density_f64();
 
-        // A film scan reads the film, so the film gives the wavelength count.
         let scan_light = self.scan_light(if scan_film {
-            film_channel_density.len()
+            &film_channel_density
         } else {
-            print_channel_density.len()
+            &print_channel_density
         });
         let dir_couplers = film_render
             .dir_couplers
             .active
             .then(|| DirCouplerInputs::new(&self.film, film_render, pixel_size_um));
 
-        backend.try_run_film_chain(&FilmChainParams {
+        run(&FilmChainParams {
             image,
             front: self.front_pass(),
             film_log_exposure: &film_log_exposure,
             film_density_curves_normalized: &film_curves,
-            film_gamma: film_render.density_curve_gamma as f64,
             film_channel_density: &film_channel_density,
             film_base_density: &self.film.data.base_density,
             print_illuminant: &self.print_illuminant,
@@ -71,10 +65,9 @@ impl Pipeline {
                 * params.enlarger.print_exposure as f64,
             print_log_exposure: &print_log_exposure,
             print_density_curves: &print_curves,
-            print_gamma,
             print_channel_density: &print_channel_density,
             print_base_density: &self.print.data.base_density,
-            viewing_illuminant: &scan_light.illuminant,
+            viewing_illuminant: scan_light.illuminant,
             scan_normalization: scan_light.normalization,
             scan_xyz_to_rgb: &scan_light.xyz_to_rgb,
             scan_film,
@@ -106,15 +99,14 @@ impl Pipeline {
         }
     }
 
-    /// Prepare the viewing light of the scanner for `wavelength_count` samples.
-    fn scan_light(&self, wavelength_count: usize) -> ScanLight {
-        let spd = self.viewing_illuminant.spd;
-        let illuminant: Vec<f64> = spd.iter().map(|&v| v as f64).collect();
-        let normalization = (0..wavelength_count)
-            .map(|i| illuminant[i] * crate::math::spectral::CMF_Y[i] as f64)
-            .sum();
-        let adaptation = crate::math::colorspace::chromatic_adaptation_matrix_f64(
-            crate::math::spectral::illuminant_xyz_f64(spd),
+    /// Prepare the light of the scanner for a medium with `channel_density`, with
+    /// the same values as `stages::scanning::scan`.
+    fn scan_light(&self, channel_density: &[[f64; 3]]) -> ScanLight {
+        let illuminant = self.viewing_illuminant.spd_f64;
+        let wavelength_count = scanning::shared_wavelengths(illuminant, channel_density);
+        let normalization = scanning::scan_normalization(illuminant, channel_density);
+        let adaptation = chromatic_adaptation_matrix_f64(
+            scanning::viewing_white(illuminant, wavelength_count, normalization),
             self.output_color_space.white_xyz(),
         );
         ScanLight {
@@ -132,8 +124,8 @@ impl Pipeline {
             return None;
         }
         let (mu, sigma) = crate::model::glare::glare_distribution(glare.percent, glare.roughness);
-        let illuminant_xyz = stages::scanning::glare_illuminant_xyz(
-            &scan_light.illuminant,
+        let illuminant_xyz = scanning::glare_illuminant_xyz(
+            scan_light.illuminant,
             scan_light.wavelength_count,
             scan_light.normalization,
         );
@@ -150,7 +142,7 @@ impl Pipeline {
 
 /// The viewing light of the scanner and its conversion to the output RGB.
 struct ScanLight {
-    illuminant: Vec<f64>,
+    illuminant: &'static [f64],
     wavelength_count: usize,
     normalization: f64,
     /// Includes the adaptation from the viewing light to the output white.
@@ -164,7 +156,6 @@ struct DirCouplerInputs {
     diffusion_size_px: f32,
     diffusion_tail_px: f32,
     diffusion_tail_weight: f32,
-    gamma_factor: f64,
 }
 
 impl DirCouplerInputs {
@@ -196,7 +187,6 @@ impl DirCouplerInputs {
             diffusion_size_px: (dir.diffusion_size_um / pixel_size_um as f64) as f32,
             diffusion_tail_px: (dir.diffusion_tail_um / pixel_size_um as f64) as f32,
             diffusion_tail_weight: diffusion_tail_weight as f32,
-            gamma_factor: film_render.density_curve_gamma as f64,
         }
     }
 
@@ -210,7 +200,6 @@ impl DirCouplerInputs {
             diffusion_tail_weight: self.diffusion_tail_weight,
             density_curves_0: &self.prepared.density_curves_0,
             log_exposure,
-            gamma_factor: self.gamma_factor,
         }
     }
 }
@@ -281,7 +270,11 @@ fn grain_params(grain: &GrainParams, film: &Profile, pixel_size_um: f32) -> Opti
         grain_uniformity: narrow(grain.uniformity),
         n_sub_layers,
         base_seed: GRAIN_BASE_SEED,
-        grain_blur: grain.blur,
+        blur_px: if grain.blur > MIN_GRAIN_BLUR_PX {
+            grain.blur
+        } else {
+            0.0
+        },
         monochrome: grain.monochrome,
     })
 }

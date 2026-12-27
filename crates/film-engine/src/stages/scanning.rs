@@ -1,6 +1,6 @@
-use crate::backend::{ComputeBackend, SpectralDensity, SpectralScan};
 use crate::math::colorspace::{self, ColorSpace};
 use crate::math::exp10::exp10;
+use crate::math::gaussian::gaussian_blur;
 use crate::math::image::ImageBuf;
 use crate::math::matrix::{matrix_product, matrix_vector_product};
 use crate::math::pchip3d::prepare_pchip_3d;
@@ -8,14 +8,13 @@ use crate::math::spectral;
 use crate::math::srgb::srgb_encode;
 use crate::model::density_curves::max_density;
 /// Scanning stage: convert print/film density back to RGB.
-///
-/// Dispatches the spectral integration to the GPU backend when available.
 use rayon::prelude::*;
 
 use crate::gamut_compression::OutputGamutCompress;
 use crate::params::{GlareParams, RuntimeParams};
 use crate::profile::Profile;
 use crate::stages::cmy_lut::{LutRange, apply_pchip_lut, build_lut_grid};
+use crate::stages::spectral::{SpectralDensity, SpectralScan, scan_log_xyz, scan_spectral};
 
 /// Scanner LUT range. When scan_film=true: `-grain.density_min` to
 /// `nanmax(film.density_curves)`. Else: `nanmin..nanmax` of
@@ -65,7 +64,7 @@ fn scan_spectral_via_lut(
     range: &LutRange,
 ) -> ImageBuf {
     // log_xyz LUT — same function Python LUTs.
-    let lut_log_xyz = crate::backend::cpu_backend::scan_log_xyz_cpu(
+    let lut_log_xyz = scan_log_xyz(
         &build_lut_grid(range),
         scan.medium.channels,
         scan.medium.base,
@@ -82,7 +81,7 @@ fn scan_spectral_via_lut(
     })
 }
 
-/// What the scanner needs, in addition to the image and the backend.
+/// What the scanner needs, in addition to the image.
 #[derive(Clone, Copy)]
 pub struct ScanInputs<'a> {
     /// The scanned film or print.
@@ -96,11 +95,7 @@ pub struct ScanInputs<'a> {
 }
 
 /// Scan a developed film or print.
-pub fn scan(
-    density_cmy: &ImageBuf,
-    inputs: &ScanInputs<'_>,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
+pub fn scan(density_cmy: &ImageBuf, inputs: &ScanInputs<'_>) -> ImageBuf {
     let ScanInputs {
         profile,
         params,
@@ -125,7 +120,7 @@ pub fn scan(
         xyz_to_rgb: &output_color_space.xyz_to_rgb(),
     };
 
-    let mut rgb = density_to_rgb(density_cmy, &spectral_scan, inputs, backend);
+    let mut rgb = density_to_rgb(density_cmy, &spectral_scan, inputs);
     // A direct film scan gets no glare, as in Python.
     let glare = &params.print_render.glare;
     if !params.io.scan_film && glare.active && glare.percent > 0.0 {
@@ -134,11 +129,11 @@ pub fn scan(
     compress_gamut(&mut rgb, inputs.gamut);
 
     if params.scanner.lens_blur > 0.0 {
-        rgb = backend.gaussian_blur(&rgb, params.scanner.lens_blur);
+        rgb = gaussian_blur(&rgb, params.scanner.lens_blur);
     }
     let [usm_sigma, usm_amount] = params.scanner.unsharp_mask;
     if usm_sigma > 0.0 && usm_amount > 0.0 {
-        rgb = crate::model::diffusion::apply_unsharp_mask(&rgb, usm_sigma, usm_amount, backend);
+        rgb = crate::model::diffusion::apply_unsharp_mask(&rgb, usm_sigma, usm_amount);
     }
 
     encode_and_clip(&mut rgb, output_color_space, params.io.output_cctf_encoding);
@@ -146,8 +141,8 @@ pub fn scan(
 }
 
 /// XYZ-luminance normalization (`sum illuminant·CMF_Y`) over the shared
-/// wavelength range — the denominator `scan_log_xyz_cpu` divides by.
-fn scan_normalization(illuminant: &[f64], channel_density: &[[f64; 3]]) -> f64 {
+/// wavelength range — the denominator `scan_log_xyz` divides by.
+pub(crate) fn scan_normalization(illuminant: &[f64], channel_density: &[[f64; 3]]) -> f64 {
     let n_wl = shared_wavelengths(illuminant, channel_density);
     (0..n_wl)
         .map(|i| illuminant[i] * spectral::CMF_Y_F64[i])
@@ -156,7 +151,7 @@ fn scan_normalization(illuminant: &[f64], channel_density: &[[f64; 3]]) -> f64 {
 
 /// Number of wavelengths that the light source, the density, and the color matching
 /// functions all have.
-fn shared_wavelengths(illuminant: &[f64], channel_density: &[[f64; 3]]) -> usize {
+pub(crate) fn shared_wavelengths(illuminant: &[f64], channel_density: &[[f64; 3]]) -> usize {
     illuminant
         .len()
         .min(channel_density.len())
@@ -171,7 +166,7 @@ fn shared_wavelengths(illuminant: &[f64], channel_density: &[[f64; 3]]) -> usize
 /// runtime value because Python's `contract(...)/norm` rounds Y
 /// slightly off 1.0, which xy_to_xyY then corrects — replaying that
 /// chain is bit-exact.
-fn viewing_white(illuminant: &[f64], n_wl: usize, normalization: f64) -> [f64; 3] {
+pub(crate) fn viewing_white(illuminant: &[f64], n_wl: usize, normalization: f64) -> [f64; 3] {
     let cmfs = [
         &spectral::CMF_X_F64,
         &spectral::CMF_Y_F64,
@@ -190,13 +185,12 @@ fn density_to_rgb(
     density_cmy: &ImageBuf,
     spectral_scan: &SpectralScan<'_>,
     inputs: &ScanInputs<'_>,
-    backend: &dyn ComputeBackend,
 ) -> ImageBuf {
     if inputs.params.settings.use_scanner_lut {
         let range = scanner_lut_range(inputs.profile, inputs.params);
         scan_spectral_via_lut(density_cmy, spectral_scan, &range)
     } else {
-        backend.scan_spectral(density_cmy, spectral_scan)
+        scan_spectral(density_cmy, spectral_scan)
     }
 }
 

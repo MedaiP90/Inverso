@@ -5,7 +5,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use inverso_film_engine::Error;
-use inverso_film_engine::backend::cpu_backend::CpuBackend;
 use inverso_film_engine::data_source::{DataSource, EmbeddedSource};
 use inverso_film_engine::math::image::ImageBuf;
 use inverso_film_engine::params::RuntimeParams;
@@ -56,9 +55,7 @@ fn render(source: &dyn DataSource) -> ImageBuf {
     // Random effects are not part of this comparison.
     params.film_render.grain.active = false;
     params.print_render.glare.active = false;
-    pipeline(source, params)
-        .unwrap()
-        .process(gradient(), &CpuBackend)
+    pipeline(source, params).unwrap().process(gradient())
 }
 
 fn enter_empty_folder() {

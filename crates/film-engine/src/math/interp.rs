@@ -1,8 +1,7 @@
 use crate::math::image::ImageBuf;
 /// Fast 1D linear interpolation with binary search.
 ///
-/// Port of Python `fast_interp.py`. Supports both common x-axis (same for all channels)
-/// and per-channel x-axes.
+/// Port of Python `fast_interp.py`.
 use rayon::prelude::*;
 
 /// Interpolate a single value from sorted arrays.
@@ -42,62 +41,33 @@ pub fn interp_1d(x: &[f32], y: &[f32], xq: f32) -> f32 {
 /// `x_axis`: sorted 1D array of length K.
 /// `y_vals`: [K][3] array of y-values per channel.
 pub fn fast_interp_image_f64(img: &ImageBuf, x_axis: &[f64], y_vals: &[[f64; 3]]) -> ImageBuf {
-    let x_axes: Vec<[f64; 3]> = x_axis.iter().map(|&x| [x; 3]).collect();
-    fast_interp_image_perchannel_f64(img, &x_axes, y_vals)
-}
-
-/// Same as `fast_interp_image_f64`, with one x-axis for each channel
-/// (for example, log_exposure / gamma_factor).
-pub fn fast_interp_image_perchannel_f64(
-    img: &ImageBuf,
-    x_axes: &[[f64; 3]],
-    y_vals: &[[f64; 3]],
-) -> ImageBuf {
-    let k = x_axes.len();
+    let k = x_axis.len();
     assert_eq!(y_vals.len(), k);
 
-    let xax: Vec<[f32; 3]> = x_axes
-        .iter()
-        .map(|r| [r[0] as f32, r[1] as f32, r[2] as f32])
-        .collect();
-    let ya: Vec<[f32; 3]> = y_vals
-        .iter()
-        .map(|r| [r[0] as f32, r[1] as f32, r[2] as f32])
-        .collect();
-    let per_chan_axes: [Vec<f32>; 3] = [
-        xax.iter().map(|r| r[0]).collect(),
-        xax.iter().map(|r| r[1]).collect(),
-        xax.iter().map(|r| r[2]).collect(),
-    ];
-    let inv_dx: Vec<[f32; 3]> = (0..k - 1)
-        .map(|i| {
-            let mut id = [0.0f32; 3];
-            for c in 0..3 {
-                let dx = xax[i + 1][c] - xax[i][c];
-                id[c] = if dx != 0.0 { 1.0 / dx } else { 0.0 };
-            }
-            id
+    let xa: Vec<f32> = x_axis.iter().map(|&x| x as f32).collect();
+    let ya: Vec<[f32; 3]> = y_vals.iter().map(|row| row.map(|y| y as f32)).collect();
+    let inv_dx: Vec<f32> = xa
+        .windows(2)
+        .map(|pair| {
+            let dx = pair[1] - pair[0];
+            if dx != 0.0 { 1.0 / dx } else { 0.0 }
         })
         .collect();
 
     let mut out = img.clone();
     out.par_pixels_mut().for_each(|px| {
-        for c in 0..3 {
-            let x = px[c];
-            let x0 = xax[0][c];
-            let xn = xax[k - 1][c];
-            if x <= x0 {
-                px[c] = ya[0][c];
-            } else if x >= xn {
-                px[c] = ya[k - 1][c];
+        for (c, value) in px.iter_mut().enumerate() {
+            let x = *value;
+            *value = if x <= xa[0] {
+                ya[0][c]
+            } else if x >= xa[k - 1] {
+                ya[k - 1][c]
             } else {
-                let xa = &per_chan_axes[c];
                 // Match numpy's searchsorted(side='right') - 1: include equal values on the left side.
-                let idx = xa.partition_point(|&v| v <= x);
-                let low = if idx > 0 { idx - 1 } else { 0 };
-                let t = (x - xax[low][c]) * inv_dx[low][c];
-                px[c] = ya[low][c] + t * (ya[low + 1][c] - ya[low][c]);
-            }
+                let low = xa.partition_point(|&v| v <= x).saturating_sub(1);
+                let t = (x - xa[low]) * inv_dx[low];
+                ya[low][c] + t * (ya[low + 1][c] - ya[low][c])
+            };
         }
     });
     out

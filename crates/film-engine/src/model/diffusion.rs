@@ -1,23 +1,16 @@
 // Halation, optical diffusion, and blur effects.
 
-use crate::backend::ComputeBackend;
-use crate::math::gaussian::{exponential_filter_channel, gaussian_blur_channel};
+use crate::math::gaussian::{exponential_filter_channel, gaussian_blur, gaussian_blur_channel};
 use crate::math::image::ImageBuf;
 use crate::math::spectral::MID_GRAY;
 use rayon::prelude::*;
 
-/// Apply unsharp mask to an image. `backend` provides the Gaussian blur
-/// implementation (CPU rayon or wgpu compute shader).
-pub fn apply_unsharp_mask(
-    image: &ImageBuf,
-    sigma: f32,
-    amount: f32,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
+/// Apply unsharp mask to an image.
+pub fn apply_unsharp_mask(image: &ImageBuf, sigma: f32, amount: f32) -> ImageBuf {
     if sigma <= 0.0 || amount <= 0.0 {
         return image.clone();
     }
-    let blurred = backend.gaussian_blur(image, sigma);
+    let blurred = gaussian_blur(image, sigma);
     let amount_s = amount;
     let sharpened = image
         .data
@@ -29,18 +22,8 @@ pub fn apply_unsharp_mask(
 }
 
 /// Apply Gaussian blur in physical units (micrometers).
-pub fn apply_gaussian_blur_um(
-    image: &ImageBuf,
-    sigma_um: f32,
-    pixel_size_um: f32,
-    backend: &dyn ComputeBackend,
-) -> ImageBuf {
-    let sigma_px = sigma_um / pixel_size_um;
-    if sigma_px > 0.0 {
-        backend.gaussian_blur(image, sigma_px)
-    } else {
-        image.clone()
-    }
+pub fn apply_gaussian_blur_um(image: &ImageBuf, sigma_um: f32, pixel_size_um: f32) -> ImageBuf {
+    gaussian_blur(image, sigma_um / pixel_size_um)
 }
 
 /// Scatter and halation settings. An array has one value for each channel.

@@ -2,9 +2,8 @@
 //! synthetic frame with dust, a hair and a scratch. Without a usable GPU
 //! the test skips itself (it passes), so the CI needs no GPU.
 
-mod common;
-
 use inverso_core::{CHANNELS, DefectSettings, FilmBase, FilmType, LinearImage};
+use inverso_gpu::test_utils::usable_gpu;
 use inverso_retouch::{
     CandidateMasks, DetectInput, DustMask, FilmAxis, PixelScale, candidate_masks, detect_defects,
     detect_defects_with,
@@ -125,7 +124,7 @@ fn compare_masks(axis: FilmAxis, cpu: &CandidateMasks, gpu: &CandidateMasks) {
 
 #[test]
 fn gpu_candidate_masks_match_the_cpu() {
-    let Some(gpu) = common::usable_gpu() else {
+    let Some(gpu) = usable_gpu() else {
         return;
     };
     let base = FilmBase::try_new([0.8, 0.5, 0.3]).expect("a valid film base");
@@ -146,7 +145,7 @@ fn gpu_candidate_masks_match_the_cpu() {
 /// border of the regions.
 #[test]
 fn gpu_dust_masks_match_the_cpu_for_every_film_type() {
-    let Some(gpu) = common::usable_gpu() else {
+    let Some(gpu) = usable_gpu() else {
         return;
     };
     let base = FilmBase::try_new([0.8, 0.5, 0.3]).expect("a valid film base");
@@ -197,7 +196,7 @@ fn time_of_the_candidate_steps_on_24_megapixels() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();
-    let Some(gpu) = common::usable_gpu() else {
+    let Some(gpu) = usable_gpu() else {
         return;
     };
     let base = FilmBase::try_new([0.8, 0.5, 0.3]).expect("a valid film base");

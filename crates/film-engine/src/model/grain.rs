@@ -1,9 +1,12 @@
 // Stochastic grain generation.
 // Poisson-binomial particle model with dye cloud blur and lognormal micro-structure.
 
-use crate::backend::{ComputeBackend, MIN_GRAIN_BLUR_PX};
+use crate::math::gaussian::gaussian_blur;
 use crate::math::image::ImageBuf;
 use rayon::prelude::*;
+
+/// A narrower grain blur has no visible effect.
+pub const MIN_GRAIN_BLUR_PX: f32 = 0.4;
 
 /// Apply the Poisson-binomial grain particle model to a single-channel density image.
 ///
@@ -90,7 +93,6 @@ pub fn apply_grain_to_density(
     pixel_size_um: f32,
     grain: &Grain,
     density_max: [f64; 3],
-    backend: &dyn ComputeBackend,
 ) -> ImageBuf {
     let pixel_area_um2 = (pixel_size_um as f64) * (pixel_size_um as f64);
 
@@ -104,10 +106,8 @@ pub fn apply_grain_to_density(
         out.write_channel(ch, channel);
     }
 
-    // Final blur — typically a few px sigma at 1–6 MP, big enough that the
-    // GPU separable kernel wins.
     if grain.blur > MIN_GRAIN_BLUR_PX {
-        out = backend.gaussian_blur(&out, grain.blur);
+        out = gaussian_blur(&out, grain.blur);
     }
 
     out

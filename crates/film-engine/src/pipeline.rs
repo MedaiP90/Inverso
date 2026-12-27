@@ -6,9 +6,8 @@
 //!   3. Compute print exposure normalization factor from midgray spectral density
 //!   4. Pass all calibration data to the pipeline stages
 
-mod resident;
+mod film_chain;
 
-use crate::backend::ComputeBackend;
 use crate::math::colorspace::{ColorSpace, find_color_space};
 use crate::math::image::ImageBuf;
 use crate::math::spectral::{Illuminant, TcLut, find_illuminant};
@@ -16,6 +15,7 @@ use crate::math::spectral::{Illuminant, TcLut, find_illuminant};
 use crate::Error;
 use crate::data_source::DataSource;
 use crate::enlarger;
+use crate::film_chain::{FilmChain, FilmChainError};
 use crate::params::RuntimeParams;
 use crate::profile::Profile;
 use crate::spectral_service;
@@ -169,10 +169,9 @@ fn calibrate_print_exposure(
     film: &Profile,
     print_sensitivity: &[[f64; 3]],
     print_illuminant: &[f64],
-    params: &RuntimeParams,
 ) -> f64 {
     let raw = enlarger::midgray_raw_hanatos(tc_lut, front_illuminant.spd);
-    let density_spectral = enlarger::midgray_density_spectral_from_raw(raw, film, params);
+    let density_spectral = enlarger::midgray_density_spectral_from_raw(raw, film);
     enlarger::compute_exposure_factor(&density_spectral, print_illuminant, print_sensitivity)
 }
 
@@ -245,7 +244,6 @@ impl Pipeline {
             &film,
             &print_sensitivity,
             &print_illuminant,
-            &params,
         );
 
         tracing::info!(
@@ -275,7 +273,7 @@ impl Pipeline {
     }
 
     /// Scan the developed film or print.
-    fn scan(&self, density_cmy: &ImageBuf, backend: &dyn ComputeBackend) -> ImageBuf {
+    fn scan(&self, density_cmy: &ImageBuf) -> ImageBuf {
         let inputs = stages::scanning::ScanInputs {
             profile: scanned_profile(&self.film, &self.print, &self.params),
             params: &self.params,
@@ -283,26 +281,12 @@ impl Pipeline {
             illuminant: self.viewing_illuminant.spd_f64,
             output_color_space: self.output_color_space,
         };
-        stages::scanning::scan(density_cmy, &inputs, backend)
+        stages::scanning::scan(density_cmy, &inputs)
     }
 
-    pub fn process(&self, image: ImageBuf, backend: &dyn ComputeBackend) -> ImageBuf {
-        tracing::info!(backend = backend.name(), "pipeline: start");
-
-        // GPU fast path: dispatch the whole filming→printing→scanning chain
-        // (or filming→scanning when scan_film) as a single GPU command
-        // buffer — one upload + one readback total. The shaders run the
-        // extended resident chain, including camera/scanner lens blur
-        // and highlight boost. Backends that do not
-        // implement the resident chain return `None` and fall through.
-        if let Some(out) = self.try_gpu_resident(&image, backend) {
-            tracing::info!("pipeline: gpu-resident fast path complete");
-            if backend.resident_chain_applies_post_scan() {
-                return out;
-            }
-            return self.apply_post_scan(out);
-        }
-
+    /// Run the pipeline on the CPU.
+    pub fn process(&self, image: ImageBuf) -> ImageBuf {
+        tracing::info!("pipeline: start");
         let log_raw = stages::filming::expose(
             &image,
             &stages::filming::ExposeInputs {
@@ -311,13 +295,12 @@ impl Pipeline {
                 front_illuminant: self.front_illuminant.spd,
                 input_color_space: self.input_color_space,
             },
-            backend,
         );
-        let filmed = stages::filming::develop(&log_raw, &self.film, &self.params, backend);
+        let filmed = stages::filming::develop(&log_raw, &self.film, &self.params);
         tracing::info!("pipeline: filming complete");
 
         if self.params.io.scan_film {
-            let result = self.scan(&filmed, backend);
+            let result = self.scan(&filmed);
             tracing::info!("pipeline: scanning complete (film scan)");
             result
         } else {
@@ -330,31 +313,29 @@ impl Pipeline {
                     print_illuminant: &self.print_illuminant,
                     exposure_factor: self.print_exposure_factor,
                 },
-                backend,
             );
             tracing::info!("pipeline: printing complete");
-            let result = self.scan(&printed, backend);
+            let result = self.scan(&printed);
             tracing::info!("pipeline: scanning complete");
             result
         }
     }
 
-    /// After the GPU fast path returns linear RGB, apply sRGB encoding + clip
-    /// (the only post-scan op when no scanner blur/unsharp/glare is active).
-    fn apply_post_scan(&self, mut rgb: ImageBuf) -> ImageBuf {
-        use rayon::prelude::*;
-        let zero = 0.0;
-        let one = 1.0;
-        if self.params.io.output_cctf_encoding {
-            rgb.data.par_iter_mut().for_each(|v| {
-                *v = crate::math::srgb::srgb_encode((*v).clamp(zero, one));
-            });
-        } else {
-            rgb.data
-                .par_iter_mut()
-                .for_each(|v| *v = (*v).clamp(zero, one));
-        }
-        rgb
+    /// Run the pipeline on `chain` only. The caller selects what to do after an
+    /// error: this function does not start the CPU path.
+    ///
+    /// The noise of the grain and of the glare has the same strength as on the
+    /// CPU, but another pattern.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `chain`.
+    pub fn process_with(
+        &self,
+        image: &ImageBuf,
+        chain: &dyn FilmChain,
+    ) -> Result<ImageBuf, FilmChainError> {
+        self.with_film_chain_params(image, |params| chain.run(params))
     }
 }
 
@@ -516,7 +497,7 @@ mod tests {
 
         let output = Pipeline::new_with_source(film, print, params, &EmbeddedSource)
             .unwrap()
-            .process(image, &crate::backend::cpu_backend::CpuBackend);
+            .process(image);
 
         output.get(0, 0).map(|value| value as f64 * 255.0)
     }

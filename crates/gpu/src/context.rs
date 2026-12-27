@@ -5,16 +5,19 @@
 //! so the compute code takes a `Device` and a `Queue`, not a `GpuContext`.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use inverso_core::{DefectFilters, FilterError, FilterJob, FilterPlanes, LinearImage};
+use inverso_film_engine::film_chain::{FilmChain, FilmChainError, FilmChainParams};
+use inverso_film_engine::math::image::ImageBuf;
 use wgpu::{
     Adapter, Device, DownlevelCapabilities, DownlevelFlags, Limits, Queue, TextureFormat,
     TextureFormatFeatures, TextureUsages,
 };
 
 use crate::defects::DefectPipeline;
-use crate::pixels::{FrameJob, GpuImage, PixelPipeline};
+use crate::film::FilmPipeline;
+use crate::pixels::{FrameJob, GpuImage, PixelPipeline, largest_buffer};
 
 /// The largest frame that the GPU must hold in one buffer: 60 MP.
 pub const MAX_FRAME_PIXELS: u64 = 60_000_000;
@@ -76,6 +79,27 @@ pub struct GpuContext {
     info: GpuInfo,
     pixels: Arc<PixelPipeline>,
     defects: Arc<DefectPipeline>,
+    film: Arc<FilmPipeline>,
+    scopes: Arc<ErrorScopes>,
+}
+
+/// Keeps the error scopes of a film chain apart from the scopes of the other
+/// jobs. A device has one stack of scopes for all threads, so an error of a chain
+/// could go to the scope of a different job, and the chain would give a wrong
+/// picture.
+#[derive(Debug, Default)]
+pub(crate) struct ErrorScopes(RwLock<()>);
+
+impl ErrorScopes {
+    /// For a frame or a dust detection. They can run at the same time.
+    fn shared(&self) -> RwLockReadGuard<'_, ()> {
+        self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For the part of a film chain that has open scopes.
+    pub(crate) fn exclusive(&self) -> RwLockWriteGuard<'_, ()> {
+        self.0.write().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl GpuContext {
@@ -126,6 +150,8 @@ impl GpuContext {
             info,
             pixels,
             defects,
+            film: Arc::default(),
+            scopes: Arc::default(),
         };
         context.self_test().await?;
         tracing::info!(gpu = %context.info, "GPU ready");
@@ -151,6 +177,7 @@ impl GpuContext {
     ///
     /// Returns an error if a GPU operation fails.
     pub fn run(&self, job: &FrameJob) -> Result<LinearImage, GpuError> {
+        let _scopes = self.scopes.shared();
         self.pixels.run(&self.device, &self.queue, job)
     }
 
@@ -161,6 +188,7 @@ impl GpuContext {
     ///
     /// Returns an error if the image does not fit in GPU memory.
     pub fn upload(&self, image: &LinearImage) -> Result<GpuImage, GpuError> {
+        let _scopes = self.scopes.shared();
         self.pixels.upload(&self.device, &self.queue, image)
     }
 }
@@ -169,7 +197,17 @@ impl GpuContext {
 /// [`DefectPipeline::run`].
 impl DefectFilters for GpuContext {
     fn run(&self, job: &FilterJob) -> Result<FilterPlanes, FilterError> {
+        let _scopes = self.scopes.shared();
         Ok(self.defects.run(&self.device, &self.queue, job)?)
+    }
+}
+
+/// The film simulation of a digital print on this device; see
+/// [`FilmPipeline::run`].
+impl FilmChain for GpuContext {
+    fn run(&self, params: &FilmChainParams<'_>) -> Result<ImageBuf, FilmChainError> {
+        self.film
+            .run(&self.device, &self.queue, &self.scopes, params)
     }
 }
 
@@ -197,9 +235,7 @@ fn check_capabilities(
             limits.max_storage_buffers_per_shader_stage
         ));
     }
-    let frame_limit = limits
-        .max_buffer_size
-        .min(u64::from(limits.max_storage_buffer_binding_size));
+    let frame_limit = largest_buffer(limits);
     if frame_limit < MAX_FRAME_BYTES {
         return Err(format!(
             "the largest buffer is {} MB, a 60 MP frame needs {} MB",
