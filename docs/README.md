@@ -309,6 +309,7 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-279 | Recent projects that load (user choice, M14-04): each card is a skeleton loader, with the real name and plain blocks in place of the picture and the details. | — |
 | D-280 | Setting row of the export dialog (user choice, M14-06): it keeps its own width, spacing, and text size. Only the rows of the roll settings and the metadata form are merged. | — |
 | D-281 | Code that only tests or the demo use (user choice, M14-07): `widgets_demo.rs` is deleted, and test hooks are not in a normal build. Changes the rule of M8b-01, which kept them public. | — |
+| D-282 | Thumbnail cache (M14-01). The engine keeps the conversion input of each thumbnail, at most one for each image: `ThumbnailCache` for a roll, shared by the engines that the app makes, and a field of `SessionEngine` for a session. A roll entry has the key of the frame cache (D-181); a session entry has the file version, the crop, the rotation, and the size. A change of any other setting runs only the conversion. The app drops the inputs when the roll or the session closes, or before another one loads. A scan of an open roll that changes on disk is not read again until the roll opens again; a changed photo of a session is. After an analysis, the first edit of a frame still decodes it, because the analysis makes its thumbnails from its own copies. Measured (`examples/thumbnail_timing.rs`, 320 px, release build, same computer as D-182), render after an exposure change, before → after: 12-frame xtra400 roll CPU 7.8 s → 0.03 s, GPU 7.7–8.3 s → 0.03 s; 18 ORF photos of 12 MP 4.4–4.7 s → 0.08 s. The first render does not change (roll 7.6–9.0 s, session 4.5–4.9 s; the old and the new code take the same time in alternate runs). Memory of the images: 10.0 MB for the roll and 16.6 MB for the session, 0.8–0.9 MB for each image (limit: D-278). | 4.2 |
 
 ## Progress
 
@@ -559,7 +560,7 @@ Plan: [inverso-film-engine-plan.md](inverso-film-engine-plan.md). Order: M13-01 
 
 These prompts come before M13-06 (D-277). They are independent, except where "Depends on" names another one. M14-01 has the most value for the user.
 
-- [ ] [M14-01 Thumbnails without a new decode](prompts/m14-optimization-cleanup/01-thumbnail-input-cache.md)
+- [x] [M14-01 Thumbnails without a new decode](prompts/m14-optimization-cleanup/01-thumbnail-input-cache.md) — the engine keeps the conversion input of each thumbnail (D-282). Render after an exposure change: 12-frame roll 7.8 → 0.03 s, 18 photos 4.5 → 0.08 s. Open: the first edit after an analysis still decodes the changed frames. Manual check in the app: the user confirmed that it works.
 - [ ] [M14-02 Less memory for digital prints](prompts/m14-optimization-cleanup/02-print-memory.md)
 - [ ] [M14-03 Work queue for the frames](prompts/m14-optimization-cleanup/03-frame-work-queue.md)
 - [ ] [M14-04 Load the recent projects in the background](prompts/m14-optimization-cleanup/04-recent-projects-in-background.md)

@@ -28,6 +28,7 @@ use crate::pipeline::{
     crop_frame, frame_at, frame_negative, frame_stats, load_flat_field, orient_frame,
     reference_exposure,
 };
+use crate::thumbnail_cache::ThumbnailCache;
 use crate::view::FrameView;
 
 /// Long side of the frame copies that the analysis keeps for the roll
@@ -141,6 +142,9 @@ pub struct Engine {
     /// The conversion input of the frame on screen, for a fast render after
     /// a change of a conversion setting.
     frame_cache: Arc<FrameCache>,
+    /// The conversion inputs of the thumbnails, for a fast render after a
+    /// change of a conversion setting.
+    thumbnail_cache: ThumbnailCache,
     /// Where the pixel work runs. The CPU by default.
     backend: Backend,
 }
@@ -161,6 +165,16 @@ impl Engine {
         // The cache can hold GPU memory of the old backend.
         self.frame_cache = Arc::default();
         self
+    }
+
+    /// The same engine with the thumbnail inputs of `cache`. Give each open
+    /// roll its own cache, and drop it when the roll closes.
+    #[must_use]
+    pub fn with_thumbnail_cache(self, cache: ThumbnailCache) -> Self {
+        Self {
+            thumbnail_cache: cache,
+            ..self
+        }
     }
 
     pub fn backend(&self) -> &Backend {
@@ -468,6 +482,11 @@ impl Engine {
     /// without the fringe removal: a fringe is not visible at this size, and
     /// its removal needs two to four times as long.
     ///
+    /// The engine keeps the input of the conversion of each frame, up to a
+    /// memory limit. The next render after a change of only conversion
+    /// settings then decodes no scan. A scan file that changed on disk is not
+    /// read again.
+    ///
     /// `on_frame` gets the index and the result of each frame as soon as
     /// it is ready, so in no fixed order. A frame that fails does not stop
     /// the other frames. At most `max_parallel_frames` frames decode at the
@@ -491,12 +510,9 @@ impl Engine {
             ..roll.clone()
         };
         let pipeline = self.pipeline(&roll)?;
-        let size = RenderSize::LongSide(long_side);
+        let inputs = &self.thumbnail_cache.0;
         let results = self.run_frames(Step::Thumbnails, frames, &progress, cancel, |index| {
-            let rendered = pipeline
-                .frame(index)
-                .and_then(|frame| Ok(pipeline.develop(frame, size, None, &|_| {}, None)?));
-            on_frame(index, rendered.map(|rendered| rendered.image));
+            on_frame(index, pipeline.thumbnail(index, long_side, inputs));
         });
         if results.len() < frames.len() {
             return Err(EngineError::Cancelled);

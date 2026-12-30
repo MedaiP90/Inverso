@@ -28,6 +28,7 @@ use crate::frame_cache::{ConversionInput, FrameCache, InputKey};
 use crate::params::{
     FULL_SCAN, effective_params, frame_curve, frame_end_points, fringe_correction,
 };
+use crate::thumbnail_cache::InputCache;
 use crate::view::FrameView;
 
 /// Size of a rendered image.
@@ -378,12 +379,6 @@ pub(crate) fn convert(
         .render(&normalized, curve)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// The number of scan decodes on this thread, for the tests of the frame cache.
-    pub(crate) static DECODES: Cell<usize> = const { Cell::new(0) };
-}
-
 /// The decoded scan of a frame, before the flat field.
 struct Scan {
     image: LinearImage,
@@ -532,6 +527,31 @@ impl<'a> Pipeline<'a> {
             }
         };
         Ok(self.convert_input(frame, &input, histogram))
+    }
+
+    /// The thumbnail of the frame at `index`, with its conversion input from
+    /// `cache` if its settings did not change. It is made on the CPU, because
+    /// the GPU is slower for a small render; see [`Self::develop`].
+    pub fn thumbnail(
+        &self,
+        index: usize,
+        long_side: usize,
+        cache: &InputCache<InputKey>,
+    ) -> Result<LinearImage, EngineError> {
+        let frame = self.frame(index)?;
+        let size = RenderSize::LongSide(long_side);
+        let key = InputKey::of(self.roll, frame, &self.params, size);
+        let cpu = self.on_cpu();
+        let input = match cache.get(index, &key) {
+            Some(input) => input,
+            None => {
+                let scan = cpu.decoded_scan(frame)?;
+                let input = Arc::new(cpu.conversion_input(frame, scan, size, &|_| {})?);
+                cache.insert(index, key, Arc::clone(&input));
+                input
+            }
+        };
+        Ok(cpu.convert_input(frame, &input, None).image)
     }
 
     /// The same conversion on the CPU backend.
@@ -817,7 +837,7 @@ impl<'a> Pipeline<'a> {
     /// Decodes the scan of `frame`.
     fn decoded_scan(&self, frame: &Frame) -> Result<Scan, FrameError> {
         #[cfg(test)]
-        DECODES.set(DECODES.get() + 1);
+        crate::decode_log::record(&frame.source);
         let decoded = inverso_io::decode(&frame.source)?;
         Ok(Scan {
             gain: exposure_gain(self.params.reference_exposure, decoded.source_info.exposure),

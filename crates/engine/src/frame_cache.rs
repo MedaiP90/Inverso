@@ -167,8 +167,7 @@ mod tests {
     use inverso_io::ExportOptions;
     use inverso_project::{DustSpot, FilmFormat, FilmType, Frame, FringeRemoval, Roll};
 
-    use crate::pipeline::DECODES;
-    use crate::{Engine, RenderSize};
+    use crate::{Engine, RenderSize, decode_log};
 
     const SCAN: (usize, usize) = (600, 400);
     const PREVIEW: RenderSize = RenderSize::LongSide(300);
@@ -212,9 +211,10 @@ mod tests {
     /// Renders the frame with the cache of `engine` and gives the image
     /// and the number of decodes of the render.
     fn cached_render(engine: &Engine, roll: &Roll, size: RenderSize) -> (LinearImage, usize) {
-        let before = DECODES.get();
+        let source = &roll.frames[0].source;
+        let before = decode_log::count(source);
         let (rendered, _) = engine.render_with_histogram(roll, 0, size, |_| {}).unwrap();
-        (rendered.image, DECODES.get() - before)
+        (rendered.image, decode_log::count(source) - before)
     }
 
     #[test]
@@ -292,10 +292,9 @@ mod tests {
     fn renders_without_the_cache_decode_each_time() {
         let roll = roll("uncached");
         let engine = Engine::default();
-        for _ in 0..2 {
-            let before = DECODES.get();
+        for decodes in 1..=2 {
             engine.render(&roll, 0, PREVIEW, |_| {}).unwrap();
-            assert_eq!(DECODES.get() - before, 1);
+            assert_eq!(decode_log::count(&roll.frames[0].source), decodes);
         }
     }
 }

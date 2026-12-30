@@ -14,7 +14,7 @@ use iced::widget::{button, column, container, image, row, stack, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
 use inverso_core::ColorShift;
 use inverso_engine::{
-    Backend, Engine, ExportPresets, GpuMode, GpuNotice, PRINT_ENGINE, SessionEngine,
+    Backend, Engine, ExportPresets, GpuMode, GpuNotice, PRINT_ENGINE, SessionEngine, ThumbnailCache,
 };
 use inverso_project::{
     FileKind, FrameOverrides, FringeRemoval, LoadedSession, PrintOverrides, PrintSession, Roll,
@@ -122,6 +122,9 @@ pub struct State {
     /// Keeps the measured exposure of each photo, so a new thumbnail does not
     /// measure it again.
     session_engine: SessionEngine,
+    /// The thumbnail inputs of the open roll. All engines of the roll share
+    /// them, so an edit renders the thumbnails without a new decode.
+    thumbnail_cache: ThumbnailCache,
     /// Frames that failed in the last analysis: index and error text.
     frame_errors: Vec<(usize, String)>,
     /// Size of the window in logical pixels. The roll grid fits its columns
@@ -284,6 +287,7 @@ impl State {
             clipboard: None,
             print_clipboard: None,
             session_engine: SessionEngine::default(),
+            thumbnail_cache: ThumbnailCache::default(),
             frame_errors: Vec::new(),
             window_size,
             unsaved: false,
@@ -819,6 +823,7 @@ impl State {
     /// for a cancel.
     fn start_analysis(&mut self, project: Project) -> Task<Message> {
         self.lens_cancel.store(true, Ordering::Relaxed);
+        self.release_thumbnail_inputs();
         let (screen, task) = analysis::State::start(project.roll.clone(), self.engine());
         self.document = Some(Document::Roll(project));
         self.before_loading = None;
@@ -835,6 +840,7 @@ impl State {
     /// Keeps the new session `project` and loads its photos. The dialog is kept
     /// for a cancel.
     fn start_session(&mut self, project: SessionProject) -> Task<Message> {
+        self.release_thumbnail_inputs();
         let load =
             analysis::State::import_photos(project.session.clone(), self.session_engine.clone());
         let (previous, task) = self.keep_session(project, load);
@@ -858,6 +864,7 @@ impl State {
                  uses {PRINT_ENGINE}. The next save writes the present version."
             )
         });
+        self.release_thumbnail_inputs();
         let load = analysis::State::open_session(session.clone(), self.session_engine.clone());
         self.before_loading = None;
         let (_, task) = self.keep_session(SessionProject { session, file }, load);
@@ -892,6 +899,16 @@ impl State {
         self.before_analysis = None;
         self.before_frame_view = None;
         self.before_print_view = None;
+    }
+
+    /// Frees the thumbnail inputs of the open roll or session when it closes, or
+    /// before the next one loads. It also stops their render and drops the stale
+    /// marks: a late render would decode the images of a closed document.
+    fn release_thumbnail_inputs(&mut self) {
+        self.rerender_cancel.store(true, Ordering::Relaxed);
+        self.stale.clear();
+        self.thumbnail_cache = ThumbnailCache::default();
+        self.session_engine.release_thumbnails();
     }
 
     /// Shows the grid of the open session with its loaded photos. Returns the
@@ -967,6 +984,7 @@ impl State {
             return self.start_analysis(project);
         }
         self.lens_cancel.store(true, Ordering::Relaxed);
+        self.release_thumbnail_inputs();
         let (screen, task) = analysis::State::open(project.roll.clone(), self.engine());
         self.document = Some(Document::Roll(project));
         self.before_loading = None;
@@ -1341,6 +1359,7 @@ impl State {
                 if form.is_some() {
                     // The load was cancelled, so there is no session to save.
                     self.document = None;
+                    self.release_thumbnail_inputs();
                 }
                 Screen::PrintImport(
                     form.unwrap_or_default(),
@@ -1407,6 +1426,7 @@ impl State {
             self.notice = None;
             self.before_frame_view = None;
             self.before_print_view = None;
+            self.release_thumbnail_inputs();
         }
     }
 
@@ -1681,12 +1701,14 @@ impl State {
         self.gpu = Some((backend, notice));
     }
 
-    /// A new engine on the selected backend: the CPU until the selection
-    /// ends. The screens keep their engine, so it stays the same while
-    /// they run.
+    /// A new engine with the shared thumbnail inputs, on the selected backend:
+    /// the CPU until the selection ends. The screens keep their engine, so it
+    /// stays the same while they run.
     fn engine(&self) -> Engine {
         let backend = self.gpu.as_ref().map(|(backend, _)| backend.clone());
-        Engine::default().with_backend(backend.unwrap_or_default())
+        Engine::default()
+            .with_backend(backend.unwrap_or_default())
+            .with_thumbnail_cache(self.thumbnail_cache.clone())
     }
 
     /// The GPU line of the settings dialog.

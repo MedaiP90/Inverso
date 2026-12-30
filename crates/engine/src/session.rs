@@ -28,6 +28,7 @@ use crate::frame_cache::ConversionInput;
 use crate::params::FULL_SCAN;
 use crate::pipeline::{RenderSize, Rendered};
 use crate::print_part::{EffectsView, PrintPart};
+use crate::thumbnail_cache::InputCache;
 use crate::view::PrintView;
 
 /// Largest print that the export makes, in pixels after the crop. A print needs
@@ -41,13 +42,14 @@ pub const MAX_PRINT_PIXELS: usize = 100_000_000;
 pub const LARGE_PRINT_PIXELS: usize = 50_000_000;
 
 /// Runs the operations on a session. It keeps the decoded photo on screen, the
-/// last LUTs, and the exposure of each photo, so a new setting needs no new
-/// decode. Clones share them.
+/// last LUTs, the exposure of each photo, and the inputs of the thumbnails, so
+/// a new setting needs no new decode. Clones share them.
 #[derive(Clone, Debug, Default)]
 pub struct SessionEngine {
     measurements: PhotoMeasurements,
     luts: Arc<Mutex<LutCache>>,
     on_screen: Arc<Mutex<Option<PhotoOnScreen>>>,
+    thumbnails: Arc<InputCache<ThumbnailKey>>,
     /// Held during "Preview effects", and during each print of an export on the
     /// GPU. All clones share it, also on another backend, so the memory of only
     /// one such render is in use.
@@ -67,6 +69,12 @@ impl SessionEngine {
 
     pub fn backend(&self) -> &Backend {
         &self.backend
+    }
+
+    /// Drops the inputs of the thumbnails when the session closes. Clones that
+    /// still render keep the old inputs until they end.
+    pub fn release_thumbnails(&mut self) {
+        self.thumbnails = Arc::default();
     }
 
     /// An engine for a screen that shows one photo. It shares the exposures and
@@ -256,6 +264,9 @@ impl SessionEngine {
     /// ready, so in no fixed order. A photo that fails does not stop the others. A
     /// photo does not start after `cancel` is set.
     ///
+    /// The engine keeps the input of each thumbnail, up to a memory limit. Only a
+    /// new crop, rotation, or size, or a file that changed, decodes a photo again.
+    ///
     /// # Errors
     ///
     /// Returns an error before the first photo if an index is out of range or if a
@@ -290,11 +301,9 @@ impl SessionEngine {
             cancel,
             |index| {
                 let (photo, settings, lut) = &prints[&index];
-                let thumbnail = Photo::load(&photo.path, &self.measurements).map(|loaded| {
-                    let geometry = &photo.geometry;
-                    let input =
-                        Arc::new(loaded.view_input(geometry, RenderSize::LongSide(long_side)));
-                    print_view(input, loaded.auto_exposure, geometry, settings, lut.clone())
+                let input = self.thumbnail_input(index, photo, long_side);
+                let thumbnail = input.map(|(input, auto_exposure)| {
+                    print_view(input, auto_exposure, &photo.geometry, settings, lut.clone())
                         .render()
                 });
                 on_photo(index, thumbnail);
@@ -304,6 +313,35 @@ impl SessionEngine {
             return Err(EngineError::Cancelled);
         }
         Ok(())
+    }
+
+    /// The input of the thumbnail of `photo`, at `index` in its session, and the
+    /// automatic exposure of the photo. Decodes the file only if the cache does
+    /// not have the input.
+    fn thumbnail_input(
+        &self,
+        index: usize,
+        photo: &SessionPhoto,
+        long_side: usize,
+    ) -> Result<(Arc<ConversionInput>, f32), FrameError> {
+        let geometry = &photo.geometry;
+        // Read before the decode: if the file changes during the decode, the
+        // next render finds another version and decodes again.
+        let key = ThumbnailKey {
+            file: file_version(&photo.path),
+            crop: geometry.crop,
+            rotation: geometry.rotation,
+            long_side,
+        };
+        if let Some(input) = self.thumbnails.get(index, &key)
+            && let Some(measured) = self.measurements.get(&key.file)
+        {
+            return Ok((input, measured.auto_exposure));
+        }
+        let loaded = Photo::load(&photo.path, &self.measurements)?;
+        let input = Arc::new(loaded.view_input(geometry, RenderSize::LongSide(long_side)));
+        self.thumbnails.insert(index, key, Arc::clone(&input));
+        Ok((input, loaded.auto_exposure))
     }
 
     /// The number of pixels that an export of `photo` prints, after its crop.
@@ -427,7 +465,7 @@ impl PhotoMeasurements {
     /// The exposure of `photo`, the full photo of the file at `path`.
     fn of(&self, path: &Path, photo: &CameraImage) -> Result<f32, FrameError> {
         let file = file_version(path);
-        if let Some(measured) = self.lock().get(&file) {
+        if let Some(measured) = self.get(&file) {
             return Ok(measured.auto_exposure);
         }
         // Measured without the lock, because the thumbnails call this from
@@ -444,13 +482,25 @@ impl PhotoMeasurements {
 
     /// The size of the photo in the file at `path`, if it was decoded before.
     fn size(&self, path: &Path) -> Option<(usize, usize)> {
-        let measured = self.lock().get(&file_version(path)).copied()?;
-        Some(measured.size)
+        Some(self.get(&file_version(path))?.size)
+    }
+
+    fn get(&self, file: &FileVersion) -> Option<Measurement> {
+        self.lock().get(file).copied()
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<FileVersion, Measurement>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Everything that changes the input of the thumbnail of a photo.
+#[derive(Debug, PartialEq)]
+struct ThumbnailKey {
+    file: FileVersion,
+    crop: Option<NormRect>,
+    rotation: f32,
+    long_side: usize,
 }
 
 /// A decoded photo and the input of its last view.
@@ -496,6 +546,8 @@ struct Photo {
 
 impl Photo {
     fn load(path: &Path, measurements: &PhotoMeasurements) -> Result<Self, FrameError> {
+        #[cfg(test)]
+        crate::decode_log::record(path);
         let frame = inverso_io::decode_photo(path, WhiteBalance::AsShot)?;
         let orientation = frame.orientation;
         let image = CameraImage {

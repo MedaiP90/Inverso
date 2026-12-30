@@ -1413,3 +1413,59 @@ fn the_note_shows_the_focused_photo_until_the_selection_clears() {
     assert_eq!(noted(&state), None);
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
+
+/// The number of thumbnails that the engine of `state` renders for the open roll.
+fn rendered_thumbnails(state: &State) -> usize {
+    let roll = &state.project().unwrap().roll;
+    let rendered = std::sync::atomic::AtomicUsize::new(0);
+    let frames: Vec<usize> = (0..roll.frames.len()).collect();
+    state
+        .engine()
+        .render_thumbnails(
+            roll,
+            &frames,
+            32,
+            |_| {},
+            &AtomicBool::new(false),
+            |_, result| _ = rendered.fetch_add(usize::from(result.is_ok()), Ordering::Relaxed),
+        )
+        .unwrap();
+    rendered.into_inner()
+}
+
+#[test]
+fn roll_renders_share_the_thumbnail_inputs_until_the_roll_closes() {
+    let project = analyzed_project("shared-thumbnails");
+    let sources: Vec<PathBuf> = project
+        .roll
+        .frames
+        .iter()
+        .map(|frame| frame.source.clone())
+        .collect();
+    for source in &sources {
+        ::image::RgbImage::from_pixel(48, 32, ::image::Rgb([90, 60, 40]))
+            .save(source)
+            .unwrap();
+    }
+    let mut state = state();
+    state.settings.auto_save = false;
+    state.document = Some(Document::Roll(project.clone()));
+    state.navigate(Destination::RollGrid);
+    assert_eq!(rendered_thumbnails(&state), sources.len());
+
+    // Without the files, only the shared inputs can give the thumbnails.
+    for source in &sources {
+        std::fs::remove_file(source).unwrap();
+    }
+    roll_mut(&mut state).frames[0].overrides.exposure = Some(0.5);
+    let mode = state.settings.gpu;
+    let _ = state.update(Message::GpuSelected(mode, Backend::Cpu, None));
+    assert_eq!(rendered_thumbnails(&state), sources.len());
+
+    state.stale.insert(0, 1);
+    let _ = state.update(Message::RollGrid(roll_grid::Message::CloseRoll));
+    assert_eq!(state.destination(), Destination::Welcome);
+    assert_eq!(rendered_thumbnails(&state), 0);
+    assert!(state.stale.is_empty(), "no late render fills the cache");
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
