@@ -557,7 +557,7 @@ Plan: [inverso-film-engine-plan.md](inverso-film-engine-plan.md). Order: M13-01 
   | 100 MP | 82 s (CPU) | 7.2 s | not possible | 3.4 GB | 0.07 s |
 
   Time from Ctrl-C to the end of `inverso-cli print`: 0.11–0.44 s at 45 MP, and 0.15–0.30 s at 99 MP during the work of the GPU. A cancel during the decoding of the 99 MP TIFF took 0.71 s. No file is written. The user checked a 45 MP export in the app: the window stays usable, and "Cancel" works.
-- [ ] [M13-06 Final release 1.2.0](prompts/m13-film-engine/06-final-release.md) — in progress: the version is `1.2.0-beta.2` (D-274). M14 is done (D-277), there is no third beta (D-285), and the local checks after M14 pass (2026-12-30): 1119 tests with `INVERSO_REQUIRE_GPU=1`, the notices, and the script self-tests. The detection metrics are the same as D-137. The defect metrics are identical for `v1.2.0-beta.2` and for the program after M14, and all targets pass. The B&W values are the same as D-209, but the C-41 values are not (precision 0.88, dust 0.92, hair 0.86, scratch 0.83, false lines per MP 3.18). The probable cause is the project file of the xtra400 roll, which the C-41 tiles use: it was saved again on 2026-12-30. This is not proven. Open: the CI run on the M14 commits, the tests of the user, then the version `1.2.0`.
+- [x] [M13-06 Final release 1.2.0](prompts/m13-film-engine/06-final-release.md) — the version is `1.2.0`. M14 is done (D-277), there is no third beta (D-285), and the local checks after M14 pass (2026-12-30): 1119 tests with `INVERSO_REQUIRE_GPU=1`, the notices, and the script self-tests. The detection metrics are the same as D-137. The defect metrics are identical for `v1.2.0-beta.2` and for the program after M14, and all targets pass. The B&W values are the same as D-209, but the C-41 values are not (precision 0.88, dust 0.92, hair 0.86, scratch 0.83, false lines per MP 3.18). The probable cause is the project file of the xtra400 roll, which the C-41 tiles use: it was saved again on 2026-12-30. This is not proven. Open: the CI run on the M14 commits, and the tests in "Open items".
 
 ### M14 — Optimization and cleanup
 
@@ -583,6 +583,7 @@ These prompts come before M13-06 (D-277). They are independent, except where "De
 
 ## Open items
 
+- Tests of 1.2.0 after `v1.2.0-beta.2` (from M13-06): no result of the user is recorded for the final packages. The list: GPU export, cancel, a large photo, the GPU setting on "Off", the effects switch, the thumbnails after an edit, a roll export, and the start screen.
 - Digital prints on Windows and macOS (from M12-01 to M13-04): no result of a test there is recorded.
 - GPU time limit on Windows (from D-267): since M13-05, no part of the work is longer than 0.07 s on the GTX 1650 Max-Q. A test on Windows with a slow GPU is not done.
 - Digital prints, checks that are not done: a photo in tungsten light with the "as shot" white balance (M12-02), and "Preview effects" on a screen with a scale factor above 1 (M12-10).

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-30
+
 Digital prints: a second work area that simulates a film and a paper for the
 photos of your digital camera. The app also shows changes faster and opens
 faster.
@@ -519,7 +521,8 @@ Packages are not signed. On macOS they are ad-hoc signed only.
 - File drag and drop does not work on native Wayland.
 - Only C-41 color negatives in 35 mm format.
 
-[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v1.2.0-beta.2...HEAD
+[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/MedaiP90/Inverso/compare/v1.1.0...v1.2.0
 [1.2.0-beta.2]: https://github.com/MedaiP90/Inverso/compare/v1.2.0-beta.1...v1.2.0-beta.2
 [1.2.0-beta.1]: https://github.com/MedaiP90/Inverso/compare/v1.1.0...v1.2.0-beta.1
 [1.1.0]: https://github.com/MedaiP90/Inverso/compare/v1.0.0...v1.1.0

@@ -1838,7 +1838,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-annotate"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1851,7 +1851,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-app"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "iced",
@@ -1872,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-cli"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1891,7 +1891,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-core"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "rayon",
  "serde",
@@ -1901,7 +1901,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-detect"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "image",
  "inverso-core",
@@ -1912,7 +1912,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-engine"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "directories",
  "inverso-core",
@@ -1949,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-gpu"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "bytemuck",
  "inverso-core",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-io"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "image",
  "inverso-core",
@@ -1983,7 +1983,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-make-proxies"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1998,7 +1998,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-metrics"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2015,7 +2015,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-print"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "inverso-core",
  "inverso-film-engine",
@@ -2025,7 +2025,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-project"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "inverso-core",
  "inverso-detect",
@@ -2036,7 +2036,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-retouch"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "inverso-core",
  "rayon",
@@ -2044,7 +2044,7 @@ dependencies = [
 
 [[package]]
 name = "inverso-testdata"
-version = "1.2.0-beta.2"
+version = "1.2.0"
 dependencies = [
  "image",
  "inverso-core",
