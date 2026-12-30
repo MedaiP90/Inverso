@@ -110,7 +110,7 @@ impl Printer {
     /// Prints `photo` and returns the picture with encoded values in 0.0–1.0.
     ///
     /// `auto_exposure` is the result of [`auto_exposure`](crate::auto_exposure)
-    /// in stops. A photo of 24 megapixels needs about 3 GB of memory.
+    /// in stops. A photo of 24 megapixels needs about 2.4 GB of memory.
     ///
     /// # Errors
     ///

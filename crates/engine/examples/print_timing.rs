@@ -3,6 +3,9 @@
 //!
 //! `RUST_LOG=inverso=debug cargo run --release -p inverso-engine --example
 //! print_timing -- <photo>` also logs the steps of the film simulation.
+//!
+//! `cpu` or `gpu` after the photo runs only that part, for example to measure the
+//! peak memory of a print on the CPU.
 
 use std::error::Error;
 use std::path::Path;
@@ -23,9 +26,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         .with_env_filter(EnvFilter::from_default_env())
         .init();
     let Some(path) = std::env::args_os().nth(1) else {
-        return Err("usage: print_timing <photo>".into());
+        return Err("usage: print_timing <photo> [cpu|gpu]".into());
     };
-    for (name, mode) in [("GPU", GpuMode::On), ("CPU", GpuMode::Off)] {
+    let parts: &[(&str, GpuMode)] = match std::env::args().nth(2).as_deref() {
+        None => &[("GPU", GpuMode::On), ("CPU", GpuMode::Off)],
+        Some("cpu") => &[("CPU", GpuMode::Off)],
+        Some("gpu") => &[("GPU", GpuMode::On)],
+        Some(part) => return Err(format!("unknown part: {part}").into()),
+    };
+    for &(name, mode) in parts {
         let (backend, notice) = Backend::select(mode);
         if let Some(notice) = notice {
             return Err(notice.text().into());

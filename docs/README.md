@@ -310,6 +310,7 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-280 | Setting row of the export dialog (user choice, M14-06): it keeps its own width, spacing, and text size. Only the rows of the roll settings and the metadata form are merged. | — |
 | D-281 | Code that only tests or the demo use (user choice, M14-07): `widgets_demo.rs` is deleted, and test hooks are not in a normal build. Changes the rule of M8b-01, which kept them public. | — |
 | D-282 | Thumbnail cache (M14-01). The engine keeps the conversion input of each thumbnail, at most one for each image: `ThumbnailCache` for a roll, shared by the engines that the app makes, and a field of `SessionEngine` for a session. A roll entry has the key of the frame cache (D-181); a session entry has the file version, the crop, the rotation, and the size. A change of any other setting runs only the conversion. The app drops the inputs when the roll or the session closes, or before another one loads. A scan of an open roll that changes on disk is not read again until the roll opens again; a changed photo of a session is. After an analysis, the first edit of a frame still decodes it, because the analysis makes its thumbnails from its own copies. Measured (`examples/thumbnail_timing.rs`, 320 px, release build, same computer as D-182), render after an exposure change, before → after: 12-frame xtra400 roll CPU 7.8 s → 0.03 s, GPU 7.7–8.3 s → 0.03 s; 18 ORF photos of 12 MP 4.4–4.7 s → 0.08 s. The first render does not change (roll 7.6–9.0 s, session 4.5–4.9 s; the old and the new code take the same time in alternate runs). Memory of the images: 10.0 MB for the roll and 16.6 MB for the session, 0.8–0.9 MB for each image (limit: D-278). | 4.2 |
+| D-283 | Memory of a digital print and of a photo on screen (M14-02). On the CPU, each stage of the film simulation takes its input by value and frees it after the last use. The peak is in the grain step, before and after the change: it works on the three channels at the same time, and the source image, the film exposure, and the film density were still in memory. Changes the values of D-259: a print needs about 100 bytes for each pixel (before: about 140), so 100 megapixels need about 10 GB (measured: 2.4 GB at 24 MP and 4.8 GB at 50 MP; 100 MP is calculated). The limits of 100 and 50 megapixels do not change. The input of an uncropped photo at full size shares its pixels with the decoded photo (`Arc<LinearImage>` in `ConversionInput`); the rolls move their image into it, without a copy. | film engine plan 3 |
 
 ## Progress
 
@@ -561,7 +562,17 @@ Plan: [inverso-film-engine-plan.md](inverso-film-engine-plan.md). Order: M13-01 
 These prompts come before M13-06 (D-277). They are independent, except where "Depends on" names another one. M14-01 has the most value for the user.
 
 - [x] [M14-01 Thumbnails without a new decode](prompts/m14-optimization-cleanup/01-thumbnail-input-cache.md) — the engine keeps the conversion input of each thumbnail (D-282). Render after an exposure change: 12-frame roll 7.8 → 0.03 s, 18 photos 4.5 → 0.08 s. Open: the first edit after an analysis still decodes the changed frames. Manual check in the app: the user confirmed that it works.
-- [ ] [M14-02 Less memory for digital prints](prompts/m14-optimization-cleanup/02-print-memory.md)
+- [x] [M14-02 Less memory for digital prints](prompts/m14-optimization-cleanup/02-print-memory.md) — each image of the CPU print is free after its last use, and an uncropped photo is in memory one time (D-283). The pixels of 16-bit TIFF prints on Portra 400, Velvia 100, and Double-X are identical before and after. The export dialog shows the new memory estimate. `print_timing <photo> cpu` runs only the CPU part. Open: the grain step still has the peak. Manual check in the app: the user confirmed that it works.
+
+  24 MP part of a Fujifilm X-T4 RAF, Portra 400, all effects, release build, Intel Core i7-10710U, range of 3 runs. The last two rows are the full photo (6384 × 4182, no crop) in the print view, after the view that fits the window.
+
+  | Value | Before | After |
+  |---|---|---|
+  | Peak memory of a CPU print | 3.23 GB | 2.37 GB |
+  | Input matrix, film simulation, and output curve | 14.4–15.1 s | 14.4–14.9 s |
+  | Total time | 16.8–17.3 s | 16.7–17.1 s |
+  | Memory with the full-size view | 0.77 GB | 0.45 GB |
+  | Time to make the full-size input | 45 ms | less than 0.1 ms |
 - [ ] [M14-03 Work queue for the frames](prompts/m14-optimization-cleanup/03-frame-work-queue.md)
 - [ ] [M14-04 Load the recent projects in the background](prompts/m14-optimization-cleanup/04-recent-projects-in-background.md)
 - [ ] [M14-05 One render queue for the two image views](prompts/m14-optimization-cleanup/05-shared-render-queue.md)

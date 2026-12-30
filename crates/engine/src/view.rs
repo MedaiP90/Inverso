@@ -22,7 +22,7 @@ impl ViewInput {
     /// dust fill, the resize, and the slide exposure gain. For a photo, they
     /// are the EXIF orientation, the crop, and the resize.
     pub fn image(&self) -> &LinearImage {
-        &self.0.frame.image
+        &self.0.image
     }
 
     /// Different for each input that the engine makes, so a viewer uploads
@@ -66,7 +66,7 @@ impl FrameView {
     ) -> Self {
         let (full_width, full_height) = turned_size(&input, quarter_turns);
         Self {
-            gpu_notice: input.frame.gpu_notice.clone(),
+            gpu_notice: input.gpu_notice.clone(),
             input: ViewInput(input),
             conversion,
             preview,
@@ -137,7 +137,7 @@ impl PrintView {
 
 /// The full size of the view of `input` after the turn.
 fn turned_size(input: &ConversionInput, quarter_turns: u8) -> (usize, usize) {
-    let (width, height) = (input.frame.full_width, input.frame.full_height);
+    let (width, height) = (input.full_width, input.full_height);
     if quarter_turns % 2 == 1 {
         (height, width)
     } else {

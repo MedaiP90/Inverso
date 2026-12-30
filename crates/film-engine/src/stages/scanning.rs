@@ -95,7 +95,7 @@ pub struct ScanInputs<'a> {
 }
 
 /// Scan a developed film or print.
-pub fn scan(density_cmy: &ImageBuf, inputs: &ScanInputs<'_>) -> ImageBuf {
+pub fn scan(density_cmy: ImageBuf, inputs: &ScanInputs<'_>) -> ImageBuf {
     let ScanInputs {
         profile,
         params,
@@ -120,7 +120,9 @@ pub fn scan(density_cmy: &ImageBuf, inputs: &ScanInputs<'_>) -> ImageBuf {
         xyz_to_rgb: &output_color_space.xyz_to_rgb(),
     };
 
-    let mut rgb = density_to_rgb(density_cmy, &spectral_scan, inputs);
+    let mut rgb = density_to_rgb(&density_cmy, &spectral_scan, inputs);
+    // The glare, the blur, and the sharpening need memory for more images.
+    drop(density_cmy);
     // A direct film scan gets no glare, as in Python.
     let glare = &params.print_render.glare;
     if !params.io.scan_film && glare.active && glare.percent > 0.0 {

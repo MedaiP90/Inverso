@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use inverso_core::{
-    CameraImage, CropGeometry, LinearImage, NormRect, PrintSettings, crop_rotate, downscale, orient,
+    CameraImage, CropGeometry, LinearImage, Matrix3, NormRect, PrintSettings, crop_rotate,
+    downscale, orient,
 };
 use inverso_io::{ExportOptions, WhiteBalance};
 use inverso_print::{
@@ -26,18 +27,18 @@ use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::file_name::{FileNameValues, unique_names};
 use crate::frame_cache::ConversionInput;
 use crate::params::FULL_SCAN;
-use crate::pipeline::{RenderSize, Rendered};
+use crate::pipeline::RenderSize;
 use crate::print_part::{EffectsView, PrintPart};
 use crate::thumbnail_cache::InputCache;
 use crate::view::PrintView;
 
 /// Largest print that the export makes, in pixels after the crop. A print needs
-/// about 140 bytes for each pixel, so this one needs about 14 GB.
+/// about 100 bytes for each pixel, so this one needs about 10 GB.
 ///
 /// shortcut: a fixed limit does not know the memory of the computer; compare with
 /// the free memory if exports fail on small computers.
 pub const MAX_PRINT_PIXELS: usize = 100_000_000;
-/// A print with more pixels than this one needs more than 7 GB of memory. The app
+/// A print with more pixels than this one needs about 5 GB of memory or more. The app
 /// shows a warning.
 pub const LARGE_PRINT_PIXELS: usize = 50_000_000;
 
@@ -184,10 +185,10 @@ impl SessionEngine {
             (
                 current.input(&photo.geometry, RenderSize::Full),
                 current.photo.auto_exposure,
-                long_side(&current.photo.image.image),
+                long_side(&current.photo.image),
             )
         })?;
-        let image = &input.frame.image;
+        let image = &input.image;
         let size = (image.width(), image.height());
         let (mirror, quarter_turns) = orientation(&photo.geometry);
         let print_size = if quarter_turns % 2 == 1 {
@@ -357,7 +358,7 @@ impl SessionEngine {
     /// writes the files.
     ///
     /// One photo is in work at a time, because a photo of 24 megapixels needs
-    /// about 3 GB of memory. A photo that fails does not stop the others. The
+    /// about 2.4 GB of memory. A photo that fails does not stop the others. The
     /// function checks `cancel` before each photo and between its steps, and a print
     /// on the GPU stops in the middle; a photo that is not complete then gives no
     /// file. A photo with more than
@@ -539,7 +540,9 @@ impl PhotoOnScreen {
 /// orientation says.
 #[derive(Debug)]
 struct Photo {
-    image: CameraImage,
+    /// Shared with the input of an uncropped view at full size.
+    image: Arc<LinearImage>,
+    camera_to_xyz: Matrix3,
     /// Measured on the full photo, so a crop does not change the brightness.
     auto_exposure: f32,
 }
@@ -560,32 +563,20 @@ impl Photo {
         };
         let auto_exposure = measurements.of(path, &image)?;
         Ok(Self {
-            image,
+            image: Arc::new(image.image),
+            camera_to_xyz: image.camera_to_xyz,
             auto_exposure,
         })
     }
 
     fn view_input(&self, geometry: &PhotoGeometry, size: RenderSize) -> ConversionInput {
-        let CameraImage {
-            image,
-            camera_to_xyz,
-        } = &self.image;
-        let cropped = crop(image, geometry);
-        let source = cropped.as_ref().unwrap_or(image);
-        let (full_width, full_height) = (source.width(), source.height());
+        let source = crop(&self.image, geometry).map_or_else(|| Arc::clone(&self.image), Arc::new);
+        let full_size = (source.width(), source.height());
         let image = match size {
-            RenderSize::Full => cropped.unwrap_or_else(|| image.clone()),
-            RenderSize::LongSide(long_side) => downscale(source, long_side),
+            RenderSize::Full => source,
+            RenderSize::LongSide(long_side) => Arc::new(downscale(&source, long_side)),
         };
-        let rendered = Rendered {
-            image,
-            full_width,
-            full_height,
-            dust: None,
-            gpu_notice: None,
-        };
-        // The exposure of a photo is in its matrix, so the input has no gain.
-        ConversionInput::new(rendered, 1.0, *camera_to_xyz)
+        ConversionInput::of_photo(image, full_size, self.camera_to_xyz)
     }
 }
 
@@ -658,14 +649,13 @@ impl PhotoExport<'_> {
     ) -> Result<Outcome, FrameError> {
         let start = Instant::now();
         let Photo {
-            image: CameraImage {
-                image,
-                camera_to_xyz,
-            },
+            image,
+            camera_to_xyz,
             auto_exposure,
         } = Photo::load(&photo.path, self.measurements)?;
         let full_long_side = long_side(&image);
-        let image = crop(&image, &photo.geometry).unwrap_or(image);
+        // No view shares the pixels of this photo, so this makes no copy.
+        let image = crop(&image, &photo.geometry).unwrap_or_else(|| Arc::unwrap_or_clone(image));
         check_print_pixels(image.width() * image.height())?;
         let film_part = long_side(&image) as f32 / full_long_side as f32;
         if self.is_cancelled() {
@@ -909,6 +899,35 @@ mod tests {
         });
 
         assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn an_uncropped_full_size_input_shares_the_pixels_of_the_photo() {
+        let (_, file) = photo_file("shared-pixels");
+        let mut current = PhotoOnScreen::load(&file, &PhotoMeasurements::default()).unwrap();
+
+        let input = current.input(&PhotoGeometry::default(), RenderSize::Full);
+
+        assert!(Arc::ptr_eq(&input.image, &current.photo.image));
+    }
+
+    #[test]
+    fn a_new_crop_needs_no_new_decode() {
+        let (_, file) = photo_file("crop-decode");
+        let mut current = PhotoOnScreen::load(&file, &PhotoMeasurements::default()).unwrap();
+        current.input(&PhotoGeometry::default(), RenderSize::Full);
+        let cropped = PhotoGeometry {
+            crop: Some(NormRect {
+                width: 0.5,
+                ..FULL_SCAN
+            }),
+            ..PhotoGeometry::default()
+        };
+
+        let input = current.input(&cropped, RenderSize::Full);
+
+        assert_eq!((input.image.width(), input.image.height()), (12, 16));
+        assert_eq!(crate::decode_log::count(&file), 1);
     }
 
     #[test]

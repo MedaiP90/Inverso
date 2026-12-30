@@ -621,7 +621,7 @@ impl<'a> Pipeline<'a> {
         let process = Process::of(self.roll);
         let (params, conversion) = self.conversion(frame, input, histogram);
         let (image, convert_notice) = self.backend.run(
-            &input.frame.image,
+            &input.image,
             |gpu, image| {
                 gpu.run(&FrameJob {
                     image: input
@@ -646,10 +646,10 @@ impl<'a> Pipeline<'a> {
         );
         let rendered = Rendered {
             image,
-            full_width: input.frame.full_width,
-            full_height: input.frame.full_height,
+            full_width: input.full_width,
+            full_height: input.full_height,
             dust: self.oriented_dust(frame, input),
-            gpu_notice: input.frame.gpu_notice.clone().or(convert_notice),
+            gpu_notice: input.gpu_notice.clone().or(convert_notice),
         };
         rendered.oriented(self.roll, frame)
     }
@@ -704,7 +704,7 @@ impl<'a> Pipeline<'a> {
             let scan = self.decoded_scan(frame)?;
             let mut input = self.conversion_input(frame, scan, size, progress)?;
             if upload {
-                input.gpu = self.upload(&input.frame.image);
+                input.gpu = self.upload(&input.image);
             }
             Ok(input)
         })
@@ -721,7 +721,7 @@ impl<'a> Pipeline<'a> {
     ) -> (NegativeParams, Conversion) {
         let process = Process::of(self.roll);
         let camera_to_xyz = input.camera_to_xyz;
-        let params = self.frame_params(frame, input.gain, Some(&input.frame.image));
+        let params = self.frame_params(frame, input.gain, Some(&input.image));
         if let Some(histogram) = histogram {
             let image = input.histogram_image();
             histogram.add(&process.end_point_values(image, &params.film_base, camera_to_xyz));
@@ -739,7 +739,7 @@ impl<'a> Pipeline<'a> {
     /// cached input keeps the spots of the orientation it was made with.
     fn oriented_dust(&self, frame: &Frame, input: &ConversionInput) -> Option<DustSpots> {
         let effective = effective_params(self.roll, frame);
-        input.frame.dust.clone().map(|dust| {
+        input.dust.clone().map(|dust| {
             dust.with_orientation(effective.mirror, effective.orientation.quarter_turns())
         })
     }

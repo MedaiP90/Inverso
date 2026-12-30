@@ -66,7 +66,7 @@ impl<K: PartialEq> InputCache<K> {
 }
 
 fn image_bytes(input: &ConversionInput) -> usize {
-    size_of_val(input.frame.image.data())
+    size_of_val(input.image.data())
 }
 
 #[cfg(test)]

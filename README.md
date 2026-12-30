@@ -240,7 +240,7 @@ The export options of `convert` work here too, for example `--preset`, `--file-f
 
 The exported file keeps the camera, lens, date, exposure, author, copyright, and description of the photo. The description also names the simulated film and paper. The GPS position is left out, so that a published photo does not show a private place.
 
-The command prints one photo at a time. The largest print has 100 megapixels, which need about 14 GB of memory on the CPU. [Time and memory](#time-and-memory-of-a-digital-print) has more values.
+The command prints one photo at a time. The largest print has 100 megapixels, which need about 10 GB of memory on the CPU. [Time and memory](#time-and-memory-of-a-digital-print) has more values.
 
 With `--gpu auto` or `--gpu on`, the GPU makes the print. If the photo is too large for the GPU, the CPU makes it. The grain and the glare are random. They have the same strength on the GPU and on the CPU, but another pattern. Thus the same photo can have a different grain pattern on another computer. Use `--gpu off` to always get the pattern of the CPU.
 
@@ -280,7 +280,7 @@ Export of a RAW photo with 24 megapixels as JPEG, with all effects, on a laptop 
 
 | GPU processing | Time | Memory |
 |---|---|---|
-| Off | 18 to 19 s | 3.1 GB |
+| Off | 17 to 19 s | 2.4 GB |
 | Auto or On | 4 s | 0.8 GB of GPU memory, and the memory for the photo |
 
 ## Report a bug
