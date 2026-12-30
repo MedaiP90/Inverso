@@ -275,7 +275,7 @@ impl Pipeline {
     }
 
     /// Scan the developed film or print.
-    fn scan(&self, density_cmy: &ImageBuf) -> ImageBuf {
+    fn scan(&self, density_cmy: ImageBuf) -> ImageBuf {
         let inputs = stages::scanning::ScanInputs {
             profile: scanned_profile(&self.film, &self.print, &self.params),
             params: &self.params,
@@ -286,11 +286,12 @@ impl Pipeline {
         stages::scanning::scan(density_cmy, &inputs)
     }
 
-    /// Run the pipeline on the CPU.
+    /// Run the pipeline on the CPU. Each stage takes its input by value and frees
+    /// it after the last use, because an image needs 12 bytes for each pixel.
     pub fn process(&self, image: ImageBuf) -> ImageBuf {
         tracing::info!("pipeline: start");
         let log_raw = stages::filming::expose(
-            &image,
+            image,
             &stages::filming::ExposeInputs {
                 params: &self.params,
                 tc_lut: &self.tc_lut,
@@ -298,16 +299,16 @@ impl Pipeline {
                 input_color_space: self.input_color_space,
             },
         );
-        let filmed = stages::filming::develop(&log_raw, &self.film, &self.params);
+        let filmed = stages::filming::develop(log_raw, &self.film, &self.params);
         tracing::info!("pipeline: filming complete");
 
         if self.params.io.scan_film {
-            let result = self.scan(&filmed);
+            let result = self.scan(filmed);
             tracing::info!("pipeline: scanning complete (film scan)");
             result
         } else {
             let printed = stages::printing::process_with_calibration(
-                &filmed,
+                filmed,
                 &stages::printing::PrintInputs {
                     film: &self.film,
                     print: &self.print,
@@ -317,7 +318,7 @@ impl Pipeline {
                 },
             );
             tracing::info!("pipeline: printing complete");
-            let result = self.scan(&printed);
+            let result = self.scan(printed);
             tracing::info!("pipeline: scanning complete");
             result
         }
@@ -410,7 +411,7 @@ mod tests {
         for profile in all_profiles() {
             let info = &profile.info;
             find_illuminant(&info.viewing_illuminant).unwrap();
-            if profile.is_filming() {
+            if info.stage == "filming" {
                 find_illuminant(&info.reference_illuminant).unwrap();
             } else {
                 enlarger::find_enlarger_illuminant(&info.reference_illuminant).unwrap();
@@ -517,7 +518,7 @@ mod tests {
     #[test]
     fn mid_gray_stays_neutral_on_each_color_film() {
         for film in all_profiles() {
-            if !(film.is_filming() && film.is_color()) {
+            if !(film.info.stage == "filming" && film.info.channel_model == "color") {
                 continue;
             }
             let stock = film.info.stock.clone().unwrap();

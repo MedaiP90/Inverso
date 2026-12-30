@@ -43,11 +43,11 @@ pub(crate) fn runtime_params(
     params.settings.use_scanner_lut = true;
     params.settings.lut_resolution = TABLE_POINTS;
     match output.effects {
-        Effects::All => {
+        Effects::All if settings.effects => {
             set_effect_amounts(&mut params, settings);
             scale_pixel_effects(&mut params, output.photo_scale);
         }
-        Effects::ColorsOnly => remove_effects(&mut params),
+        Effects::All | Effects::ColorsOnly => remove_effects(&mut params),
     }
     Ok(params)
 }
@@ -139,6 +139,21 @@ mod tests {
             (halation.halation_amount, halation.scatter_amount),
             (2.0, 1.0)
         );
+    }
+
+    #[test]
+    fn settings_without_effects_print_only_the_colors() {
+        let settings = PrintSettings {
+            effects: false,
+            ..PrintSettings::default()
+        };
+        let colors_only = PrintOutput {
+            effects: Effects::ColorsOnly,
+            ..PrintOutput::default()
+        };
+        let expected = runtime_params(&settings, OutputPath::DirectScan, &colors_only).unwrap();
+
+        assert_eq!(format!("{:?}", params(&settings)), format!("{expected:?}"));
     }
 
     #[test]

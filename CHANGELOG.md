@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-30
+
+Digital prints: a second work area that simulates a film and a paper for the
+photos of your digital camera. The app also shows changes faster and opens
+faster.
+
+### Added
+
+- "Print digital photos…" on the start screen: import RAW, DNG, TIFF, JPEG, or
+  PNG files, and select one of 22 films and 9 papers. The app recommends a
+  paper for each film.
+- Exposure, white balance, print exposure, color filters, crop, rotation,
+  grain, and halation, for all photos of a session or for one photo.
+- Export of the prints as TIFF, PNG, or JPEG in sRGB, Display P3, or Adobe RGB,
+  with the camera data of the photo and without its GPS position.
+- GPU processing for digital prints. If the GPU cannot print a photo, the CPU
+  prints it.
+- The command `inverso-cli print` for digital prints without the app.
+
+### Changed
+
+- The summary of an export shows a message if the GPU failed and the CPU did
+  the work, also for film rolls.
+- The packages contain the film engine, which has the license GPL-3.0-only.
+  Thus the full app is under version 3.0 of the GPL only.
+
+### Removed
+
+- macOS packages for Intel Macs. The macOS app and the CLI are now for Apple
+  Silicon only.
+
+### Changes after 1.2.0-beta.2
+
+- "Film and paper effects" turns all effects of a digital print on or off, for
+  the session or for one photo. Without effects, the export has only the colors
+  of the film and the paper.
+- "Preview effects" stays on after a zoom, a pan, or a change of the window
+  size. The app renders the new visible area automatically.
+- After an edit, the thumbnails of a roll or a session change almost at once.
+  Before, the app decoded the original files again.
+- A digital print on the CPU needs less memory: about 2.4 GB for
+  24 megapixels, before 3.2 GB. The full-size view of a digital photo also
+  needs less memory.
+- The start screen opens at once, also when a recent project is on a slow or
+  missing network drive. Each project shows its details when they are ready.
+- The export of a roll starts the next frame as soon as one is complete.
+- After an error in the frame view, the app now continues with the next change
+  that you made.
+- On Linux, a new version of the D-Bus library corrects three security
+  problems.
+
 ## [1.2.0-beta.2] - 2026-12-27
 
 Better GPU processing for digital prints.
@@ -470,7 +521,8 @@ Packages are not signed. On macOS they are ad-hoc signed only.
 - File drag and drop does not work on native Wayland.
 - Only C-41 color negatives in 35 mm format.
 
-[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v1.2.0-beta.2...HEAD
+[Unreleased]: https://github.com/MedaiP90/Inverso/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/MedaiP90/Inverso/compare/v1.1.0...v1.2.0
 [1.2.0-beta.2]: https://github.com/MedaiP90/Inverso/compare/v1.2.0-beta.1...v1.2.0-beta.2
 [1.2.0-beta.1]: https://github.com/MedaiP90/Inverso/compare/v1.1.0...v1.2.0-beta.1
 [1.1.0]: https://github.com/MedaiP90/Inverso/compare/v1.0.0...v1.1.0

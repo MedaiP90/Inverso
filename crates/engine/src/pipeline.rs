@@ -28,6 +28,7 @@ use crate::frame_cache::{ConversionInput, FrameCache, InputKey};
 use crate::params::{
     FULL_SCAN, effective_params, frame_curve, frame_end_points, fringe_correction,
 };
+use crate::thumbnail_cache::InputCache;
 use crate::view::FrameView;
 
 /// Size of a rendered image.
@@ -378,12 +379,6 @@ pub(crate) fn convert(
         .render(&normalized, curve)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// The number of scan decodes on this thread, for the tests of the frame cache.
-    pub(crate) static DECODES: Cell<usize> = const { Cell::new(0) };
-}
-
 /// The decoded scan of a frame, before the flat field.
 struct Scan {
     image: LinearImage,
@@ -534,6 +529,31 @@ impl<'a> Pipeline<'a> {
         Ok(self.convert_input(frame, &input, histogram))
     }
 
+    /// The thumbnail of the frame at `index`, with its conversion input from
+    /// `cache` if its settings did not change. It is made on the CPU, because
+    /// the GPU is slower for a small render; see [`Self::develop`].
+    pub fn thumbnail(
+        &self,
+        index: usize,
+        long_side: usize,
+        cache: &InputCache<InputKey>,
+    ) -> Result<LinearImage, EngineError> {
+        let frame = self.frame(index)?;
+        let size = RenderSize::LongSide(long_side);
+        let key = InputKey::of(self.roll, frame, &self.params, size);
+        let cpu = self.on_cpu();
+        let input = match cache.get(index, &key) {
+            Some(input) => input,
+            None => {
+                let scan = cpu.decoded_scan(frame)?;
+                let input = Arc::new(cpu.conversion_input(frame, scan, size, &|_| {})?);
+                cache.insert(index, key, Arc::clone(&input));
+                input
+            }
+        };
+        Ok(cpu.convert_input(frame, &input, None).image)
+    }
+
     /// The same conversion on the CPU backend.
     fn on_cpu(&self) -> Pipeline<'a> {
         static CPU: Backend = Backend::Cpu;
@@ -601,7 +621,7 @@ impl<'a> Pipeline<'a> {
         let process = Process::of(self.roll);
         let (params, conversion) = self.conversion(frame, input, histogram);
         let (image, convert_notice) = self.backend.run(
-            &input.frame.image,
+            &input.image,
             |gpu, image| {
                 gpu.run(&FrameJob {
                     image: input
@@ -626,10 +646,10 @@ impl<'a> Pipeline<'a> {
         );
         let rendered = Rendered {
             image,
-            full_width: input.frame.full_width,
-            full_height: input.frame.full_height,
+            full_width: input.full_width,
+            full_height: input.full_height,
             dust: self.oriented_dust(frame, input),
-            gpu_notice: input.frame.gpu_notice.clone().or(convert_notice),
+            gpu_notice: input.gpu_notice.clone().or(convert_notice),
         };
         rendered.oriented(self.roll, frame)
     }
@@ -684,7 +704,7 @@ impl<'a> Pipeline<'a> {
             let scan = self.decoded_scan(frame)?;
             let mut input = self.conversion_input(frame, scan, size, progress)?;
             if upload {
-                input.gpu = self.upload(&input.frame.image);
+                input.gpu = self.upload(&input.image);
             }
             Ok(input)
         })
@@ -701,7 +721,7 @@ impl<'a> Pipeline<'a> {
     ) -> (NegativeParams, Conversion) {
         let process = Process::of(self.roll);
         let camera_to_xyz = input.camera_to_xyz;
-        let params = self.frame_params(frame, input.gain, Some(&input.frame.image));
+        let params = self.frame_params(frame, input.gain, Some(&input.image));
         if let Some(histogram) = histogram {
             let image = input.histogram_image();
             histogram.add(&process.end_point_values(image, &params.film_base, camera_to_xyz));
@@ -719,7 +739,7 @@ impl<'a> Pipeline<'a> {
     /// cached input keeps the spots of the orientation it was made with.
     fn oriented_dust(&self, frame: &Frame, input: &ConversionInput) -> Option<DustSpots> {
         let effective = effective_params(self.roll, frame);
-        input.frame.dust.clone().map(|dust| {
+        input.dust.clone().map(|dust| {
             dust.with_orientation(effective.mirror, effective.orientation.quarter_turns())
         })
     }
@@ -817,7 +837,7 @@ impl<'a> Pipeline<'a> {
     /// Decodes the scan of `frame`.
     fn decoded_scan(&self, frame: &Frame) -> Result<Scan, FrameError> {
         #[cfg(test)]
-        DECODES.set(DECODES.get() + 1);
+        crate::decode_log::record(&frame.source);
         let decoded = inverso_io::decode(&frame.source)?;
         Ok(Scan {
             gain: exposure_gain(self.params.reference_exposure, decoded.source_info.exposure),

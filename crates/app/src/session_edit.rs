@@ -21,6 +21,7 @@ pub enum PrintValue {
     PrintExposure,
     FilterMagenta,
     FilterYellow,
+    Effects,
     Grain,
     Halation,
 }
@@ -44,6 +45,7 @@ impl PrintValue {
             Self::PrintExposure => taken.print_exposure = overrides.print_exposure.take(),
             Self::FilterMagenta => taken.filter_magenta = overrides.filter_magenta.take(),
             Self::FilterYellow => taken.filter_yellow = overrides.filter_yellow.take(),
+            Self::Effects => taken.effects = overrides.effects.take(),
             Self::Grain => taken.grain = overrides.grain.take(),
             Self::Halation => taken.halation = overrides.halation.take(),
         }
@@ -241,6 +243,7 @@ fn looks(session: &PrintSession) -> Vec<(PrintSettings, PhotoGeometry)> {
 fn visible_settings(session: &PrintSession, photo: &SessionPhoto) -> PrintSettings {
     let fixed = PrintSettings::default();
     let settings = PrintSettings {
+        effects: fixed.effects,
         grain: fixed.grain,
         halation: fixed.halation,
         ..session.effective_settings(photo).print
@@ -310,6 +313,7 @@ fn merged(overrides: &PrintOverrides, values: &PrintOverrides) -> PrintOverrides
         print_exposure: new.print_exposure.or(old.print_exposure),
         filter_magenta: new.filter_magenta.or(old.filter_magenta),
         filter_yellow: new.filter_yellow.or(old.filter_yellow),
+        effects: new.effects.or(old.effects),
         grain: new.grain.or(old.grain),
         halation: new.halation.or(old.halation),
     }
@@ -431,6 +435,7 @@ mod tests {
     fn values_that_no_thumbnail_shows_make_no_photo_stale() {
         let mut session = session();
         let effects = PrintOverrides {
+            effects: Some(false),
             grain: Some(0.0),
             halation: Some(2.0),
             ..PrintOverrides::default()

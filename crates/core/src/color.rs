@@ -104,9 +104,6 @@ pub const BRADFORD_D50_TO_D65: Matrix3 = Matrix3([
 /// D65 white point in XYZ, with Y = 1.
 pub const D65_WHITE: [f32; 3] = [0.950_47, 1.0, 1.088_83];
 
-/// D50 white point in XYZ, with Y = 1 (the ICC connection space white).
-pub const D50_WHITE: [f32; 3] = [0.964_22, 1.0, 0.825_21];
-
 /// Converts an sRGB-encoded value (0.0–1.0) to linear light.
 pub fn srgb_decode(encoded: f32) -> f32 {
     if encoded <= 0.040_45 {
@@ -153,6 +150,9 @@ pub fn acescct_decode(encoded: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D50 white point in XYZ, with Y = 1 (the ICC connection space white).
+    const D50_WHITE: [f32; 3] = [0.964_22, 1.0, 0.825_21];
 
     fn assert_close(got: [f32; 3], want: [f32; 3], tolerance: f32) {
         for (g, w) in got.iter().zip(want) {

@@ -45,7 +45,7 @@ const LARGE_IMAGES_HEIGHT: f32 = 66.0;
 /// Width of the image names in these lists.
 const NAME_WIDTH: f32 = 180.0;
 /// Measured memory of the print of one pixel.
-const PRINT_BYTES_PER_PIXEL: f64 = 140.0;
+const PRINT_BYTES_PER_PIXEL: f64 = 100.0;
 /// Time between two updates of the elapsed time.
 const TICK: Duration = Duration::from_secs(1);
 /// Name of the default output folder, next to the project file.
@@ -1216,7 +1216,7 @@ mod tests {
         );
         assert_eq!(
             large_image_text(LargeImage::Risky { pixels: 61_000_000 }),
-            "61.0 megapixels: the print needs about 9 GB of memory"
+            "61.0 megapixels: the print needs about 6 GB of memory"
         );
     }
 

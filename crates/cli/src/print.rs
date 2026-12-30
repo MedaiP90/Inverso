@@ -51,6 +51,7 @@ pub fn run(
         filter_yellow: args.filter_yellow,
         grain: args.grain,
         halation: args.halation,
+        ..PrintSettings::default()
     };
     let photos = input_files(&args.inputs, None, has_photo_extension)?;
     check_out_dir(&photos, &out)?;

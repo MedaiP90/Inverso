@@ -31,14 +31,16 @@ pub struct ExposeInputs<'a> {
 }
 
 /// Expose: convert RGB to the log10 of the film raw exposure.
-pub fn expose(image: &ImageBuf, inputs: &ExposeInputs<'_>) -> ImageBuf {
+pub fn expose(image: ImageBuf, inputs: &ExposeInputs<'_>) -> ImageBuf {
     let params = inputs.params;
     let raw = hanatos2025_rgb_to_raw(
-        image,
+        &image,
         inputs.tc_lut,
         inputs.input_color_space,
         inputs.front_illuminant,
     );
+    // The effects need memory for more images.
+    drop(image);
     let mut raw = apply_optical_effects(raw, params);
     to_log_exposure(&mut raw);
     raw
@@ -84,21 +86,23 @@ fn to_log_exposure(raw: &mut ImageBuf) {
 }
 
 /// Develop: log_raw → density_cmy via density curves + DIR couplers + grain.
-pub fn develop(log_raw: &ImageBuf, film: &Profile, params: &RuntimeParams) -> ImageBuf {
+pub fn develop(log_raw: ImageBuf, film: &Profile, params: &RuntimeParams) -> ImageBuf {
     let pix_um = pixel_size_um(params.camera.film_format_mm, log_raw.width, log_raw.height);
     // f64 chain for Python parity — curves are f64 in the profile JSON.
     // Filming.develop uses NORMALIZED curves (Python `develop` subtracts nanmin).
     let norm_curves = normalize_density_curves(&film.density_curves_f64());
-    let mut density_cmy = fast_interp_image_f64(log_raw, &film.log_exposure_f64(), &norm_curves);
+    let mut density_cmy = fast_interp_image_f64(&log_raw, &film.log_exposure_f64(), &norm_curves);
 
     if params.film_render.dir_couplers.active {
-        density_cmy = apply_dir_couplers(&density_cmy, log_raw, film, &params.film_render, pix_um);
+        density_cmy = apply_dir_couplers(&density_cmy, &log_raw, film, &params.film_render, pix_um);
     }
+    // The grain needs the most memory of all steps.
+    drop(log_raw);
 
     let grain = &params.film_render.grain;
     if grain.active {
         density_cmy = crate::model::grain::apply_grain_to_density(
-            &density_cmy,
+            density_cmy,
             pix_um,
             &grain.to_model(),
             max_density(&norm_curves),

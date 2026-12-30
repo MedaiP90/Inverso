@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use inverso_core::{
-    CameraImage, CropGeometry, LinearImage, NormRect, PrintSettings, crop_rotate, downscale, orient,
+    CameraImage, CropGeometry, LinearImage, Matrix3, NormRect, PrintSettings, crop_rotate,
+    downscale, orient,
 };
 use inverso_io::{ExportOptions, WhiteBalance};
 use inverso_print::{
@@ -20,34 +21,36 @@ use inverso_project::{PhotoGeometry, PrintSession, SessionPhoto, SessionSettings
 
 use crate::backend::{Backend, GpuNotice, print_photo};
 use crate::engine::{
-    EngineOptions, ExportJob, ExportReport, Progress, Step, check_cancel, frame_format, run_frames,
+    EngineOptions, ExportJob, ExportReport, FrameQueue, Progress, Step, check_cancel, frame_format,
 };
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::file_name::{FileNameValues, unique_names};
 use crate::frame_cache::ConversionInput;
 use crate::params::FULL_SCAN;
-use crate::pipeline::{RenderSize, Rendered};
+use crate::pipeline::RenderSize;
 use crate::print_part::{EffectsView, PrintPart};
+use crate::thumbnail_cache::InputCache;
 use crate::view::PrintView;
 
 /// Largest print that the export makes, in pixels after the crop. A print needs
-/// about 140 bytes for each pixel, so this one needs about 14 GB.
+/// about 100 bytes for each pixel, so this one needs about 10 GB.
 ///
 /// shortcut: a fixed limit does not know the memory of the computer; compare with
 /// the free memory if exports fail on small computers.
 pub const MAX_PRINT_PIXELS: usize = 100_000_000;
-/// A print with more pixels than this one needs more than 7 GB of memory. The app
+/// A print with more pixels than this one needs about 5 GB of memory or more. The app
 /// shows a warning.
 pub const LARGE_PRINT_PIXELS: usize = 50_000_000;
 
 /// Runs the operations on a session. It keeps the decoded photo on screen, the
-/// last LUTs, and the exposure of each photo, so a new setting needs no new
-/// decode. Clones share them.
+/// last LUTs, the exposure of each photo, and the inputs of the thumbnails, so
+/// a new setting needs no new decode. Clones share them.
 #[derive(Clone, Debug, Default)]
 pub struct SessionEngine {
     measurements: PhotoMeasurements,
     luts: Arc<Mutex<LutCache>>,
     on_screen: Arc<Mutex<Option<PhotoOnScreen>>>,
+    thumbnails: Arc<InputCache<ThumbnailKey>>,
     /// Held during "Preview effects", and during each print of an export on the
     /// GPU. All clones share it, also on another backend, so the memory of only
     /// one such render is in use.
@@ -67,6 +70,12 @@ impl SessionEngine {
 
     pub fn backend(&self) -> &Backend {
         &self.backend
+    }
+
+    /// Drops the inputs of the thumbnails when the session closes. Clones that
+    /// still render keep the old inputs until they end.
+    pub fn release_thumbnails(&mut self) {
+        self.thumbnails = Arc::default();
     }
 
     /// An engine for a screen that shows one photo. It shares the exposures and
@@ -176,10 +185,10 @@ impl SessionEngine {
             (
                 current.input(&photo.geometry, RenderSize::Full),
                 current.photo.auto_exposure,
-                long_side(&current.photo.image.image),
+                long_side(&current.photo.image),
             )
         })?;
-        let image = &input.frame.image;
+        let image = &input.image;
         let size = (image.width(), image.height());
         let (mirror, quarter_turns) = orientation(&photo.geometry);
         let print_size = if quarter_turns % 2 == 1 {
@@ -256,6 +265,9 @@ impl SessionEngine {
     /// ready, so in no fixed order. A photo that fails does not stop the others. A
     /// photo does not start after `cancel` is set.
     ///
+    /// The engine keeps the input of each thumbnail, up to a memory limit. Only a
+    /// new crop, rotation, or size, or a file that changed, decodes a photo again.
+    ///
     /// # Errors
     ///
     /// Returns an error before the first photo if an index is out of range or if a
@@ -281,29 +293,54 @@ impl SessionEngine {
             let lut = cache.lut(&settings, LutSize::Draft)?;
             prints.insert(index, (photo, settings, lut));
         }
-        let max_parallel = EngineOptions::default().max_parallel_frames;
-        let results = run_frames(
-            max_parallel,
-            Step::Thumbnails,
-            photos,
-            &progress,
+        let results = FrameQueue {
+            max_parallel: EngineOptions::default().max_parallel_frames,
+            step: Step::Thumbnails,
+            indices: photos,
+            progress: &progress,
             cancel,
-            |index| {
-                let (photo, settings, lut) = &prints[&index];
-                let thumbnail = Photo::load(&photo.path, &self.measurements).map(|loaded| {
-                    let geometry = &photo.geometry;
-                    let input =
-                        Arc::new(loaded.view_input(geometry, RenderSize::LongSide(long_side)));
-                    print_view(input, loaded.auto_exposure, geometry, settings, lut.clone())
-                        .render()
-                });
-                on_photo(index, thumbnail);
-            },
-        );
+        }
+        .run(|index| {
+            let (photo, settings, lut) = &prints[&index];
+            let input = self.thumbnail_input(index, photo, long_side);
+            let thumbnail = input.map(|(input, auto_exposure)| {
+                print_view(input, auto_exposure, &photo.geometry, settings, lut.clone()).render()
+            });
+            on_photo(index, thumbnail);
+        });
         if results.len() < photos.len() {
             return Err(EngineError::Cancelled);
         }
         Ok(())
+    }
+
+    /// The input of the thumbnail of `photo`, at `index` in its session, and the
+    /// automatic exposure of the photo. Decodes the file only if the cache does
+    /// not have the input.
+    fn thumbnail_input(
+        &self,
+        index: usize,
+        photo: &SessionPhoto,
+        long_side: usize,
+    ) -> Result<(Arc<ConversionInput>, f32), FrameError> {
+        let geometry = &photo.geometry;
+        // Read before the decode: if the file changes during the decode, the
+        // next render finds another version and decodes again.
+        let key = ThumbnailKey {
+            file: file_version(&photo.path),
+            crop: geometry.crop,
+            rotation: geometry.rotation,
+            long_side,
+        };
+        if let Some(input) = self.thumbnails.get(index, &key)
+            && let Some(measured) = self.measurements.get(&key.file)
+        {
+            return Ok((input, measured.auto_exposure));
+        }
+        let loaded = Photo::load(&photo.path, &self.measurements)?;
+        let input = Arc::new(loaded.view_input(geometry, RenderSize::LongSide(long_side)));
+        self.thumbnails.insert(index, key, Arc::clone(&input));
+        Ok((input, loaded.auto_exposure))
     }
 
     /// The number of pixels that an export of `photo` prints, after its crop.
@@ -319,7 +356,7 @@ impl SessionEngine {
     /// writes the files.
     ///
     /// One photo is in work at a time, because a photo of 24 megapixels needs
-    /// about 3 GB of memory. A photo that fails does not stop the others. The
+    /// about 2.4 GB of memory. A photo that fails does not stop the others. The
     /// function checks `cancel` before each photo and between its steps, and a print
     /// on the GPU stops in the middle; a photo that is not complete then gives no
     /// file. A photo with more than
@@ -427,7 +464,7 @@ impl PhotoMeasurements {
     /// The exposure of `photo`, the full photo of the file at `path`.
     fn of(&self, path: &Path, photo: &CameraImage) -> Result<f32, FrameError> {
         let file = file_version(path);
-        if let Some(measured) = self.lock().get(&file) {
+        if let Some(measured) = self.get(&file) {
             return Ok(measured.auto_exposure);
         }
         // Measured without the lock, because the thumbnails call this from
@@ -444,13 +481,25 @@ impl PhotoMeasurements {
 
     /// The size of the photo in the file at `path`, if it was decoded before.
     fn size(&self, path: &Path) -> Option<(usize, usize)> {
-        let measured = self.lock().get(&file_version(path)).copied()?;
-        Some(measured.size)
+        Some(self.get(&file_version(path))?.size)
+    }
+
+    fn get(&self, file: &FileVersion) -> Option<Measurement> {
+        self.lock().get(file).copied()
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<FileVersion, Measurement>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Everything that changes the input of the thumbnail of a photo.
+#[derive(Debug, PartialEq)]
+struct ThumbnailKey {
+    file: FileVersion,
+    crop: Option<NormRect>,
+    rotation: f32,
+    long_side: usize,
 }
 
 /// A decoded photo and the input of its last view.
@@ -489,13 +538,17 @@ impl PhotoOnScreen {
 /// orientation says.
 #[derive(Debug)]
 struct Photo {
-    image: CameraImage,
+    /// Shared with the input of an uncropped view at full size.
+    image: Arc<LinearImage>,
+    camera_to_xyz: Matrix3,
     /// Measured on the full photo, so a crop does not change the brightness.
     auto_exposure: f32,
 }
 
 impl Photo {
     fn load(path: &Path, measurements: &PhotoMeasurements) -> Result<Self, FrameError> {
+        #[cfg(test)]
+        crate::decode_log::record(path);
         let frame = inverso_io::decode_photo(path, WhiteBalance::AsShot)?;
         let orientation = frame.orientation;
         let image = CameraImage {
@@ -508,32 +561,20 @@ impl Photo {
         };
         let auto_exposure = measurements.of(path, &image)?;
         Ok(Self {
-            image,
+            image: Arc::new(image.image),
+            camera_to_xyz: image.camera_to_xyz,
             auto_exposure,
         })
     }
 
     fn view_input(&self, geometry: &PhotoGeometry, size: RenderSize) -> ConversionInput {
-        let CameraImage {
-            image,
-            camera_to_xyz,
-        } = &self.image;
-        let cropped = crop(image, geometry);
-        let source = cropped.as_ref().unwrap_or(image);
-        let (full_width, full_height) = (source.width(), source.height());
+        let source = crop(&self.image, geometry).map_or_else(|| Arc::clone(&self.image), Arc::new);
+        let full_size = (source.width(), source.height());
         let image = match size {
-            RenderSize::Full => cropped.unwrap_or_else(|| image.clone()),
-            RenderSize::LongSide(long_side) => downscale(source, long_side),
+            RenderSize::Full => source,
+            RenderSize::LongSide(long_side) => Arc::new(downscale(&source, long_side)),
         };
-        let rendered = Rendered {
-            image,
-            full_width,
-            full_height,
-            dust: None,
-            gpu_notice: None,
-        };
-        // The exposure of a photo is in its matrix, so the input has no gain.
-        ConversionInput::new(rendered, 1.0, *camera_to_xyz)
+        ConversionInput::of_photo(image, full_size, self.camera_to_xyz)
     }
 }
 
@@ -606,14 +647,13 @@ impl PhotoExport<'_> {
     ) -> Result<Outcome, FrameError> {
         let start = Instant::now();
         let Photo {
-            image: CameraImage {
-                image,
-                camera_to_xyz,
-            },
+            image,
+            camera_to_xyz,
             auto_exposure,
         } = Photo::load(&photo.path, self.measurements)?;
         let full_long_side = long_side(&image);
-        let image = crop(&image, &photo.geometry).unwrap_or(image);
+        // No view shares the pixels of this photo, so this makes no copy.
+        let image = crop(&image, &photo.geometry).unwrap_or_else(|| Arc::unwrap_or_clone(image));
         check_print_pixels(image.width() * image.height())?;
         let film_part = long_side(&image) as f32 / full_long_side as f32;
         if self.is_cancelled() {
@@ -857,6 +897,35 @@ mod tests {
         });
 
         assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn an_uncropped_full_size_input_shares_the_pixels_of_the_photo() {
+        let (_, file) = photo_file("shared-pixels");
+        let mut current = PhotoOnScreen::load(&file, &PhotoMeasurements::default()).unwrap();
+
+        let input = current.input(&PhotoGeometry::default(), RenderSize::Full);
+
+        assert!(Arc::ptr_eq(&input.image, &current.photo.image));
+    }
+
+    #[test]
+    fn a_new_crop_needs_no_new_decode() {
+        let (_, file) = photo_file("crop-decode");
+        let mut current = PhotoOnScreen::load(&file, &PhotoMeasurements::default()).unwrap();
+        current.input(&PhotoGeometry::default(), RenderSize::Full);
+        let cropped = PhotoGeometry {
+            crop: Some(NormRect {
+                width: 0.5,
+                ..FULL_SCAN
+            }),
+            ..PhotoGeometry::default()
+        };
+
+        let input = current.input(&cropped, RenderSize::Full);
+
+        assert_eq!((input.image.width(), input.image.height()), (12, 16));
+        assert_eq!(crate::decode_log::count(&file), 1);
     }
 
     #[test]

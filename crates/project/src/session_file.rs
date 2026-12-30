@@ -208,6 +208,7 @@ mod tests {
                 print_exposure: 0.7,
                 filter_magenta: 12.0,
                 filter_yellow: -30.0,
+                effects: false,
                 grain: 0.4,
                 halation: 2.0,
             },
@@ -260,6 +261,7 @@ tint = 0.0
 print_exposure = 0.0
 filter_magenta = 0.0
 filter_yellow = 0.0
+effects = true
 grain = 1.0
 halation = 1.0
 film_format = "35mm"

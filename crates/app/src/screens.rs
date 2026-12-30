@@ -21,12 +21,14 @@ mod metadata_form;
 pub mod print_controls;
 mod print_note;
 mod print_table;
+mod render_queue;
 mod selection;
 mod viewer;
 
 use std::path::{Path, PathBuf};
 
 use iced::Task;
+use iced::futures::channel::oneshot;
 use inverso_engine::{ExportPresets, Film, PRINT_ENGINE, Paper, films, papers};
 use inverso_project::{
     FringeRemoval, LoadedSession, PrintEngine, PrintOverrides, PrintSession, ProjectError, Roll,
@@ -306,6 +308,18 @@ pub(crate) fn open_directory(folder: &Path) {
             tracing::warn!("cannot open the folder with {program}: {error}");
         }
     });
+}
+
+/// Runs `work` on its own thread, because blocking work must not stop the async
+/// executor of the window. The receiver gives the result, or an error if `work`
+/// panics.
+pub(crate) fn on_thread<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> oneshot::Receiver<T> {
+    let (sender, receiver) = oneshot::channel();
+    // The send fails only when nothing waits for the result.
+    std::thread::spawn(move || _ = sender.send(work()));
+    receiver
 }
 
 /// Error text with all its causes, for the error banner.

@@ -233,6 +233,8 @@ pub fn scan_spectral(density_cmy: &ImageBuf, scan: &SpectralScan<'_>) -> ImageBu
         3,
         Transpose::Ordinary,
     );
+    // Free 24 bytes for each pixel before the output image takes memory.
+    drop(xyz_flat);
 
     let mut rgb = ImageBuf::new(density_cmy.width, density_cmy.height);
     rgb.data

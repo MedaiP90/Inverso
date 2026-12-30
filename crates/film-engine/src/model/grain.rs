@@ -89,19 +89,28 @@ pub struct Grain {
 ///
 /// Port of Python `apply_grain_to_density`.
 pub fn apply_grain_to_density(
-    density_cmy: &ImageBuf,
+    density_cmy: ImageBuf,
     pixel_size_um: f32,
     grain: &Grain,
     density_max: [f64; 3],
 ) -> ImageBuf {
     let pixel_area_um2 = (pixel_size_um as f64) * (pixel_size_um as f64);
 
-    let channels: Vec<Vec<f32>> = (0..3)
+    let (width, height) = (density_cmy.width, density_cmy.height);
+
+    let densities: Vec<Vec<f32>> = (0..3)
         .into_par_iter()
-        .map(|ch| grain_channel(density_cmy, ch, pixel_area_um2, grain, density_max[ch]))
+        .map(|ch| density_cmy.extract_channel(ch))
+        .collect();
+    // The channels need the most memory of all steps of a print.
+    drop(density_cmy);
+    let channels: Vec<Vec<f32>> = densities
+        .into_par_iter()
+        .enumerate()
+        .map(|(ch, density)| grain_channel(density, ch, pixel_area_um2, grain, density_max[ch]))
         .collect();
 
-    let mut out = ImageBuf::new(density_cmy.width, density_cmy.height);
+    let mut out = ImageBuf::new(width, height);
     for (ch, channel) in channels.iter().enumerate() {
         out.write_channel(ch, channel);
     }
@@ -113,9 +122,9 @@ pub fn apply_grain_to_density(
     out
 }
 
-/// Grain of channel `ch`: the mean of the sub-layers.
+/// Grain of channel `ch` with the density `density`: the mean of the sub-layers.
 fn grain_channel(
-    density_cmy: &ImageBuf,
+    mut density: Vec<f32>,
     ch: usize,
     pixel_area_um2: f64,
     grain: &Grain,
@@ -129,10 +138,9 @@ fn grain_channel(
 
     // Add density_min to input (kept in f32 precision)
     let density_min = grain.density_min[ch] as f32;
-    let density: Vec<f32> = density_cmy
-        .pixels()
-        .map(|px| px[ch] + density_min)
-        .collect();
+    for value in &mut density {
+        *value += density_min;
+    }
 
     let mut grain_sum = vec![0.0f32; density.len()];
     for sub_layer in 0..grain.n_sub_layers {

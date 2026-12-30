@@ -69,8 +69,8 @@ impl State {
     /// stage of this photo. The crop edits need it.
     pub(super) fn full_size(&self) -> Option<Size> {
         let shown = self.shown.as_ref()?;
-        let is_crop =
-            shown.request.stage == Stage::Crop && shown.request.photo == self.wanted.photo;
+        let is_crop = shown.request.stage == Stage::Crop
+            && shown.request.photo == self.renders.wanted().photo;
         is_crop.then_some(shown.size)
     }
 
@@ -84,7 +84,7 @@ impl State {
             rotation: crop.angle_degrees,
             ..geometry.unwrap_or_default()
         };
-        SessionCommand::set_geometry(&self.session, self.wanted.photo, geometry)
+        SessionCommand::set_geometry(&self.session, self.renders.wanted().photo, geometry)
     }
 
     /// Turns the crop to `degrees`. Without a value, the field shows the current
@@ -157,7 +157,7 @@ impl State {
             text("Drag the crop. Shift: change the aspect lock. Alt: from the center.").size(12),
         ]
         .spacing(8);
-        if self.wanted.stage == Stage::Crop {
+        if self.renders.wanted().stage == Stage::Crop {
             return controls.into();
         }
         theme::locked(

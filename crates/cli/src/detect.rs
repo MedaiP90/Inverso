@@ -7,11 +7,11 @@ use std::path::Path;
 use anyhow::Context;
 use indicatif::ProgressBar;
 use inverso_engine::{
-    Engine, EngineOptions, FrameGeometry, Polarity, Progress, frame_format, has_supported_extension,
+    Engine, EngineOptions, FrameGeometry, Polarity, frame_format, has_supported_extension,
 };
 
 use crate::args::{DetectArgs, FilmTypeArg};
-use crate::convert::{Outcome, input_files};
+use crate::convert::{Outcome, input_files, show_progress};
 
 /// Runs the `detect` command: prints one line for each frame and writes
 /// the JSON result on request.
@@ -22,16 +22,12 @@ pub fn run(args: &DetectArgs, bar: &ProgressBar) -> anyhow::Result<Outcome> {
         FilmTypeArg::E6 => Polarity::Slide,
     };
     bar.set_message("detecting");
-    let show = |progress: Progress| {
-        bar.set_length(progress.total as u64);
-        bar.set_position(progress.done as u64);
-    };
     let detection = Engine::new(EngineOptions::default()).detect_roll(
         &sources,
         polarity,
         frame_format(args.format.film_format()),
         args.debug.as_deref(),
-        show,
+        show_progress(bar),
     )?;
     bar.finish_and_clear();
 

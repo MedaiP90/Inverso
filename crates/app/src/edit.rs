@@ -181,17 +181,7 @@ impl Command {
         frames: impl IntoIterator<Item = usize>,
         overrides: &FrameOverrides,
     ) -> Self {
-        let mut frames: Vec<usize> = frames.into_iter().collect();
-        frames.sort_unstable();
-        frames.dedup();
-        let changes = frames
-            .into_iter()
-            .map(|index| Change::Frame {
-                index,
-                overrides: overrides.clone(),
-            })
-            .collect();
-        Self { changes }
+        Self::change_frames(frames, |_| overrides.clone())
     }
 
     /// Gives each frame in `frames` the `copied` overrides of another
@@ -232,6 +222,15 @@ impl Command {
         frames: impl IntoIterator<Item = usize>,
         new: impl Fn(&FrameOverrides) -> FrameOverrides,
     ) -> Self {
+        Self::change_frames(frames, |index| new(&overrides_of(roll, index)))
+    }
+
+    /// Gives each frame in `frames` the overrides that `new` makes for its
+    /// index. An index that occurs more than once gets one change.
+    fn change_frames(
+        frames: impl IntoIterator<Item = usize>,
+        new: impl Fn(usize) -> FrameOverrides,
+    ) -> Self {
         let mut frames: Vec<usize> = frames.into_iter().collect();
         frames.sort_unstable();
         frames.dedup();
@@ -239,7 +238,7 @@ impl Command {
             .into_iter()
             .map(|index| Change::Frame {
                 index,
-                overrides: new(&overrides_of(roll, index)),
+                overrides: new(index),
             })
             .collect();
         Self { changes }

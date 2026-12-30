@@ -20,6 +20,51 @@ fn starts_on_welcome_screen() {
     assert_eq!(state().destination(), Destination::Welcome);
 }
 
+/// The start screen, also behind a dialog.
+fn start_screen(state: &State) -> &welcome::State {
+    match &state.screen {
+        Screen::Welcome(welcome)
+        | Screen::RollSettings(_, welcome)
+        | Screen::PrintImport(_, welcome) => welcome,
+        _ => panic!("expected the start screen"),
+    }
+}
+
+#[test]
+fn details_of_a_recent_project_reach_the_start_screen_behind_each_dialog() {
+    for open_dialog in [welcome::Message::NewRoll, welcome::Message::PrintPhotos] {
+        let file = PathBuf::from("/no/such/roll/inverso.toml");
+        let settings = Settings {
+            recent_projects: vec![file.clone()],
+            ..Settings::default()
+        };
+        let mut state = State::new(settings, None);
+        let _ = state.update(Message::Welcome(open_dialog));
+        assert_ne!(state.destination(), Destination::Welcome);
+        assert_eq!(start_screen(&state).loading_count(), 1);
+
+        let loaded = welcome::Message::DetailsLoaded(file, None);
+        let _ = state.update(Message::Welcome(loaded));
+        assert_eq!(start_screen(&state).loading_count(), 0);
+
+        let _ = state.navigate(Destination::Welcome);
+        assert_eq!(
+            start_screen(&state).loading_count(),
+            0,
+            "a closed dialog must not load the projects again"
+        );
+    }
+}
+
+#[test]
+fn a_closed_roll_loads_the_recent_projects_again() {
+    let mut state = state_with_roll(1);
+    state.settings.recent_projects = vec![PathBuf::from("/no/such/roll/inverso.toml")];
+    let load = state.navigate(Destination::Welcome);
+    assert_eq!(start_screen(&state).loading_count(), 1);
+    assert_eq!(load.units(), 1);
+}
+
 #[test]
 fn placeholder_screens_navigate_through_the_workflow() {
     let mut state = state();
@@ -74,7 +119,7 @@ fn placeholder_screens_navigate_through_the_workflow() {
     }
     assert!(state.project().is_some());
     assert!(state.thumbnail(0).is_some());
-    assert_eq!(state.frame_errors().len(), 1);
+    assert_eq!(state.frame_errors.len(), 1);
 }
 
 /// A state with an open roll of `frames` frames on the roll grid.
@@ -87,7 +132,7 @@ fn state_with_roll(frames: u32) -> State {
         roll: Roll::new(FilmType::C41, FilmFormat::Mm35, frames),
         file: PathBuf::from("/roll/roll.inverso.toml"),
     }));
-    state.navigate(Destination::RollGrid);
+    let _ = state.navigate(Destination::RollGrid);
     state
 }
 
@@ -120,6 +165,14 @@ fn frame_view_opens_the_frame_and_escape_goes_back() {
     };
     let _ = state.update(Message::FrameView(frame_view::Message::Keyboard(escape)));
     assert_eq!(state.destination(), Destination::RollGrid);
+}
+
+/// The open session, `None` also while a roll is open.
+fn open_session(state: &State) -> Option<&SessionProject> {
+    match &state.document {
+        Some(Document::Session(project)) => Some(project),
+        Some(Document::Roll(_)) | None => None,
+    }
 }
 
 fn grid(state: &State) -> &roll_grid::State {
@@ -394,7 +447,7 @@ fn gpu_selection_shows_its_message_and_drops_an_old_result() {
         Some(failed),
     ));
     assert_eq!(state.gpu_status(), "GPU failed");
-    assert_eq!(state.error(), Some("GPU failed"));
+    assert_eq!(state.error.as_deref(), Some("GPU failed"));
 }
 
 /// Skips itself without a usable GPU.
@@ -435,10 +488,10 @@ fn message_for_hidden_screen_is_ignored() {
 fn error_shows_banner_until_dismissed() {
     let mut state = state();
     let _ = state.perform(Action::Error("cannot decode".to_owned()));
-    assert_eq!(state.error(), Some("cannot decode"));
+    assert_eq!(state.error.as_deref(), Some("cannot decode"));
 
     let _ = state.update(Message::ErrorDismissed);
-    assert_eq!(state.error(), None);
+    assert_eq!(state.error, None);
 }
 
 #[test]
@@ -451,7 +504,7 @@ fn changed_settings_are_saved() {
         ..Settings::default()
     };
     let _ = state.perform(Action::SaveSettings(changed.clone()));
-    assert_eq!(state.settings(), &changed);
+    assert_eq!(state.settings, changed);
     assert_eq!(Settings::load(&path), changed);
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -507,16 +560,16 @@ fn saved_project_opens_with_the_same_roll() {
         project.file.clone(),
     ))));
 
-    assert_eq!(opened.error(), None);
+    assert_eq!(opened.error, None);
     assert_eq!(opened.project(), Some(&project));
     // An analyzed roll only renders its thumbnails.
     assert_eq!(opened.destination(), Destination::Analysis);
     assert_eq!(
-        opened.settings().recent_projects,
+        opened.settings.recent_projects,
         std::slice::from_ref(&project.file)
     );
     assert_eq!(
-        saved.settings().recent_projects,
+        saved.settings.recent_projects,
         std::slice::from_ref(&project.file)
     );
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
@@ -546,7 +599,7 @@ fn unsaved_state(name: &str) -> (State, Project) {
     let mut state = state();
     state.settings.auto_save = false;
     state.document = Some(Document::Roll(project.clone()));
-    state.navigate(Destination::RollGrid);
+    let _ = state.navigate(Destination::RollGrid);
     let _ = state.document_changed();
     (state, project)
 }
@@ -631,7 +684,7 @@ fn invalid_project_file_shows_an_error() {
 
     let _ = state.update(Message::FileDropped(project.file.clone()));
 
-    assert!(state.error().is_some());
+    assert!(state.error.is_some());
     assert_eq!(state.destination(), Destination::Welcome);
     assert!(state.project().is_none());
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
@@ -785,7 +838,7 @@ fn a_lens_measured_after_the_roll_closed_changes_nothing() {
     let _ = state.update(Message::LensMeasured(cancel, Ok(LENS_SHIFT)));
 
     assert_eq!(fringe_removal(&state), None);
-    assert_eq!(state.error(), None);
+    assert_eq!(state.error, None);
 }
 
 #[test]
@@ -820,7 +873,13 @@ fn a_failed_measurement_leaves_the_fringe_removal_off_and_shows_the_error() {
 
     assert_eq!(fringe_removal(&state), None);
     assert!(!grid(&state).is_measuring_lens());
-    assert!(state.error().unwrap().contains("no frame can be read"));
+    assert!(
+        state
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("no frame can be read")
+    );
 }
 
 /// A session of two photos in the folder of the test `name`, without a file.
@@ -871,7 +930,7 @@ fn imported_photos_show_in_the_session_grid_and_back_goes_to_the_welcome_screen(
 
     let _ = state.update(photos_loaded());
 
-    assert_eq!(state.session(), Some(&project));
+    assert_eq!(open_session(&state), Some(&project));
     assert!(state.project().is_none());
     let Screen::SessionGrid(grid) = &state.screen else {
         panic!("expected the session grid");
@@ -900,7 +959,7 @@ fn cancel_of_the_photo_load_keeps_the_photos_and_saves_nothing() {
         panic!("expected the import dialog");
     };
     assert_eq!(form.new_session(), Some(project.clone()));
-    assert!(state.session().is_none());
+    assert!(open_session(&state).is_none());
     assert!(!project.file.exists());
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
@@ -931,10 +990,10 @@ fn a_saved_session_opens_with_the_changes_of_two_photos() {
 
     let mut state = open_from_recent(&project);
 
-    assert_eq!(state.error(), None);
-    assert_eq!(state.session(), Some(&project));
+    assert_eq!(state.error, None);
+    assert_eq!(open_session(&state), Some(&project));
     assert_eq!(state.destination(), Destination::Analysis);
-    assert_eq!(state.settings().recent_projects, [project.file.clone()]);
+    assert_eq!(state.settings.recent_projects, [project.file.clone()]);
     let _ = state.update(photos_loaded());
     assert_eq!(state.destination(), Destination::SessionGrid);
     assert!(!state.unsaved, "an opened session has no change");
@@ -1000,9 +1059,9 @@ fn each_open_path_takes_a_renamed_roll_and_a_renamed_session() {
         let _ = dropped.update(Message::FileDropped(file.clone()));
 
         for state in [chosen, dropped] {
-            assert_eq!(state.error(), None);
+            assert_eq!(state.error, None);
             assert_eq!(state.document.as_ref().map(Document::file), Some(&**file));
-            assert_eq!(state.session().is_some(), *file == session_file);
+            assert_eq!(open_session(&state).is_some(), *file == session_file);
         }
     }
     std::fs::remove_dir_all(roll.file.parent().unwrap()).unwrap();
@@ -1038,8 +1097,13 @@ fn a_session_with_an_unknown_film_shows_an_error() {
 
     let state = open_from_recent(&project);
 
-    assert!(state.error().is_some_and(|e| e.contains("no_such_film")));
-    assert!(state.session().is_none());
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("no_such_film"))
+    );
+    assert!(open_session(&state).is_none());
     assert_eq!(state.destination(), Destination::Welcome);
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
@@ -1062,7 +1126,7 @@ fn the_export_of_a_session_keeps_its_settings_in_the_session() {
 
     let _ = state.update(Message::Export(export::Message::Export));
 
-    let session = &state.session().unwrap().session;
+    let session = &open_session(&state).unwrap().session;
     assert!(session.last_export.is_some());
     assert!(state.unsaved);
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
@@ -1092,10 +1156,10 @@ fn a_session_edit_undoes_and_makes_only_the_changed_photos_stale() {
     assert!(state.unsaved);
 
     let _ = state.update(Message::Undo);
-    assert_eq!(state.session(), Some(&project));
+    assert_eq!(open_session(&state), Some(&project));
     let _ = state.update(Message::Redo);
     project.session.settings.print.exposure = 0.5;
-    assert_eq!(state.session(), Some(&project));
+    assert_eq!(open_session(&state), Some(&project));
 
     state.stale.clear();
     let _ = state.perform(Action::Orient(vec![1], Turn::Left));
@@ -1112,14 +1176,14 @@ fn copy_and_paste_in_a_session_do_not_use_the_roll_clipboard() {
     state.clipboard = Some(FrameOverrides::default());
 
     let _ = state.perform(Action::PasteSettings(vec![1]));
-    assert_eq!(state.session(), Some(&project), "nothing was copied");
+    assert_eq!(open_session(&state), Some(&project), "nothing was copied");
     let _ = state.perform(Action::CopySettings(0));
     let _ = state.perform(Action::PasteSettings(vec![1]));
 
-    let photos = &state.session().unwrap().session.photos;
+    let photos = &open_session(&state).unwrap().session.photos;
     assert_eq!(photos[1].overrides, exposure(1.0));
     let _ = state.perform(Action::ResetFrames(vec![0, 1]));
-    let photos = &state.session().unwrap().session.photos;
+    let photos = &open_session(&state).unwrap().session.photos;
     assert!(photos.iter().all(|photo| photo.overrides.is_empty()));
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
@@ -1141,7 +1205,7 @@ fn session_thumbnails_render_only_after_the_drag() {
     assert!(!Arc::ptr_eq(&running, &state.rerender_cancel));
 
     let _ = state.update(Message::Undo);
-    assert_eq!(state.session(), Some(&project), "one drag is one step");
+    assert_eq!(open_session(&state), Some(&project), "one drag is one step");
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
 
@@ -1181,7 +1245,7 @@ fn film(id: &str) -> PrintOverrides {
 }
 
 fn session_film_and_paper(state: &State) -> (&str, Option<&str>) {
-    let print = &state.session().unwrap().session.settings.print;
+    let print = &open_session(state).unwrap().session.settings.print;
     (&print.film, print.paper.as_deref())
 }
 
@@ -1200,14 +1264,14 @@ fn the_shortcuts_paste_and_turn_the_selected_photos() {
     let _ = state.update(Message::Paste);
     let _ = state.update(Message::Orient(Turn::Right));
 
-    let photos = &state.session().unwrap().session.photos;
+    let photos = &open_session(&state).unwrap().session.photos;
     for photo in photos {
         assert_eq!(photo.overrides, exposure(1.0));
         assert_eq!(photo.geometry.orientation, Orientation::Cw90);
     }
     let _ = state.update(Message::Undo);
     let _ = state.update(Message::Undo);
-    assert_eq!(state.session(), Some(&project));
+    assert_eq!(open_session(&state), Some(&project));
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
 
@@ -1227,7 +1291,7 @@ fn a_suggested_set_changes_the_film_and_the_paper_in_one_step() {
     assert_eq!(stale(&state), [0, 1]);
 
     let _ = state.update(Message::Undo);
-    assert_eq!(state.session(), Some(&project));
+    assert_eq!(open_session(&state), Some(&project));
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
 
@@ -1246,7 +1310,7 @@ fn a_slide_film_and_back_gives_the_recommended_paper_and_undoes_in_two_steps() {
         ("fujifilm_velvia_100", None)
     );
     let _ = state.update(Message::Undo);
-    assert_eq!(state.session(), Some(&project));
+    assert_eq!(open_session(&state), Some(&project));
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
 
@@ -1295,7 +1359,7 @@ fn the_print_view_edits_the_photo_and_goes_back_to_the_selection() {
     control(&mut state, print_controls::Message::Selected(exposure(0.5)));
     project.session.photos[1].overrides = exposure(0.5);
     assert_eq!(
-        state.session(),
+        open_session(&state),
         Some(&project),
         "the session did not change"
     );
@@ -1303,7 +1367,7 @@ fn the_print_view_edits_the_photo_and_goes_back_to_the_selection() {
 
     let _ = state.update(Message::Undo);
     project.session.photos[1].overrides = PrintOverrides::default();
-    assert_eq!(state.session(), Some(&project));
+    assert_eq!(open_session(&state), Some(&project));
     let _ = state.update(Message::Redo);
 
     print_view_update(&mut state, print_view::Message::BackToGrid);
@@ -1325,14 +1389,14 @@ fn a_value_of_a_photo_goes_to_the_session_or_away() {
         print_controls::Message::AppliedToSession(PrintValue::Exposure),
     );
     project.session.settings.print.exposure = 0.5;
-    assert_eq!(state.session(), Some(&project));
+    assert_eq!(open_session(&state), Some(&project));
 
     control(&mut state, print_controls::Message::Selected(exposure(1.0)));
     control(
         &mut state,
         print_controls::Message::Cleared(PrintValue::Exposure),
     );
-    assert_eq!(state.session(), Some(&project));
+    assert_eq!(open_session(&state), Some(&project));
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
 
@@ -1348,7 +1412,7 @@ fn copy_and_paste_work_in_the_print_view() {
     print_view_update(&mut state, print_view::Message::Next);
     let _ = state.update(Message::Paste);
 
-    let photos = &state.session().unwrap().session.photos;
+    let photos = &open_session(&state).unwrap().session.photos;
     assert_eq!(photos[1].overrides, exposure(1.0));
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
@@ -1372,7 +1436,7 @@ fn a_crop_drag_is_one_undo_step_and_a_turn_keeps_the_crop() {
     let project = session_project("print-crop");
     let mut state = state_with_session(&project);
     session_grid_update(&mut state, session_grid::Message::Opened(0));
-    let geometry = |state: &State| state.session().unwrap().session.photos[0].geometry;
+    let geometry = |state: &State| open_session(state).unwrap().session.photos[0].geometry;
     for width in [0.9, 0.7, 0.5] {
         let crop = Crop {
             rect: iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(width, width)),
@@ -1394,7 +1458,7 @@ fn a_crop_drag_is_one_undo_step_and_a_turn_keeps_the_crop() {
     let _ = state.update(Message::Undo);
     assert_eq!(geometry(&state), cropped);
     let _ = state.update(Message::Undo);
-    assert_eq!(state.session(), Some(&project));
+    assert_eq!(open_session(&state), Some(&project));
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }
 
@@ -1411,5 +1475,61 @@ fn the_note_shows_the_focused_photo_until_the_selection_clears() {
     assert_eq!(noted(&state), Some(1));
     session_grid_update(&mut state, session_grid::Message::ClearSelection);
     assert_eq!(noted(&state), None);
+    std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
+}
+
+/// The number of thumbnails that the engine of `state` renders for the open roll.
+fn rendered_thumbnails(state: &State) -> usize {
+    let roll = &state.project().unwrap().roll;
+    let rendered = std::sync::atomic::AtomicUsize::new(0);
+    let frames: Vec<usize> = (0..roll.frames.len()).collect();
+    state
+        .engine()
+        .render_thumbnails(
+            roll,
+            &frames,
+            32,
+            |_| {},
+            &AtomicBool::new(false),
+            |_, result| _ = rendered.fetch_add(usize::from(result.is_ok()), Ordering::Relaxed),
+        )
+        .unwrap();
+    rendered.into_inner()
+}
+
+#[test]
+fn roll_renders_share_the_thumbnail_inputs_until_the_roll_closes() {
+    let project = analyzed_project("shared-thumbnails");
+    let sources: Vec<PathBuf> = project
+        .roll
+        .frames
+        .iter()
+        .map(|frame| frame.source.clone())
+        .collect();
+    for source in &sources {
+        ::image::RgbImage::from_pixel(48, 32, ::image::Rgb([90, 60, 40]))
+            .save(source)
+            .unwrap();
+    }
+    let mut state = state();
+    state.settings.auto_save = false;
+    state.document = Some(Document::Roll(project.clone()));
+    let _ = state.navigate(Destination::RollGrid);
+    assert_eq!(rendered_thumbnails(&state), sources.len());
+
+    // Without the files, only the shared inputs can give the thumbnails.
+    for source in &sources {
+        std::fs::remove_file(source).unwrap();
+    }
+    roll_mut(&mut state).frames[0].overrides.exposure = Some(0.5);
+    let mode = state.settings.gpu;
+    let _ = state.update(Message::GpuSelected(mode, Backend::Cpu, None));
+    assert_eq!(rendered_thumbnails(&state), sources.len());
+
+    state.stale.insert(0, 1);
+    let _ = state.update(Message::RollGrid(roll_grid::Message::CloseRoll));
+    assert_eq!(state.destination(), Destination::Welcome);
+    assert_eq!(rendered_thumbnails(&state), 0);
+    assert!(state.stale.is_empty(), "no late render fills the cache");
     std::fs::remove_dir_all(project.file.parent().unwrap()).unwrap();
 }

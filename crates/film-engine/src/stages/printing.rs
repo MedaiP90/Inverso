@@ -164,7 +164,9 @@ pub fn develop(log_raw_print: &ImageBuf, print: &Profile) -> ImageBuf {
 }
 
 /// Full printing stage with pre-calibrated enlarger.
-pub fn process_with_calibration(cmy_film: &ImageBuf, inputs: &PrintInputs<'_>) -> ImageBuf {
-    let log_raw = expose_calibrated(cmy_film, inputs);
+pub fn process_with_calibration(cmy_film: ImageBuf, inputs: &PrintInputs<'_>) -> ImageBuf {
+    let log_raw = expose_calibrated(&cmy_film, inputs);
+    // The development makes one more image.
+    drop(cmy_film);
     develop(&log_raw, inputs.print)
 }

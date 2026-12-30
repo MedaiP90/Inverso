@@ -15,7 +15,8 @@ use crate::{Film, OutputPath, Paper, PrintError};
 /// Which effects a render has.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Effects {
-    /// Grain, halation, and all other effects of the film and the paper.
+    /// Grain, halation, and all other effects of the film and the paper, if the
+    /// settings of the print have them on.
     #[default]
     All,
     /// Each pixel depends only on its own color.
@@ -109,7 +110,7 @@ impl Printer {
     /// Prints `photo` and returns the picture with encoded values in 0.0–1.0.
     ///
     /// `auto_exposure` is the result of [`auto_exposure`](crate::auto_exposure)
-    /// in stops. A photo of 24 megapixels needs about 3 GB of memory.
+    /// in stops. A photo of 24 megapixels needs about 2.4 GB of memory.
     ///
     /// # Errors
     ///

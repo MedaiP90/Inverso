@@ -18,8 +18,9 @@ use wgpu::{
 
 use crate::buffers::ReusedBuffer;
 use crate::context::GpuError;
-use crate::pixels::{Conversion, ConversionParams, compute_pipeline, dimension};
+use crate::pixels::{Conversion, ConversionParams, build_validated, compute_pipeline, dimension};
 use crate::print::{PrintConversion, PrintParams};
+#[cfg(any(test, feature = "test-utils"))]
 use crate::readback::read_back_bytes;
 use crate::shaders;
 
@@ -31,6 +32,7 @@ const SCAN_FORMAT: TextureFormat = TextureFormat::Rgba32Float;
 const DISPLAY_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// Bytes of one texel of each format.
 const SCAN_TEXEL_BYTES: usize = 16;
+#[cfg(any(test, feature = "test-utils"))]
 const DISPLAY_TEXEL_BYTES: usize = 8;
 /// Scan rows of one upload, so the RGBA copy on the CPU stays small.
 const UPLOAD_ROWS: usize = 256;
@@ -107,39 +109,37 @@ impl ViewPipeline {
                 "the window GPU cannot run compute shaders on textures".to_owned(),
             ));
         }
-        device.push_error_scope(ErrorFilter::Validation);
-        let convert_layout = convert_layout(device);
-        let pipeline = Self {
-            convert: layout_pipeline(
-                device,
-                &convert_layout,
-                "view conversion",
-                shaders::CONVERT_VIEW,
-            ),
-            print: layout_pipeline(device, &convert_layout, "view print", shaders::PRINT_VIEW),
-            convert_layout,
-            downsample: compute_pipeline(device, "downsample", shaders::DOWNSAMPLE),
-            tile_side: largest_power_of_two(limits.max_texture_dimension_2d as usize),
-            curve: ReusedBuffer::new(
-                "view tone curve",
-                BufferUsages::STORAGE.union(BufferUsages::COPY_DST),
-            ),
-            lut: ReusedBuffer::new(
-                "view print LUT",
-                BufferUsages::STORAGE.union(BufferUsages::COPY_DST),
-            ),
-            lut_colors: None,
-            tiles: Vec::new(),
-            size: (0, 0),
-        };
-        match pollster::block_on(device.pop_error_scope()) {
-            Some(error) => Err(GpuError::Job(error.to_string())),
-            None => Ok(pipeline),
-        }
+        build_validated(device, || {
+            let convert_layout = convert_layout(device);
+            Self {
+                convert: layout_pipeline(
+                    device,
+                    &convert_layout,
+                    "view conversion",
+                    shaders::CONVERT_VIEW,
+                ),
+                print: layout_pipeline(device, &convert_layout, "view print", shaders::PRINT_VIEW),
+                convert_layout,
+                downsample: compute_pipeline(device, "downsample", shaders::DOWNSAMPLE),
+                tile_side: largest_power_of_two(limits.max_texture_dimension_2d as usize),
+                curve: ReusedBuffer::new(
+                    "view tone curve",
+                    BufferUsages::STORAGE.union(BufferUsages::COPY_DST),
+                ),
+                lut: ReusedBuffer::new(
+                    "view print LUT",
+                    BufferUsages::STORAGE.union(BufferUsages::COPY_DST),
+                ),
+                lut_colors: None,
+                tiles: Vec::new(),
+                size: (0, 0),
+            }
+        })
     }
 
     /// The same pipeline with tiles of at most `side` pixels (rounded down
     /// to a power of two), so a small frame can have more than one tile.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn with_tile_side(mut self, side: usize) -> Self {
         self.tile_side = self.tile_side.min(largest_power_of_two(side));
         self
@@ -317,6 +317,7 @@ impl ViewPipeline {
     /// # Errors
     ///
     /// Returns an error if a GPU operation fails.
+    #[cfg(any(test, feature = "test-utils"))]
     pub fn read_display(&self, device: &Device, queue: &Queue) -> Result<LinearImage, GpuError> {
         let (width, height) = self.size;
         let mut data = vec![0.0; width * height * CHANNELS];
@@ -586,6 +587,7 @@ fn largest_power_of_two(value: usize) -> usize {
 }
 
 /// The `f32` value of an IEEE 754 half-precision value.
+#[cfg(any(test, feature = "test-utils"))]
 fn f16_to_f32(bits: u16) -> f32 {
     let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
     let exponent = i32::from((bits >> 10) & 0x1f);

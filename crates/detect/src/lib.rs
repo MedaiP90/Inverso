@@ -28,7 +28,9 @@ pub use validate::ConfidenceFactors;
 
 use std::path::Path;
 
-use inverso_core::{LinearImage, NormRect};
+#[cfg(any(test, feature = "test-utils"))]
+use inverso_core::LinearImage;
+use inverso_core::NormRect;
 use serde::{Deserialize, Serialize};
 
 /// Polarity of the film for the detection. It sets the direction of the
@@ -206,6 +208,7 @@ impl FrameGeometry {
 ///
 /// `image` is the linear RGB scan after the flat-field correction. `roll`
 /// holds the roll estimates of the second pass (empty in the first pass).
+#[cfg(any(test, feature = "test-utils"))]
 pub fn detect_frame(
     image: &LinearImage,
     polarity: Polarity,

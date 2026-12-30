@@ -155,10 +155,6 @@ impl<const N: usize> Histogram<N> {
         }
     }
 
-    pub fn markers(&self) -> &[Markers; CHANNELS] {
-        &self.markers
-    }
-
     pub fn set_bins(&mut self, bins: [[u32; N]; CHANNELS]) {
         self.bins = bins;
         self.bars_cache.clear();
@@ -186,18 +182,6 @@ impl<const N: usize> Histogram<N> {
             self.scale = scale;
             self.bars_cache.clear();
         }
-    }
-
-    /// Applies a marker event. The position is clamped again, because the
-    /// markers can change between the event and this call.
-    pub fn apply(&mut self, event: MarkerMoved) {
-        let markers = &mut self.markers[event.channel];
-        let position = markers.clamp(event.marker, event.position);
-        match event.marker {
-            Marker::Start => markers.start = position,
-            Marker::End => markers.end = position,
-        }
-        self.markers_cache.clear();
     }
 
     pub fn view(&self) -> Element<'_, HistogramEvent> {
@@ -409,14 +393,31 @@ mod tests {
     }
 
     #[test]
-    fn apply_clamps_against_current_markers() {
+    fn drag_clamps_against_the_markers_of_its_channel() {
         let mut histogram = Histogram::new([[1_u32; 4]; CHANNELS]);
-        histogram.apply(MarkerMoved {
+        let mut markers = [Markers::default(); CHANNELS];
+        markers[1] = MARKERS;
+        histogram.set_markers(markers);
+        let bounds = Rectangle::with_size(Size::new(100.0, 100.0));
+        let pointer = Point::new(200.0, 50.0);
+        let mut state = DragState {
+            dragged: Some((1, Marker::Start)),
+        };
+
+        let action = canvas::Program::update(
+            &histogram,
+            &mut state,
+            &Event::Mouse(mouse::Event::CursorMoved { position: pointer }),
+            bounds,
+            Cursor::Available(pointer),
+        );
+
+        let (event, _, _) = action.unwrap().into_inner();
+        let moved = MarkerMoved {
             channel: 1,
             marker: Marker::Start,
-            position: 2.0,
-        });
-        assert_eq!(histogram.markers()[1].start, 1.0 - MIN_MARKER_GAP);
-        assert_eq!(histogram.markers()[0], Markers::default());
+            position: MARKERS.end - MIN_MARKER_GAP,
+        };
+        assert_eq!(event, Some(HistogramEvent::Moved(moved)));
     }
 }

@@ -168,9 +168,18 @@ fn draw_canister(frame: &mut Frame, band: Color, label: &str, leader_end: f32) {
         );
         frame.fill(&cap, Color::from_rgb8(0x2e, 0x2c, 0x2a));
     }
+    draw_label(
+        frame,
+        label,
+        Point::new(body.x + body.width / 2.0, body.y + 36.0),
+    );
+}
+
+/// Draws the dark text of a label or a sticker, centered on `center`.
+fn draw_label(frame: &mut Frame, label: &str, center: Point) {
     frame.fill_text(Text {
         content: label.to_owned(),
-        position: Point::new(body.x + body.width / 2.0, body.y + 36.0),
+        position: center,
         color: Color::from_rgb8(0x1e, 0x1a, 0x17),
         size: 14.0.into(),
         font: MONO,
@@ -319,16 +328,11 @@ impl<M> canvas::Program<M> for SdCard {
             Color::from_rgb8(0xe9, 0xe1, 0xd2),
         );
         frame.fill_rectangle(sticker.position(), Size::new(sticker.width, 8.0), AMBER);
-        frame.fill_text(Text {
-            content: self.label.clone(),
-            position: Point::new(sticker.center_x(), sticker.y + 28.0),
-            color: Color::from_rgb8(0x1e, 0x1a, 0x17),
-            size: 14.0.into(),
-            font: MONO,
-            align_x: Horizontal::Center.into(),
-            align_y: Vertical::Center,
-            ..Text::default()
-        });
+        draw_label(
+            &mut frame,
+            &self.label,
+            Point::new(sticker.center_x(), sticker.y + 28.0),
+        );
         vec![frame.into_geometry()]
     }
 }

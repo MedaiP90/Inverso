@@ -27,15 +27,15 @@ fn rendered(request: Request) -> Message {
 
 /// Finishes the running render.
 fn finish_render(state: &mut State) {
-    let request = state.running.expect("a render runs");
+    let request = state.renders.running().expect("a render runs");
     let _ = state.update(rendered(request));
 }
 
 /// Gives the photo on screen `values`, as one step of a drag if `dragging`.
 fn edit(state: &mut State, values: PrintOverrides, dragging: bool) {
     let mut session = state.session.clone();
-    session.photos[state.wanted.photo].overrides = values;
-    let _ = state.set_session(&session, &[state.wanted.photo], dragging);
+    session.photos[state.renders.wanted().photo].overrides = values;
+    let _ = state.set_session(&session, &[state.renders.wanted().photo], dragging);
 }
 
 fn exposure(value: f32) -> PrintOverrides {
@@ -63,7 +63,7 @@ fn previous_and_next_stay_in_the_session() {
         (Message::Previous, 0),
     ] {
         let _ = state.update(message);
-        assert_eq!(state.wanted.photo, photo);
+        assert_eq!(state.renders.wanted().photo, photo);
     }
 }
 
@@ -74,7 +74,7 @@ fn an_exposure_drag_asks_for_no_new_lut() {
 
     edit(&mut state, exposure(0.5), true);
 
-    assert_eq!(state.running.unwrap().lut_size, LutSize::Fine);
+    assert_eq!(state.renders.running().unwrap().lut_size, LutSize::Fine);
 }
 
 #[test]
@@ -82,12 +82,12 @@ fn a_print_control_has_a_fast_lut_until_it_stops() {
     let mut state = open(0);
     finish_render(&mut state);
     edit(&mut state, print_exposure(0.5), true);
-    assert_eq!(state.running.unwrap().lut_size, LutSize::Live);
+    assert_eq!(state.renders.running().unwrap().lut_size, LutSize::Live);
     finish_render(&mut state);
 
     let _ = state.end_drag();
 
-    assert_eq!(state.running.unwrap().lut_size, LutSize::Fine);
+    assert_eq!(state.renders.running().unwrap().lut_size, LutSize::Fine);
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn an_edit_of_the_session_ends_the_fast_lut_of_this_photo() {
     let session = state.session.clone();
     let _ = state.set_session(&session, &[1, 2], false);
 
-    assert_eq!(state.running.unwrap().lut_size, LutSize::Fine);
+    assert_eq!(state.renders.running().unwrap().lut_size, LutSize::Fine);
 }
 
 #[test]
@@ -108,14 +108,18 @@ fn the_image_follows_a_drag_that_is_faster_than_the_renders() {
     let mut state = open(0);
     finish_render(&mut state);
     edit(&mut state, print_exposure(0.1), true);
-    let first = state.running.unwrap();
+    let first = state.renders.running().unwrap();
     edit(&mut state, print_exposure(0.2), true);
     edit(&mut state, print_exposure(0.3), true);
 
     let _ = state.update(rendered(first));
 
     assert_eq!(state.shown.as_ref().unwrap().request, first);
-    assert_eq!(state.running, Some(state.wanted), "only the newest is next");
+    assert_eq!(
+        state.renders.running(),
+        Some(state.renders.wanted()),
+        "only the newest is next"
+    );
 }
 
 #[test]
@@ -134,13 +138,13 @@ fn an_old_image_is_dropped() {
     ];
     for change in changes {
         let mut state = open(0);
-        let old = state.running.unwrap();
+        let old = state.renders.running().unwrap();
         change(&mut state);
 
         let _ = state.update(rendered(old));
 
         assert!(state.shown.is_none());
-        assert_eq!(state.running, Some(state.wanted));
+        assert_eq!(state.renders.running(), Some(state.renders.wanted()));
     }
 }
 
@@ -149,11 +153,11 @@ fn a_failed_photo_does_not_leave_the_image_of_another_photo() {
     let mut state = open(0);
     finish_render(&mut state);
     let _ = state.update(Message::Next);
-    let request = state.running.unwrap();
+    let request = state.renders.running().unwrap();
 
     let _ = state.update(Message::Rendered(request, Err("cannot decode".into())));
 
-    assert!(state.shown.is_none() && state.running.is_none());
+    assert!(state.shown.is_none() && state.renders.running().is_none());
 }
 
 #[test]
@@ -161,12 +165,12 @@ fn a_failed_step_of_a_drag_does_not_stop_the_next_one() {
     let mut state = open(0);
     finish_render(&mut state);
     edit(&mut state, exposure(0.1), true);
-    let failed = state.running.unwrap();
+    let failed = state.renders.running().unwrap();
     edit(&mut state, exposure(0.2), true);
 
     let _ = state.update(Message::Rendered(failed, Err("failed".into())));
 
-    assert_eq!(state.running, Some(state.wanted));
+    assert_eq!(state.renders.running(), Some(state.renders.wanted()));
 }
 
 #[test]
@@ -179,8 +183,8 @@ fn actual_pixels_need_the_full_resolution_only_without_a_gpu() {
 
         let _ = state.update(Message::ActualPixels);
 
-        assert_eq!(state.running.is_some(), !gpu);
-        assert_eq!(state.wanted.full_resolution, !gpu);
+        assert_eq!(state.renders.running().is_some(), !gpu);
+        assert_eq!(state.renders.wanted().full_resolution, !gpu);
     }
 }
 
@@ -196,7 +200,7 @@ fn a_failure_of_the_gpu_view_renders_on_the_cpu() {
     let _ = state.update(Message::GpuViewFailed("lost".into()));
 
     assert!(!state.uses_gpu_view());
-    assert_eq!(state.running, Some(state.wanted));
+    assert_eq!(state.renders.running(), Some(state.renders.wanted()));
 }
 
 #[test]
@@ -275,18 +279,18 @@ fn a_crop_edit_needs_no_render_until_the_print_shows() {
     session.photos[0].geometry.rotation = 2.0;
 
     let _ = state.set_session(&session, &[0], true);
-    assert!(state.running.is_none());
+    assert!(state.renders.running().is_none());
     assert_eq!(state.overlay.crop().angle_degrees, 2.0);
     assert_eq!(state.rotation, "2.00");
 
     let _ = state.update(Message::StageSelected(Stage::Print));
-    assert!(state.running.is_some());
+    assert!(state.renders.running().is_some());
 }
 
 #[test]
 fn a_print_from_before_a_crop_edit_does_not_show() {
     let mut state = open(0);
-    let old = state.running.unwrap();
+    let old = state.renders.running().unwrap();
     let _ = state.update(Message::StageSelected(Stage::Crop));
     let mut session = state.session.clone();
     session.photos[0].geometry.rotation = 2.0;
@@ -296,7 +300,7 @@ fn a_print_from_before_a_crop_edit_does_not_show() {
     let _ = state.update(rendered(old));
 
     assert!(state.shown.is_none());
-    assert_eq!(state.running, Some(state.wanted));
+    assert_eq!(state.renders.running(), Some(state.renders.wanted()));
 }
 
 #[test]
@@ -360,7 +364,7 @@ fn the_compare_key_changes_between_the_photo_and_the_print() {
             text: None,
             repeat: false,
         }));
-        assert_eq!(state.wanted.stage, stage);
+        assert_eq!(state.renders.wanted().stage, stage);
     }
 }
 
@@ -461,7 +465,7 @@ fn grain(value: f32) -> PrintOverrides {
 /// Gives the photo on screen values that change only its effects.
 fn edit_effects(state: &mut State, values: PrintOverrides, dragging: bool) {
     let mut session = state.session.clone();
-    session.photos[state.wanted.photo].overrides = values;
+    session.photos[state.renders.wanted().photo].overrides = values;
     let _ = state.set_session(&session, &[], dragging);
 }
 
@@ -502,23 +506,21 @@ fn the_effects_show_on_the_visible_area() {
 #[test]
 fn each_change_goes_back_to_the_colors_and_drops_the_render() {
     type Change = fn(&mut State);
-    let changes: [(&str, Change); 7] = [
+    let changes: [(&str, Change); 5] = [
         ("print drag", |state| {
             edit(state, print_exposure(0.1), true);
         }),
         ("grain drag", |state| edit_effects(state, grain(0.5), true)),
-        ("pan", |state| {
-            let viewport = state.viewport;
-            let panned = viewport.panned(iced::Vector::new(9.0, 0.0), IMAGE_AREA, FULL_SIZE);
-            let _ = state.update(Message::ViewportChanged(panned));
+        ("effects off", |state| {
+            let off = PrintOverrides {
+                effects: Some(false),
+                ..PrintOverrides::default()
+            };
+            edit_effects(state, off, false);
         }),
-        ("zoom", |state| _ = state.update(Message::Fit)),
         ("photo", |state| _ = state.update(Message::Next)),
         ("stage", |state| {
             _ = state.update(Message::StageSelected(Stage::Photo));
-        }),
-        ("window", |state| {
-            _ = state.update(Message::ImageAreaResized(Size::new(900.0, 600.0)));
         }),
     ];
     for (name, change) in changes {
@@ -533,6 +535,60 @@ fn each_change_goes_back_to_the_colors_and_drops_the_render() {
         change(&mut state);
         assert!(!state.effects.is_shown(), "{name}");
     }
+}
+
+#[test]
+fn the_effects_follow_the_view() {
+    type Move = fn(&mut State);
+    let moves: [(&str, Move); 3] = [
+        ("pan", |state| {
+            let viewport = state.viewport;
+            let panned = viewport.panned(iced::Vector::new(9.0, 0.0), IMAGE_AREA, FULL_SIZE);
+            let _ = state.update(Message::ViewportChanged(panned));
+        }),
+        ("zoom", |state| _ = state.update(Message::Fit)),
+        ("window", |state| {
+            _ = state.update(Message::ImageAreaResized(Size::new(900.0, 600.0)));
+        }),
+    ];
+    for (name, move_view) in moves {
+        let (mut state, first) = open_with_effects();
+        effects_rendered(&mut state, first);
+
+        move_view(&mut state);
+
+        assert!(state.effects.is_shown(), "{name}: the old part stays");
+        let second = state.effects.running().expect("a new render runs");
+        assert_ne!((second.part, second.scale), (first.part, first.scale));
+
+        move_view(&mut state);
+        effects_rendered(&mut state, second);
+        assert!(state.effects.is_shown(), "{name}");
+    }
+}
+
+#[test]
+fn a_move_during_a_render_waits_for_the_new_area() {
+    let (mut state, first) = open_with_effects();
+
+    let _ = state.update(Message::Fit);
+    let second = state.effects.wanted().expect("the user still waits");
+    assert_ne!(second, first);
+    effects_rendered(&mut state, first);
+
+    assert!(!state.effects.is_shown(), "the old area is late");
+    assert_eq!(state.effects.running(), Some(second));
+}
+
+#[test]
+fn a_move_without_effects_on_screen_starts_no_render() {
+    let (mut state, first) = open_with_effects();
+    effects_rendered(&mut state, first);
+    edit_effects(&mut state, grain(0.5), false);
+
+    let _ = state.update(Message::Fit);
+
+    assert!(!state.effects.is_active());
 }
 
 #[test]

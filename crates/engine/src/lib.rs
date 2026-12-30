@@ -3,6 +3,8 @@
 
 mod backend;
 mod config;
+#[cfg(test)]
+mod decode_log;
 mod defects;
 mod dust;
 mod engine;
@@ -14,6 +16,7 @@ mod params;
 mod pipeline;
 mod print_part;
 mod session;
+mod thumbnail_cache;
 mod view;
 
 use std::path::Path;
@@ -39,7 +42,8 @@ pub use inverso_gpu::{
 };
 pub use inverso_io::{
     BitDepth, DecodeError, DecodeWarning, DecodedFrame, ExportError, InvalidBitDepth, SourceInfo,
-    SourceKind, TiffCompression, has_photo_extension, has_supported_extension, probe, probe_photo,
+    SourceKind, TiffCompression, has_photo_extension, has_supported_extension, is_hidden, probe,
+    probe_photo,
 };
 pub use inverso_print::{
     ENGINE as PRINT_ENGINE, ENGINE_CREDIT as PRINT_ENGINE_CREDIT, Film, FilmGroup, LutSize,
@@ -50,6 +54,7 @@ pub use params::{FrameParams, crop_offset, effective_params, frame_curve, frame_
 pub use pipeline::{DefectScan, RenderSize, Rendered, exposure_gain, reference_exposure};
 pub use print_part::{EffectsView, PrintPart};
 pub use session::{LARGE_PRINT_PIXELS, MAX_PRINT_PIXELS, SessionEngine, print_name_values};
+pub use thumbnail_cache::ThumbnailCache;
 pub use view::{FrameView, PrintView, ViewInput};
 
 /// Decodes one frame file (RAW, DNG, TIFF, or JPEG) into linear RGB.

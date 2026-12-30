@@ -403,7 +403,7 @@ All parameters are in the roll settings file. The UI does not show them by defau
 
 ```
 crates/detect/src/
-├── lib.rs           # public API: detect_frame(), detect_roll()
+├── lib.rs           # public API: detect_roll() (detect_frame() only for tests)
 ├── proxy.rs         # 5.1
 ├── mask.rs          # binary mask: morphology, connected components
 ├── masks.rs         # 5.2, 5.3, 5.4

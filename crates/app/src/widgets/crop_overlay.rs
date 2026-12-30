@@ -89,6 +89,7 @@ pub struct CropOverlay {
 }
 
 impl CropOverlay {
+    #[cfg(test)]
     pub fn crop(&self) -> Crop {
         self.crop
     }

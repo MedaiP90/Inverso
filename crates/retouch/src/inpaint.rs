@@ -127,10 +127,7 @@ impl FilledWindow {
         fill: Vec<(usize, [f32; CHANNELS])>,
     ) -> Self {
         let window = Window::around(map, hole.bounding_box, LEVEL_RADIUS);
-        let original: Vec<[f32; CHANNELS]> = (0..window.height)
-            .flat_map(|y| (0..window.width).map(move |x| (x, y)))
-            .map(|(x, y)| scan.pixel(window.left + x, window.top + y))
-            .collect();
+        let original = window.pixels(scan);
         let mut filled = original.clone();
         let pixels = fill
             .iter()
@@ -393,6 +390,14 @@ impl Window {
         }
     }
 
+    /// All pixels of `scan` in the window, row by row.
+    fn pixels(&self, scan: &Scan) -> Vec<[f32; CHANNELS]> {
+        (0..self.height)
+            .flat_map(|y| (0..self.width).map(move |x| (x, y)))
+            .map(|(x, y)| scan.pixel(self.left + x, self.top + y))
+            .collect()
+    }
+
     fn index(&self, x: usize, y: usize) -> usize {
         (y - self.top) * self.width + (x - self.left)
     }
@@ -457,10 +462,7 @@ const NEIGHBORS: [(isize, isize); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
 
 impl Telea {
     fn new(scan: &Scan, window: Window) -> Self {
-        let values = (0..window.height)
-            .flat_map(|y| (0..window.width).map(move |x| (x, y)))
-            .map(|(x, y)| scan.pixel(window.left + x, window.top + y))
-            .collect();
+        let values = window.pixels(scan);
         let state: Vec<State> = window
             .masked
             .iter()
@@ -695,10 +697,7 @@ struct ExemplarFill<'a> {
 
 impl<'a> ExemplarFill<'a> {
     fn new(scan: &Scan, window: &'a Window, hole: &Component) -> Self {
-        let values: Vec<[f32; CHANNELS]> = (0..window.height)
-            .flat_map(|y| (0..window.width).map(move |x| (x, y)))
-            .map(|(x, y)| scan.pixel(window.left + x, window.top + y))
-            .collect();
+        let values = window.pixels(scan);
         let known: Vec<bool> = window.masked.iter().map(|&masked| !masked).collect();
         let mut to_fill = vec![false; known.len()];
         for (x, y) in hole_pixels(hole) {

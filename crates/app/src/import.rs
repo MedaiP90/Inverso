@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use inverso_engine::{DecodeError, SourceKind};
+use inverso_engine::{DecodeError, SourceKind, is_hidden};
 
 /// Finds the kind of a file, or refuses it: `probe` for film scans, and
 /// `probe_photo` for digital photos.
@@ -53,12 +53,6 @@ fn folder_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
         .filter(|path| path.is_file() && !is_hidden(path))
         .collect())
-}
-
-/// For example the `._*` metadata files that macOS writes on non-Apple drives.
-fn is_hidden(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
 }
 
 #[cfg(test)]

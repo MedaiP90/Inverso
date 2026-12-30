@@ -20,18 +20,6 @@ use crate::math::matrix::matrix_vector_product;
 
 use crate::params::OutputGamutCompressParams;
 
-// sRGB linear RGB ↔ XYZ (colour-science's rounded sRGB matrices, D65; no CAT
-// since the conversion uses the colourspace's own whitepoint).
-const SRGB_RGB_TO_XYZ: [[f64; 3]; 3] = [
-    [0.4124, 0.3576, 0.1805],
-    [0.2126, 0.7152, 0.0722],
-    [0.0193, 0.1192, 0.9505],
-];
-const SRGB_XYZ_TO_RGB: [[f64; 3]; 3] = [
-    [3.2406, -1.5372, -0.4986],
-    [-0.9689, 1.8758, 0.0415],
-    [0.0557, -0.204, 1.057],
-];
 // D65 whitepoint as XYZ at Y=1, from the exact xy = (0.3127, 0.329)
 // — matches colour's `_xy_to_xyz_unit_y(whitepoint)`. All cubes have this white.
 const D65_WHITE_XYZ: [f64; 3] = [0.3127 / 0.329, 1.0, (1.0 - 0.3127 - 0.329) / 0.329];
@@ -85,11 +73,13 @@ impl Cube {
             ColorSpace::ProPhotoRgb => None,
         }
     }
-    /// Linear RGB → XYZ matrix.
+    /// Linear RGB → XYZ matrix. For sRGB it is the rounded matrix of
+    /// colour-science. There is no chromatic adaptation, because the conversion
+    /// uses the white point of the color space.
     #[inline]
     fn rgb_to_xyz(self) -> &'static [[f64; 3]; 3] {
         match self {
-            Self::Srgb => &SRGB_RGB_TO_XYZ,
+            Self::Srgb => &colorspace::SRGB_TO_XYZ_F64,
             Self::DisplayP3 => &colorspace::DISPLAY_P3_TO_XYZ_F64,
             Self::AdobeRgb => &colorspace::ADOBE_RGB_TO_XYZ_F64,
         }
@@ -98,7 +88,7 @@ impl Cube {
     #[inline]
     fn xyz_to_rgb(self) -> &'static [[f64; 3]; 3] {
         match self {
-            Self::Srgb => &SRGB_XYZ_TO_RGB,
+            Self::Srgb => &colorspace::XYZ_TO_SRGB_F64,
             Self::DisplayP3 => &colorspace::XYZ_TO_DISPLAY_P3_F64,
             Self::AdobeRgb => &colorspace::XYZ_TO_ADOBE_RGB_F64,
         }

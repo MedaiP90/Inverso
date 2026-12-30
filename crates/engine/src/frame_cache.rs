@@ -11,6 +11,8 @@ use inverso_detect::FrameGeometry;
 use inverso_gpu::GpuImage;
 use inverso_project::{FilmFormat, FilmType, Frame, ManualDust, Roll};
 
+use crate::backend::GpuNotice;
+use crate::dust::DustSpots;
 use crate::error::FrameError;
 use crate::params::{FringeCorrection, effective_params, fringe_correction};
 use crate::pipeline::{RenderSize, Rendered};
@@ -71,11 +73,16 @@ impl InputKey {
 /// exposure gain.
 #[derive(Debug)]
 pub(crate) struct ConversionInput {
-    /// The image at its rendered size, with the full size, the dust spots,
-    /// and why the GPU failed if the CPU made the crop. The image stays on
-    /// the CPU also on the GPU backend: it gives the CPU fallback and the
-    /// gray world of a slide.
-    pub frame: Rendered,
+    /// The image at its rendered size. It stays on the CPU also on the GPU
+    /// backend: it gives the CPU fallback and the gray world of a slide. An
+    /// uncropped photo at full size shares its pixels with the decoded photo.
+    pub image: Arc<LinearImage>,
+    /// Size of the same view at full resolution.
+    pub full_width: usize,
+    pub full_height: usize,
+    pub dust: Option<DustSpots>,
+    /// Why the GPU failed, if the CPU made the crop.
+    pub gpu_notice: Option<GpuNotice>,
     /// Exposure gain of the scan; see [`crate::exposure_gain`].
     pub gain: f32,
     pub camera_to_xyz: Matrix3,
@@ -91,10 +98,37 @@ pub(crate) struct ConversionInput {
 }
 
 impl ConversionInput {
+    /// The input of a frame of a roll.
     pub fn new(frame: Rendered, gain: f32, camera_to_xyz: Matrix3) -> Self {
+        let Rendered {
+            image,
+            full_width,
+            full_height,
+            dust,
+            gpu_notice,
+        } = frame;
         Self {
-            frame,
+            dust,
+            gpu_notice,
             gain,
+            ..Self::of_photo(Arc::new(image), (full_width, full_height), camera_to_xyz)
+        }
+    }
+
+    /// The input of a digital photo. The exposure of a photo is in its matrix,
+    /// so the input has no gain.
+    pub fn of_photo(
+        image: Arc<LinearImage>,
+        (full_width, full_height): (usize, usize),
+        camera_to_xyz: Matrix3,
+    ) -> Self {
+        Self {
+            image,
+            full_width,
+            full_height,
+            dust: None,
+            gpu_notice: None,
+            gain: 1.0,
             camera_to_xyz,
             gpu: None,
             histogram_proxy: OnceLock::new(),
@@ -105,7 +139,7 @@ impl ConversionInput {
     /// The image that gives the density histogram: the image itself, or a
     /// copy with a long side of [`HISTOGRAM_LONG_SIDE`] if it is larger.
     pub fn histogram_image(&self) -> &LinearImage {
-        let image = &self.frame.image;
+        let image = &self.image;
         if image.width().max(image.height()) <= HISTOGRAM_LONG_SIDE {
             return image;
         }
@@ -167,8 +201,7 @@ mod tests {
     use inverso_io::ExportOptions;
     use inverso_project::{DustSpot, FilmFormat, FilmType, Frame, FringeRemoval, Roll};
 
-    use crate::pipeline::DECODES;
-    use crate::{Engine, RenderSize};
+    use crate::{Engine, RenderSize, decode_log};
 
     const SCAN: (usize, usize) = (600, 400);
     const PREVIEW: RenderSize = RenderSize::LongSide(300);
@@ -212,9 +245,10 @@ mod tests {
     /// Renders the frame with the cache of `engine` and gives the image
     /// and the number of decodes of the render.
     fn cached_render(engine: &Engine, roll: &Roll, size: RenderSize) -> (LinearImage, usize) {
-        let before = DECODES.get();
+        let source = &roll.frames[0].source;
+        let before = decode_log::count(source);
         let (rendered, _) = engine.render_with_histogram(roll, 0, size, |_| {}).unwrap();
-        (rendered.image, DECODES.get() - before)
+        (rendered.image, decode_log::count(source) - before)
     }
 
     #[test]
@@ -292,10 +326,9 @@ mod tests {
     fn renders_without_the_cache_decode_each_time() {
         let roll = roll("uncached");
         let engine = Engine::default();
-        for _ in 0..2 {
-            let before = DECODES.get();
+        for decodes in 1..=2 {
             engine.render(&roll, 0, PREVIEW, |_| {}).unwrap();
-            assert_eq!(DECODES.get() - before, 1);
+            assert_eq!(decode_log::count(&roll.frames[0].source), decodes);
         }
     }
 }

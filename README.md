@@ -157,7 +157,7 @@ xattr -dr com.apple.quarantine /Applications/Inverso.app
 1. **Import.** On the start screen, click **Print digital photos…**. Add the photos with **Add folder…** or **Add files…**. Click **Continue**.
 2. **Select the film.** In the side panel, click the film. Select a suggested set, or a film. Then you can select another paper. This changes all photos of the session.
 3. **Correct a photo.** Double-click a photo to open it. Change the exposure, the colors, or the crop. **Apply to session** gives a value to all photos. The key B shows the digital photo for a comparison.
-4. **Look at the effects.** The view shows only the colors. Click **Preview effects** to see the grain and the halation.
+4. **Look at the effects.** The view shows only the colors. Click **Preview effects** to see the grain and the halation. They stay visible when you zoom or move the photo. A change of a setting goes back to the colors. If you want only the colors, turn off **Film and paper effects**. The export then has no effects too.
 5. **Export.** Go back to the session and click **Export**.
 
 The app saves the roll or the session automatically. You can turn this off in **Settings**. To continue later, use **Open project…** on the start screen.
@@ -240,7 +240,7 @@ The export options of `convert` work here too, for example `--preset`, `--file-f
 
 The exported file keeps the camera, lens, date, exposure, author, copyright, and description of the photo. The description also names the simulated film and paper. The GPS position is left out, so that a published photo does not show a private place.
 
-The command prints one photo at a time. The largest print has 100 megapixels, which need about 14 GB of memory on the CPU. [Time and memory](#time-and-memory-of-a-digital-print) has more values.
+The command prints one photo at a time. The largest print has 100 megapixels, which need about 10 GB of memory on the CPU. [Time and memory](#time-and-memory-of-a-digital-print) has more values.
 
 With `--gpu auto` or `--gpu on`, the GPU makes the print. If the photo is too large for the GPU, the CPU makes it. The grain and the glare are random. They have the same strength on the GPU and on the CPU, but another pattern. Thus the same photo can have a different grain pattern on another computer. Use `--gpu off` to always get the pattern of the CPU.
 
@@ -280,7 +280,7 @@ Export of a RAW photo with 24 megapixels as JPEG, with all effects, on a laptop 
 
 | GPU processing | Time | Memory |
 |---|---|---|
-| Off | 18 to 19 s | 3.1 GB |
+| Off | 17 to 19 s | 2.4 GB |
 | Auto or On | 4 s | 0.8 GB of GPU memory, and the memory for the photo |
 
 ## Report a bug

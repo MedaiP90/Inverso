@@ -57,6 +57,8 @@ pub struct PrintOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter_yellow: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effects: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grain: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub halation: Option<f32>,
@@ -86,6 +88,7 @@ impl PrintOverrides {
             print_exposure: limit(self.print_exposure, PrintSettings::PRINT_EXPOSURE_RANGE),
             filter_magenta: limit(self.filter_magenta, PrintSettings::FILTER_RANGE),
             filter_yellow: limit(self.filter_yellow, PrintSettings::FILTER_RANGE),
+            effects: self.effects,
             grain: limit(self.grain, PrintSettings::EFFECT_RANGE),
             halation: limit(self.halation, PrintSettings::EFFECT_RANGE),
         }
@@ -104,6 +107,7 @@ impl PrintOverrides {
                 print_exposure: self.print_exposure.unwrap_or(print.print_exposure),
                 filter_magenta: self.filter_magenta.unwrap_or(print.filter_magenta),
                 filter_yellow: self.filter_yellow.unwrap_or(print.filter_yellow),
+                effects: self.effects.unwrap_or(print.effects),
                 grain: self.grain.unwrap_or(print.grain),
                 halation: self.halation.unwrap_or(print.halation),
             },
@@ -126,6 +130,7 @@ impl From<SessionSettings> for PrintOverrides {
             print_exposure: Some(print.print_exposure),
             filter_magenta: Some(print.filter_magenta),
             filter_yellow: Some(print.filter_yellow),
+            effects: Some(print.effects),
             grain: Some(print.grain),
             halation: Some(print.halation),
         }
@@ -267,6 +272,7 @@ pub(crate) mod tests {
             print_exposure: Some(-0.25),
             filter_magenta: Some(5.0),
             filter_yellow: Some(-7.0),
+            effects: Some(false),
             grain: Some(0.0),
             halation: Some(1.5),
         }
@@ -311,6 +317,7 @@ pub(crate) mod tests {
                 print_exposure: -0.25,
                 filter_magenta: 5.0,
                 filter_yellow: -7.0,
+                effects: false,
                 grain: 0.0,
                 halation: 1.5,
             },

@@ -19,7 +19,7 @@ use wgpu::{Buffer, BufferUsages, CommandEncoder, ComputePipeline, Device, ErrorF
 
 use crate::buffers::ReusedBuffer;
 use crate::context::GpuError;
-use crate::pixels::{check_size, compute_pipeline, dimension};
+use crate::pixels::{build_validated, check_size, compute_pipeline, dimension};
 use crate::readback::{read_back, read_back_bytes};
 use crate::shaders::defects as shaders;
 use crate::timing::Laps;
@@ -63,15 +63,10 @@ impl DefectPipeline {
     ///
     /// Returns an error if the device refuses a shader.
     pub fn new(device: &Device) -> Result<Self, GpuError> {
-        device.push_error_scope(ErrorFilter::Validation);
-        let pipeline = Self {
+        build_validated(device, || Self {
             shaders: Shaders::new(device),
             frame: Mutex::new(DefectBuffers::new()),
-        };
-        match pollster::block_on(device.pop_error_scope()) {
-            Some(error) => Err(GpuError::Job(error.to_string())),
-            None => Ok(pipeline),
-        }
+        })
     }
 
     /// Runs the filter steps of `job` and reads the planes back.
