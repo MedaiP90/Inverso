@@ -206,14 +206,8 @@ impl Profile {
     pub fn is_positive(&self) -> bool {
         self.info.film_type == "positive"
     }
-    pub fn is_color(&self) -> bool {
-        self.info.channel_model == "color"
-    }
     pub fn is_bw(&self) -> bool {
         self.info.channel_model == "bw"
-    }
-    pub fn is_filming(&self) -> bool {
-        self.info.stage == "filming"
     }
 
     /// Get density curves as [N][3] f64 array for calibration precision.

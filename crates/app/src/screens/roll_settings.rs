@@ -205,11 +205,6 @@ impl State {
         }
     }
 
-    /// Warning for JPEG scans, `None` if there is no JPEG scan.
-    pub fn jpeg_warning(&self) -> Option<String> {
-        self.scans.jpeg_warning("scan")
-    }
-
     /// The new roll and its project file, `None` while the settings are not
     /// complete or not valid.
     pub fn project(&self) -> Option<Project> {
@@ -411,11 +406,12 @@ mod tests {
     fn jpeg_scan_shows_warning() {
         let mut state = State::default();
         let _ = state.update(imported(&[("/roll/01.tif", SourceKind::Tiff)]));
-        assert_eq!(state.jpeg_warning(), None);
+        assert_eq!(state.scans.jpeg_warning("scan"), None);
         let _ = state.update(imported(&[("/roll/02.jpg", SourceKind::Jpeg)]));
         assert!(
             state
-                .jpeg_warning()
+                .scans
+                .jpeg_warning("scan")
                 .is_some_and(|warning| warning.starts_with("1 JPEG"))
         );
     }

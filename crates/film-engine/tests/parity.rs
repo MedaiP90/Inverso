@@ -62,8 +62,8 @@ fn load(stock: &str) -> Profile {
 fn color_films() -> Vec<String> {
     let mut stocks = EmbeddedSource.profile_stocks().unwrap();
     stocks.retain(|stock| {
-        let profile = load(stock);
-        profile.is_filming() && profile.is_color()
+        let info = load(stock).info;
+        info.stage == "filming" && info.channel_model == "color"
     });
     stocks
 }

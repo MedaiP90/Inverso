@@ -578,7 +578,7 @@ These prompts come before M13-06 (D-277). They are independent, except where "De
 - [x] [M14-04 Load the recent projects in the background](prompts/m14-optimization-cleanup/04-recent-projects-in-background.md) — each project loads on its own thread, so one slow drive does not delay the other cards. A dialog over the start screen keeps the cards, so they do not load again. Checked in the app with a project file that did not answer: the window opened, the other cards filled, and no card moved when the details came. Manual check in the app: the user confirmed that it works.
 - [x] [M14-05 One render queue for the two image views](prompts/m14-optimization-cleanup/05-shared-render-queue.md) — `screens/render_queue.rs` (`RenderQueue`). The behavior does not change.
 - [x] [M14-06 Merge the small copies](prompts/m14-optimization-cleanup/06-small-duplicates.md) — one definition of each helper. The pixels, the UI, and the messages do not change.
-- [ ] [M14-07 Remove the code that only tests or the demo use](prompts/m14-optimization-cleanup/07-remove-test-only-code.md)
+- [x] [M14-07 Remove the code that only tests or the demo use](prompts/m14-optimization-cleanup/07-remove-test-only-code.md) — a normal build has no function of the list, except `frame` of the frame view: the view itself uses it. The display texture of the GPU view keeps the `COPY_SRC` usage, which only the read-back of the tests needs. The number of tests does not change.
 
 ## Open items
 

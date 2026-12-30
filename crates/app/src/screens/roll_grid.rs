@@ -225,6 +225,7 @@ impl State {
     }
 
     /// The "Paste settings" button can be on.
+    #[cfg(test)]
     pub fn can_paste(&self) -> bool {
         self.can_paste
     }
@@ -256,11 +257,13 @@ impl State {
     }
 
     /// The color fringe removal that the side panel shows.
+    #[cfg(test)]
     pub fn fringe_removal(&self) -> Option<FringeRemoval> {
         self.fringe_removal
     }
 
     /// The app measures the lens for the fringe switch.
+    #[cfg(test)]
     pub fn is_measuring_lens(&self) -> bool {
         self.measuring_lens
     }

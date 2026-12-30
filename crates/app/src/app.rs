@@ -316,15 +316,6 @@ impl State {
         }
     }
 
-    /// The error that the banner shows.
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
-    pub fn settings(&self) -> &Settings {
-        &self.settings
-    }
-
     pub fn theme(&self) -> Theme {
         amber()
     }
@@ -337,22 +328,9 @@ impl State {
         }
     }
 
-    /// The open session, `None` also while a roll is open.
-    pub fn session(&self) -> Option<&SessionProject> {
-        match &self.document {
-            Some(Document::Session(project)) => Some(project),
-            Some(Document::Roll(_)) | None => None,
-        }
-    }
-
     /// The thumbnail of a frame for the current roll parameters.
     pub fn thumbnail(&self, frame: usize) -> Option<&image::Handle> {
         self.thumbnails.get(&frame)
-    }
-
-    /// Frames that failed in the last analysis: index and error text.
-    pub fn frame_errors(&self) -> &[(usize, String)] {
-        &self.frame_errors
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {

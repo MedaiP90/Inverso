@@ -411,7 +411,7 @@ mod tests {
         for profile in all_profiles() {
             let info = &profile.info;
             find_illuminant(&info.viewing_illuminant).unwrap();
-            if profile.is_filming() {
+            if info.stage == "filming" {
                 find_illuminant(&info.reference_illuminant).unwrap();
             } else {
                 enlarger::find_enlarger_illuminant(&info.reference_illuminant).unwrap();
@@ -518,7 +518,7 @@ mod tests {
     #[test]
     fn mid_gray_stays_neutral_on_each_color_film() {
         for film in all_profiles() {
-            if !(film.is_filming() && film.is_color()) {
+            if !(film.info.stage == "filming" && film.info.channel_model == "color") {
                 continue;
             }
             let stock = film.info.stock.clone().unwrap();
