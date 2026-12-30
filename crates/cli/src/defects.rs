@@ -5,11 +5,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use indicatif::ProgressBar;
-use inverso_engine::{Backend, DefectClass, DefectMap, Engine, EngineOptions, Progress};
+use inverso_engine::{Backend, DefectClass, DefectMap, Engine, EngineOptions};
 use inverso_project::DefectSettings;
 
 use crate::args::DefectsArgs;
-use crate::convert::Outcome;
+use crate::convert::{Outcome, analyze_if_needed};
 
 /// Runs the `defects` command: detects the defects of each frame of the
 /// project with all classes on, writes the debug images of each frame to
@@ -23,14 +23,7 @@ pub fn run(
 ) -> anyhow::Result<Outcome> {
     let mut roll = inverso_project::load(&args.project)?;
     let engine = Engine::new(EngineOptions::default()).with_backend(backend);
-    let show = |progress: Progress| {
-        bar.set_length(progress.total as u64);
-        bar.set_position(progress.done as u64);
-    };
-    if roll.negative.is_none() {
-        bar.set_message("analyzing");
-        engine.analyze(&mut roll, None, show, cancel)?;
-    }
+    analyze_if_needed(&mut roll, &engine, bar, cancel)?;
     let settings = DefectSettings::all(args.sensitivity.sensitivity());
     let total = roll.frames.len();
     bar.reset();

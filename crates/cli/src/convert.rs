@@ -8,7 +8,7 @@ use anyhow::{Context, bail, ensure};
 use indicatif::ProgressBar;
 use inverso_engine::{
     Backend, Engine, EngineOptions, ExportJob, ExportPresets, ExportReport, ExportSettings,
-    Progress, has_supported_extension,
+    Progress, has_supported_extension, is_hidden,
 };
 use inverso_project::{
     BwOutput, BwSource, DefectSettings, FilmFormat, FilmType, Frame, FringeRemoval, Roll,
@@ -63,16 +63,9 @@ pub fn run(
         ..EngineOptions::default()
     })
     .with_backend(backend);
-    let show = |progress: Progress| {
-        bar.set_length(progress.total as u64);
-        bar.set_position(progress.done as u64);
-    };
-    if roll.negative.is_none() {
-        bar.set_message("analyzing");
-        // The engine logs the frames that the analysis skips; the export
-        // fails on them again and lists them at the end.
-        engine.analyze(&mut roll, None, show, cancel)?;
-    }
+    // The engine logs the frames that the analysis skips; the export
+    // fails on them again and lists them at the end.
+    analyze_if_needed(&mut roll, &engine, bar, cancel)?;
     if args.remove_fringes {
         bar.set_message("measuring the lens");
         turn_on_fringe_removal(&mut roll, &engine, cancel)?;
@@ -84,7 +77,7 @@ pub fn run(
 
     bar.reset();
     bar.set_message("exporting");
-    let report = engine.export(&roll, &indices, &job, show, cancel)?;
+    let report = engine.export(&roll, &indices, &job, show_progress(bar), cancel)?;
     bar.finish_and_clear();
 
     let outcome = print_report(&report, indices.len(), &args.out, |index| {
@@ -92,6 +85,28 @@ pub fn run(
     });
     print_frames_to_check(&roll);
     Ok(outcome)
+}
+
+/// Shows the progress of an engine operation on `bar`.
+pub fn show_progress(bar: &ProgressBar) -> impl Fn(Progress) + Sync {
+    |progress| {
+        bar.set_length(progress.total as u64);
+        bar.set_position(progress.done as u64);
+    }
+}
+
+/// Analyzes `roll` if it has no analysis yet, with the progress on `bar`.
+pub fn analyze_if_needed(
+    roll: &mut Roll,
+    engine: &Engine,
+    bar: &ProgressBar,
+    cancel: &AtomicBool,
+) -> anyhow::Result<()> {
+    if roll.negative.is_none() {
+        bar.set_message("analyzing");
+        engine.analyze(roll, None, show_progress(bar), cancel)?;
+    }
+    Ok(())
 }
 
 /// Tells the user which of the `total` files were written, which failed, and
@@ -428,13 +443,6 @@ pub fn check_out_dir<'a>(
         }
     }
     Ok(())
-}
-
-/// Hidden files are never scans: for example the `._*` metadata files that
-/// macOS writes next to each file on non-Apple drives.
-fn is_hidden(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
 }
 
 fn source_of(roll: &Roll, index: usize) -> &Path {

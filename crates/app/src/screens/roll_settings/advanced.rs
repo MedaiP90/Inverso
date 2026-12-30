@@ -7,8 +7,8 @@ use iced::{Center, Element};
 use inverso_engine::DetectParams;
 use inverso_project::FilmType;
 
-use super::{Message, field};
-use crate::theme::{Icon, MUTED, icon, icon_button, section_label};
+use super::Message;
+use crate::theme::{Icon, MUTED, icon, icon_button, section_label, setting_row};
 
 /// The film types that use a parameter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,7 +240,7 @@ impl Advanced {
                     let input = text_input("", input)
                         .on_input(move |value| Message::AdvancedChanged(index, value))
                         .width(80);
-                    section = section.push(field(
+                    section = section.push(setting_row(
                         param.label,
                         row![input, text(param.unit).color(MUTED)]
                             .spacing(8)

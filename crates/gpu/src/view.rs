@@ -18,7 +18,7 @@ use wgpu::{
 
 use crate::buffers::ReusedBuffer;
 use crate::context::GpuError;
-use crate::pixels::{Conversion, ConversionParams, compute_pipeline, dimension};
+use crate::pixels::{Conversion, ConversionParams, build_validated, compute_pipeline, dimension};
 use crate::print::{PrintConversion, PrintParams};
 use crate::readback::read_back_bytes;
 use crate::shaders;
@@ -107,35 +107,32 @@ impl ViewPipeline {
                 "the window GPU cannot run compute shaders on textures".to_owned(),
             ));
         }
-        device.push_error_scope(ErrorFilter::Validation);
-        let convert_layout = convert_layout(device);
-        let pipeline = Self {
-            convert: layout_pipeline(
-                device,
-                &convert_layout,
-                "view conversion",
-                shaders::CONVERT_VIEW,
-            ),
-            print: layout_pipeline(device, &convert_layout, "view print", shaders::PRINT_VIEW),
-            convert_layout,
-            downsample: compute_pipeline(device, "downsample", shaders::DOWNSAMPLE),
-            tile_side: largest_power_of_two(limits.max_texture_dimension_2d as usize),
-            curve: ReusedBuffer::new(
-                "view tone curve",
-                BufferUsages::STORAGE.union(BufferUsages::COPY_DST),
-            ),
-            lut: ReusedBuffer::new(
-                "view print LUT",
-                BufferUsages::STORAGE.union(BufferUsages::COPY_DST),
-            ),
-            lut_colors: None,
-            tiles: Vec::new(),
-            size: (0, 0),
-        };
-        match pollster::block_on(device.pop_error_scope()) {
-            Some(error) => Err(GpuError::Job(error.to_string())),
-            None => Ok(pipeline),
-        }
+        build_validated(device, || {
+            let convert_layout = convert_layout(device);
+            Self {
+                convert: layout_pipeline(
+                    device,
+                    &convert_layout,
+                    "view conversion",
+                    shaders::CONVERT_VIEW,
+                ),
+                print: layout_pipeline(device, &convert_layout, "view print", shaders::PRINT_VIEW),
+                convert_layout,
+                downsample: compute_pipeline(device, "downsample", shaders::DOWNSAMPLE),
+                tile_side: largest_power_of_two(limits.max_texture_dimension_2d as usize),
+                curve: ReusedBuffer::new(
+                    "view tone curve",
+                    BufferUsages::STORAGE.union(BufferUsages::COPY_DST),
+                ),
+                lut: ReusedBuffer::new(
+                    "view print LUT",
+                    BufferUsages::STORAGE.union(BufferUsages::COPY_DST),
+                ),
+                lut_colors: None,
+                tiles: Vec::new(),
+                size: (0, 0),
+            }
+        })
     }
 
     /// The same pipeline with tiles of at most `side` pixels (rounded down

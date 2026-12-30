@@ -126,6 +126,8 @@ pub const TOP_BAR_HEIGHT: f32 = 52.0;
 const MENU_WIDTH: f32 = 220.0;
 /// Height of the sprocket band on top of a dialog.
 const DIALOG_SPROCKETS: f32 = 14.0;
+/// Width of the label in a [`setting_row`].
+const SETTING_LABEL_WIDTH: f32 = 150.0;
 
 /// The dark amber theme of the app.
 pub fn amber() -> Theme {
@@ -398,6 +400,17 @@ pub fn section_label(label: &str) -> Text<'_> {
         .size(11)
         .font(SANS_SEMIBOLD)
         .color(MUTED)
+}
+
+/// A setting of a form, with its label on the left.
+pub fn setting_row<'a, M: 'a>(label: &'a str, input: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    row![
+        text(label).size(14).width(SETTING_LABEL_WIDTH),
+        input.into()
+    ]
+    .spacing(8)
+    .align_y(iced::Center)
+    .into()
 }
 
 /// A label with its value at the right, above a slider.

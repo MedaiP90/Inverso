@@ -17,7 +17,7 @@ use super::source_files::{self, Folder, SourceFiles};
 use super::{Action, Destination, Project, file_dialog};
 use crate::import::{Import, import};
 use crate::presets::Presets;
-use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, rule, section_label};
+use crate::theme::{self, Icon, MONO, MUTED, icon, icon_button, rule, section_label, setting_row};
 
 // Only the film types that the processing supports.
 const FILM_TYPES: [FilmType; 3] = [FilmType::C41, FilmType::Bw, FilmType::E6];
@@ -31,8 +31,6 @@ const MAX_INNER_MARGIN_PERCENT: f32 = 20.0;
 const WIDTH: f32 = 640.0;
 /// Largest height of the dialog body; a longer body scrolls.
 const MAX_BODY_HEIGHT: f32 = 460.0;
-/// Width of the labels in front of the settings.
-const LABEL_WIDTH: f32 = 150.0;
 
 #[derive(Debug)]
 pub struct State {
@@ -236,28 +234,28 @@ impl State {
 
     /// The new roll dialog.
     pub fn view(&self) -> Element<'_, Message> {
-        let mut roll = column![field(
+        let mut roll = column![setting_row(
             "Film type",
             pick_list(FILM_TYPES, Some(self.film), Message::FilmSelected)
         )]
         .spacing(10);
         if self.film.is_gray() {
             roll = roll
-                .push(field(
+                .push(setting_row(
                     "B&W channel",
                     pick_list(BW_SOURCES, Some(self.bw_source), Message::BwSourceSelected),
                 ))
-                .push(field(
+                .push(setting_row(
                     "Export as",
                     pick_list(BW_OUTPUTS, Some(self.bw_output), Message::BwOutputSelected),
                 ));
         }
         roll = roll.extend([
-            field(
+            setting_row(
                 "Format",
                 pick_list(FilmFormat::ALL, Some(self.format), Message::FormatSelected),
             ),
-            field(
+            setting_row(
                 "Inner margin (%)",
                 text_input("1.5", &self.inner_margin)
                     .on_input(Message::InnerMarginChanged)
@@ -275,7 +273,7 @@ impl State {
         }
         let folders = self.scan_folders();
         if folders.len() > 1 {
-            roll = roll.push(field(
+            roll = roll.push(setting_row(
                 "Save the project in",
                 pick_list(
                     folders,
@@ -389,14 +387,6 @@ impl State {
             .contains(&percent)
             .then_some(percent / 100.0)
     }
-}
-
-/// A setting with its label on the left.
-fn field<'a>(label: &'a str, input: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    row![text(label).size(14).width(LABEL_WIDTH), input.into()]
-        .spacing(8)
-        .align_y(Center)
-        .into()
 }
 
 #[cfg(test)]

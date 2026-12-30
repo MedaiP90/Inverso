@@ -4,14 +4,11 @@
 use std::num::NonZeroU32;
 
 use iced::widget::{column, combo_box, row, text, text_input};
-use iced::{Center, Element, Fill};
+use iced::{Element, Fill};
 use inverso_project::{CaptureDate, RollMetadata};
 
 use crate::presets::{self, Equipment, Presets};
-use crate::theme::{MONO, MUTED};
-
-/// Width of the labels in front of the fields.
-const LABEL_WIDTH: f32 = 150.0;
+use crate::theme::{MONO, MUTED, setting_row};
 
 /// A text field of the form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,7 +167,7 @@ impl MetadataForm {
             Err(()) => warning("The date must be YYYY-MM-DD, for example 2026-12-18."),
         });
         if let Some(device) = &self.scanning_device {
-            form = form.push(labeled(
+            form = form.push(setting_row(
                 "Scanning device",
                 text(device).font(MONO).size(13).color(MUTED),
             ));
@@ -288,12 +285,12 @@ impl MetadataForm {
         field: Field,
         placeholder: &str,
     ) -> Element<'a, Message> {
-        labeled(label, self.input(field, placeholder))
+        setting_row(label, self.input(field, placeholder))
     }
 
     /// A make and a model field in one row.
     fn pair<'a>(&'a self, label: &'a str, make: Field, model: Field) -> Element<'a, Message> {
-        labeled(
+        setting_row(
             label,
             row![self.input(make, "Make"), self.input(model, "Model")].spacing(8),
         )
@@ -316,13 +313,6 @@ fn make_field(field: Field) -> Option<Field> {
         Field::LensModel => Some(Field::LensMake),
         _ => None,
     }
-}
-
-fn labeled<'a>(label: &'a str, input: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    row![text(label).size(14).width(LABEL_WIDTH), input.into()]
-        .spacing(8)
-        .align_y(Center)
-        .into()
 }
 
 fn warning(message: &str) -> Element<'_, Message> {

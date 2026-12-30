@@ -42,7 +42,8 @@ pub use inverso_gpu::{
 };
 pub use inverso_io::{
     BitDepth, DecodeError, DecodeWarning, DecodedFrame, ExportError, InvalidBitDepth, SourceInfo,
-    SourceKind, TiffCompression, has_photo_extension, has_supported_extension, probe, probe_photo,
+    SourceKind, TiffCompression, has_photo_extension, has_supported_extension, is_hidden, probe,
+    probe_photo,
 };
 pub use inverso_print::{
     ENGINE as PRINT_ENGINE, ENGINE_CREDIT as PRINT_ENGINE_CREDIT, Film, FilmGroup, LutSize,

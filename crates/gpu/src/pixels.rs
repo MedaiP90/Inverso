@@ -121,18 +121,13 @@ impl PixelPipeline {
     ///
     /// Returns an error if the device refuses a shader.
     pub fn new(device: &Device, queue: &Queue) -> Result<Self, GpuError> {
-        device.push_error_scope(ErrorFilter::Validation);
-        let pipeline = Self {
+        build_validated(device, || Self {
             flat_field: compute_pipeline(device, "flat field", shaders::FLAT_FIELD),
             crop: compute_pipeline(device, "crop", shaders::CROP_ROTATE),
             convert: compute_pipeline(device, "convert", shaders::CONVERT),
             frame: Mutex::new(FrameBuffers::new()),
             timer: PassTimer::new(device, queue),
-        };
-        match pollster::block_on(device.pop_error_scope()) {
-            Some(error) => Err(GpuError::Job(error.to_string())),
-            None => Ok(pipeline),
-        }
+        })
     }
 
     /// Runs the steps of `job` and reads the result back.
@@ -517,6 +512,20 @@ fn log_pass_times(device: &Device, timer: &PassTimer, passes: &[&'static str], l
 
 pub(crate) fn vec4([x, y, z]: [f32; CHANNELS]) -> [f32; 4] {
     [x, y, z, 0.0]
+}
+
+/// Runs `build`, which compiles the shaders of a pipeline, and gives a shader
+/// that the device refuses as an error.
+pub(crate) fn build_validated<T>(
+    device: &Device,
+    build: impl FnOnce() -> T,
+) -> Result<T, GpuError> {
+    device.push_error_scope(ErrorFilter::Validation);
+    let pipeline = build();
+    match pollster::block_on(device.pop_error_scope()) {
+        Some(error) => Err(GpuError::Job(error.to_string())),
+        None => Ok(pipeline),
+    }
 }
 
 pub(crate) fn compute_pipeline(device: &Device, label: &str, source: &str) -> ComputePipeline {

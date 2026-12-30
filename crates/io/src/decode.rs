@@ -307,6 +307,14 @@ pub fn has_photo_extension(path: &Path) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
 }
 
+/// Returns `true` if the file name starts with a dot. Hidden files are never
+/// scans or photos: for example the `._*` metadata files that macOS writes
+/// next to each file on non-Apple drives.
+pub fn is_hidden(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+}
+
 fn has_raw_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
