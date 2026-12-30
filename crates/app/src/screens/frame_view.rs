@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::thread;
 
-use iced::futures::channel::{mpsc, oneshot};
+use iced::futures::channel::mpsc;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
     button, center, column, container, image, row, scrollable, slider, space, stack, text, toggler,
@@ -31,7 +31,7 @@ use super::roll_grid::check_reason;
 use super::viewer::{
     self, PANEL_WIDTH, PREVIEW_LONG_SIDE, Picture, ROTATION_STEP, number_field, turned_size,
 };
-use super::{Action, Destination, error_text};
+use super::{Action, Destination, error_text, on_thread};
 use crate::edit::{Command, Turn};
 use crate::preview::{encoded_to_rgba, to_display_rgb, to_rgba_preview};
 use crate::theme::{
@@ -497,7 +497,12 @@ impl State {
                             .sample_film_base(&roll, frame, rect)
                             .map_err(error_text)
                     }),
-                    move |result| Message::BaseSampled(target, result),
+                    move |result| {
+                        let result = result.unwrap_or_else(|_| {
+                            Err("the background work stopped unexpectedly".to_owned())
+                        });
+                        Message::BaseSampled(target, result)
+                    },
                 )
             }
             Message::BaseSampled(target, result) => {
@@ -2112,18 +2117,6 @@ fn render(engine: Engine, roll: Roll, request: Request, gpu_view: bool) -> Task<
         _ = sender.unbounded_send(Message::Rendered(request, result));
     });
     Task::run(receiver, std::convert::identity)
-}
-
-/// Runs `work` on its own thread, because the CPU work must not block the
-/// async executor of the window.
-async fn on_thread<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let (sender, receiver) = oneshot::channel();
-    thread::spawn(move || _ = sender.send(work()));
-    receiver
-        .await
-        .unwrap_or_else(|_| Err("the background work stopped unexpectedly".to_owned()))
 }
 
 /// A panel section that works only on the negative: on the print it is

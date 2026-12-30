@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use iced::futures::channel::oneshot;
 use iced::keyboard::Key;
 use iced::widget::{button, column, container, image, row, stack, text};
 use iced::{Element, Event, Length, Size, Subscription, Task, Theme, event, keyboard, window};
@@ -27,8 +26,8 @@ use crate::presets::Presets;
 use crate::preview::orient_handle;
 use crate::screens::{
     Action, BuildCommand, Destination, Document, Project, SessionProject, about, analysis,
-    error_text, export, frame_view, load_session, presets, print_import, print_view, roll_grid,
-    roll_settings, session_grid, settings, welcome,
+    error_text, export, frame_view, load_session, on_thread, presets, print_import, print_view,
+    roll_grid, roll_settings, session_grid, settings, welcome,
 };
 use crate::session_edit::SessionCommand;
 use crate::settings::{Settings, WindowSize};
@@ -251,9 +250,13 @@ impl State {
             .as_deref()
             .map(ExportPresets::load)
             .unwrap_or_default();
+        let recent = match &state.screen {
+            Screen::Welcome(welcome) => welcome.load_details().map(Message::Welcome),
+            _ => Task::none(),
+        };
         let task = file.map_or_else(Task::none, |file| state.import_dropped(file));
         let gpu = state.select_gpu();
-        (state, Task::batch([task, gpu]))
+        (state, Task::batch([recent, task, gpu]))
     }
 
     /// Makes the state on the welcome screen.
@@ -357,6 +360,12 @@ impl State {
             (Screen::Welcome(screen), Message::Welcome(message)) => {
                 screen.update(message).map(Message::Welcome)
             }
+            // The load of the recent projects can end while a dialog is open
+            // over the start screen.
+            (
+                Screen::RollSettings(_, welcome) | Screen::PrintImport(_, welcome),
+                Message::Welcome(message @ welcome::Message::DetailsLoaded(..)),
+            ) => welcome.update(message).map(Message::Welcome),
             (Screen::RollSettings(screen, _), Message::RollSettings(message)) => {
                 screen.update(message).map(Message::RollSettings)
             }
@@ -661,8 +670,7 @@ impl State {
             Action::Navigate(destination) => {
                 // A slider that the keyboard moved sends no release.
                 let rerender = self.end_drag();
-                self.navigate(destination);
-                return rerender;
+                return Task::batch([rerender, self.navigate(destination)]);
             }
             Action::Back => {
                 self.settings_open = false;
@@ -689,8 +697,7 @@ impl State {
             Action::CloseDocument => return self.leave(Leave::CloseDocument),
             Action::Analyzed(analyzed) => {
                 let save = self.finish_analysis(*analyzed);
-                self.navigate(Destination::RollGrid);
-                return save;
+                return Task::batch([save, self.navigate(Destination::RollGrid)]);
             }
             Action::LoadSession(project) => return self.leave(Leave::LoadSession(project)),
             Action::SessionLoaded(thumbnails) => return self.show_session(*thumbnails),
@@ -1117,15 +1124,15 @@ impl State {
         self.lens_cancel = Arc::default();
         let cancel = Arc::clone(&self.lens_cancel);
         let (roll, engine) = (project.roll.clone(), self.engine());
-        let (sender, receiver) = oneshot::channel();
-        thread::spawn({
+        let measurement = on_thread({
             let cancel = Arc::clone(&cancel);
             move || {
-                let result = engine.measure_color_shift(&roll, &cancel);
-                _ = sender.send(result.map_err(error_text));
+                engine
+                    .measure_color_shift(&roll, &cancel)
+                    .map_err(error_text)
             }
         });
-        Task::perform(receiver, move |result| {
+        Task::perform(measurement, move |result| {
             let result = result.unwrap_or_else(|_| Err("the measurement stopped".to_owned()));
             Message::LensMeasured(Arc::clone(&cancel), result)
         })
@@ -1300,10 +1307,7 @@ impl State {
 
     fn do_leave(&mut self, leave: Leave) -> Task<Message> {
         match leave {
-            Leave::CloseDocument => {
-                self.navigate(Destination::Welcome);
-                Task::none()
-            }
+            Leave::CloseDocument => self.navigate(Destination::Welcome),
             Leave::OpenProject(file) => self.open_project(file),
             Leave::Analyze(project) => self.start_analysis(*project),
             Leave::LoadSession(project) => self.start_session(*project),
@@ -1345,15 +1349,21 @@ impl State {
         self.save_settings(settings);
     }
 
-    fn navigate(&mut self, destination: Destination) {
+    /// Shows the screen or the dialog `destination`. The task loads the recent
+    /// projects if the start screen opens.
+    fn navigate(&mut self, destination: Destination) -> Task<Message> {
+        let mut load = Task::none();
         let next = match destination {
             Destination::Welcome => {
-                Screen::Welcome(welcome::State::new(self.settings.recent_projects.clone()))
+                let (welcome, task) = self.take_welcome();
+                load = task;
+                Screen::Welcome(welcome)
             }
-            Destination::RollSettings => Screen::RollSettings(
-                self.before_analysis.take().unwrap_or_default(),
-                welcome::State::new(self.settings.recent_projects.clone()),
-            ),
+            Destination::RollSettings => {
+                let (welcome, task) = self.take_welcome();
+                load = task;
+                Screen::RollSettings(self.before_analysis.take().unwrap_or_default(), welcome)
+            }
             Destination::PrintImport => {
                 let form = self.before_loading.take();
                 if form.is_some() {
@@ -1361,10 +1371,9 @@ impl State {
                     self.document = None;
                     self.release_thumbnail_inputs();
                 }
-                Screen::PrintImport(
-                    form.unwrap_or_default(),
-                    welcome::State::new(self.settings.recent_projects.clone()),
-                )
+                let (welcome, task) = self.take_welcome();
+                load = task;
+                Screen::PrintImport(form.unwrap_or_default(), welcome)
             }
             Destination::Analysis => Screen::Analysis(analysis::State::default()),
             Destination::RollGrid => match self.before_frame_view.take() {
@@ -1375,43 +1384,43 @@ impl State {
                 None => {
                     let Some(grid) = self.roll_grid() else {
                         tracing::warn!("the roll grid opens only with an open roll");
-                        return;
+                        return Task::none();
                     };
                     Screen::RollGrid(Box::new(grid))
                 }
             },
             Destination::FrameView => {
                 tracing::warn!("the frame view opens only with a frame of the open roll");
-                return;
+                return Task::none();
             }
             Destination::SessionGrid => {
                 let Some(mut grid) = self.before_print_view.take() else {
                     tracing::warn!("the session grid opens only with loaded photos");
-                    return;
+                    return Task::none();
                 };
                 grid.resize(self.window_size.width);
                 Screen::SessionGrid(grid)
             }
             Destination::PrintView => {
                 tracing::warn!("the print view opens only with a photo of the open session");
-                return;
+                return Task::none();
             }
             Destination::Settings => {
                 self.settings_open = true;
                 self.settings_page = SettingsPage::Settings;
-                return;
+                return Task::none();
             }
             Destination::Presets => {
                 self.settings_page = SettingsPage::Presets;
-                return;
+                return Task::none();
             }
             Destination::About => {
                 self.settings_page = SettingsPage::About;
-                return;
+                return Task::none();
             }
             Destination::Export => {
                 self.open_export();
-                return;
+                return Task::none();
             }
         };
         self.screen = next;
@@ -1427,6 +1436,29 @@ impl State {
             self.before_frame_view = None;
             self.before_print_view = None;
             self.release_thumbnail_inputs();
+        }
+        load
+    }
+
+    /// Takes the start screen out of the current screen, so a dialog that opens
+    /// or closes does not load the recent projects again. If the current screen
+    /// has none, or its list is old, makes a new one and the task that loads it.
+    fn take_welcome(&mut self) -> (welcome::State, Task<Message>) {
+        let recent = &self.settings.recent_projects;
+        let empty = Screen::Welcome(welcome::State::default());
+        match std::mem::replace(&mut self.screen, empty) {
+            Screen::Welcome(welcome)
+            | Screen::RollSettings(_, welcome)
+            | Screen::PrintImport(_, welcome)
+                if welcome.has_recent_projects(recent) =>
+            {
+                (welcome, Task::none())
+            }
+            _ => {
+                let welcome = welcome::State::new(recent.clone());
+                let load = welcome.load_details().map(Message::Welcome);
+                (welcome, load)
+            }
         }
     }
 
@@ -1474,12 +1506,13 @@ impl State {
             let dropped = print_import::Message::Dropped(vec![path]);
             return self.update(Message::PrintImport(dropped));
         }
-        if self.destination() != Destination::RollSettings {
-            self.navigate(Destination::RollSettings);
-        }
-        self.update(Message::RollSettings(roll_settings::Message::Dropped(
-            vec![path],
-        )))
+        let load = if self.destination() == Destination::RollSettings {
+            Task::none()
+        } else {
+            self.navigate(Destination::RollSettings)
+        };
+        let dropped = roll_settings::Message::Dropped(vec![path]);
+        Task::batch([load, self.update(Message::RollSettings(dropped))])
     }
 
     /// Shows the image at `index` of the open document: a frame in the frame
@@ -1673,11 +1706,7 @@ impl State {
     fn select_gpu(&mut self) -> Task<Message> {
         self.gpu = None;
         let mode = self.settings.gpu;
-        let (sender, receiver) = oneshot::channel();
-        thread::spawn(move || {
-            _ = sender.send(Backend::select(mode));
-        });
-        Task::perform(receiver, move |selection| {
+        Task::perform(on_thread(move || Backend::select(mode)), move |selection| {
             let (backend, notice) = selection.unwrap_or_default();
             Message::GpuSelected(mode, backend, notice)
         })
@@ -1787,12 +1816,7 @@ const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
 /// Waits for `duration` without blocking the executor of the window.
 // shortcut: one sleeping thread for each change; use a timer of the runtime if changes come at a high rate.
 async fn delay(duration: Duration) {
-    let (sender, receiver) = oneshot::channel();
-    thread::spawn(move || {
-        thread::sleep(duration);
-        _ = sender.send(());
-    });
-    _ = receiver.await;
+    _ = on_thread(move || thread::sleep(duration)).await;
 }
 
 /// Asks the user what to do with the unsaved changes of the open document;

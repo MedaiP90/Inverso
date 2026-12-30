@@ -20,6 +20,51 @@ fn starts_on_welcome_screen() {
     assert_eq!(state().destination(), Destination::Welcome);
 }
 
+/// The start screen, also behind a dialog.
+fn start_screen(state: &State) -> &welcome::State {
+    match &state.screen {
+        Screen::Welcome(welcome)
+        | Screen::RollSettings(_, welcome)
+        | Screen::PrintImport(_, welcome) => welcome,
+        _ => panic!("expected the start screen"),
+    }
+}
+
+#[test]
+fn details_of_a_recent_project_reach_the_start_screen_behind_each_dialog() {
+    for open_dialog in [welcome::Message::NewRoll, welcome::Message::PrintPhotos] {
+        let file = PathBuf::from("/no/such/roll/inverso.toml");
+        let settings = Settings {
+            recent_projects: vec![file.clone()],
+            ..Settings::default()
+        };
+        let mut state = State::new(settings, None);
+        let _ = state.update(Message::Welcome(open_dialog));
+        assert_ne!(state.destination(), Destination::Welcome);
+        assert_eq!(start_screen(&state).loading_count(), 1);
+
+        let loaded = welcome::Message::DetailsLoaded(file, None);
+        let _ = state.update(Message::Welcome(loaded));
+        assert_eq!(start_screen(&state).loading_count(), 0);
+
+        let _ = state.navigate(Destination::Welcome);
+        assert_eq!(
+            start_screen(&state).loading_count(),
+            0,
+            "a closed dialog must not load the projects again"
+        );
+    }
+}
+
+#[test]
+fn a_closed_roll_loads_the_recent_projects_again() {
+    let mut state = state_with_roll(1);
+    state.settings.recent_projects = vec![PathBuf::from("/no/such/roll/inverso.toml")];
+    let load = state.navigate(Destination::Welcome);
+    assert_eq!(start_screen(&state).loading_count(), 1);
+    assert_eq!(load.units(), 1);
+}
+
 #[test]
 fn placeholder_screens_navigate_through_the_workflow() {
     let mut state = state();
@@ -87,7 +132,7 @@ fn state_with_roll(frames: u32) -> State {
         roll: Roll::new(FilmType::C41, FilmFormat::Mm35, frames),
         file: PathBuf::from("/roll/roll.inverso.toml"),
     }));
-    state.navigate(Destination::RollGrid);
+    let _ = state.navigate(Destination::RollGrid);
     state
 }
 
@@ -546,7 +591,7 @@ fn unsaved_state(name: &str) -> (State, Project) {
     let mut state = state();
     state.settings.auto_save = false;
     state.document = Some(Document::Roll(project.clone()));
-    state.navigate(Destination::RollGrid);
+    let _ = state.navigate(Destination::RollGrid);
     let _ = state.document_changed();
     (state, project)
 }
@@ -1450,7 +1495,7 @@ fn roll_renders_share_the_thumbnail_inputs_until_the_roll_closes() {
     let mut state = state();
     state.settings.auto_save = false;
     state.document = Some(Document::Roll(project.clone()));
-    state.navigate(Destination::RollGrid);
+    let _ = state.navigate(Destination::RollGrid);
     assert_eq!(rendered_thumbnails(&state), sources.len());
 
     // Without the files, only the shared inputs can give the thumbnails.

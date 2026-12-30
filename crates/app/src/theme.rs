@@ -91,6 +91,10 @@ pub const E6_CANISTER: Color = color!(0x5f8cb4);
 /// The shell of a memory card: a cool slate, so it does not look like a
 /// film canister.
 pub const SD_CARD: Color = color!(0x46525c);
+/// A plain block in place of a picture that loads.
+pub const SKELETON: Color = color!(0x3b322a);
+/// A plain block in place of text that loads, on the paper of a card.
+pub const SKELETON_ON_PAPER: Color = color!(0xd9cebd);
 /// The edge print on the rebate.
 pub const EDGE_PRINT: Color = color!(0xf0a15a);
 /// The dark table under the paper prints: neutral, because it is near photos.

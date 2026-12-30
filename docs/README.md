@@ -575,7 +575,7 @@ These prompts come before M13-06 (D-277). They are independent, except where "De
   | Memory with the full-size view | 0.77 GB | 0.45 GB |
   | Time to make the full-size input | 45 ms | less than 0.1 ms |
 - [x] [M14-03 Work queue for the frames](prompts/m14-optimization-cleanup/03-frame-work-queue.md) — a slow frame does not stop the start of the next frames (D-284). Export of a 12-frame roll: GPU 28.9 → 26.0 s, CPU 32.5 → 31.7 s. The first thumbnails do not get faster. The exported files are identical, except for the time stamp (3 frames compared, CPU). Manual check in the app: the user confirmed that the thumbnails and the export work.
-- [ ] [M14-04 Load the recent projects in the background](prompts/m14-optimization-cleanup/04-recent-projects-in-background.md)
+- [x] [M14-04 Load the recent projects in the background](prompts/m14-optimization-cleanup/04-recent-projects-in-background.md) — each project loads on its own thread, so one slow drive does not delay the other cards. A dialog over the start screen keeps the cards, so they do not load again. Checked in the app with a project file that did not answer: the window opened, the other cards filled, and no card moved when the details came. Manual check in the app: the user confirmed that it works.
 - [ ] [M14-05 One render queue for the two image views](prompts/m14-optimization-cleanup/05-shared-render-queue.md)
 - [ ] [M14-06 Merge the small copies](prompts/m14-optimization-cleanup/06-small-duplicates.md)
 - [ ] [M14-07 Remove the code that only tests or the demo use](prompts/m14-optimization-cleanup/07-remove-test-only-code.md)

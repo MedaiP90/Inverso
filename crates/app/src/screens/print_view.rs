@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use iced::futures::channel::oneshot;
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
     button, center, column, container, image, row, scrollable, sensor, space, stack, text,
@@ -28,7 +27,7 @@ use self::crop::Aspect;
 use self::effects::{EffectsPreview, visible_part};
 use super::print_controls::{self, Change, Values};
 use super::viewer::{self, PANEL_WIDTH, PREVIEW_LONG_SIDE, Picture, turned_size};
-use super::{Action, Destination, error_text, export};
+use super::{Action, Destination, error_text, export, on_thread};
 use crate::edit::Turn;
 use crate::preview::encoded_to_rgba;
 use crate::session_edit::SessionCommand;
@@ -862,15 +861,12 @@ fn needs_new_lut(old: &PrintSettings, new: &PrintSettings) -> bool {
     with_same_light != *old
 }
 
-/// Runs `work` on its own thread, because the CPU work must not block the async
-/// executor of the window. `to_message` gets the result.
+/// Runs `work` on its own thread. `to_message` gets the result.
 fn in_background<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
     to_message: impl Fn(Result<T, String>) -> Message + Send + 'static,
 ) -> Task<Message> {
-    let (sender, receiver) = oneshot::channel();
-    thread::spawn(move || _ = sender.send(work()));
-    Task::perform(receiver, move |result| {
+    Task::perform(on_thread(work), move |result| {
         let result = result.unwrap_or_else(|_| Err("the render stopped unexpectedly".to_owned()));
         to_message(result)
     })
