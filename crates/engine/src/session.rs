@@ -21,7 +21,7 @@ use inverso_project::{PhotoGeometry, PrintSession, SessionPhoto, SessionSettings
 
 use crate::backend::{Backend, GpuNotice, print_photo};
 use crate::engine::{
-    EngineOptions, ExportJob, ExportReport, Progress, Step, check_cancel, frame_format, run_frames,
+    EngineOptions, ExportJob, ExportReport, FrameQueue, Progress, Step, check_cancel, frame_format,
 };
 use crate::error::{EngineError, FrameError, FrameFailure};
 use crate::file_name::{FileNameValues, unique_names};
@@ -293,23 +293,21 @@ impl SessionEngine {
             let lut = cache.lut(&settings, LutSize::Draft)?;
             prints.insert(index, (photo, settings, lut));
         }
-        let max_parallel = EngineOptions::default().max_parallel_frames;
-        let results = run_frames(
-            max_parallel,
-            Step::Thumbnails,
-            photos,
-            &progress,
+        let results = FrameQueue {
+            max_parallel: EngineOptions::default().max_parallel_frames,
+            step: Step::Thumbnails,
+            indices: photos,
+            progress: &progress,
             cancel,
-            |index| {
-                let (photo, settings, lut) = &prints[&index];
-                let input = self.thumbnail_input(index, photo, long_side);
-                let thumbnail = input.map(|(input, auto_exposure)| {
-                    print_view(input, auto_exposure, &photo.geometry, settings, lut.clone())
-                        .render()
-                });
-                on_photo(index, thumbnail);
-            },
-        );
+        }
+        .run(|index| {
+            let (photo, settings, lut) = &prints[&index];
+            let input = self.thumbnail_input(index, photo, long_side);
+            let thumbnail = input.map(|(input, auto_exposure)| {
+                print_view(input, auto_exposure, &photo.geometry, settings, lut.clone()).render()
+            });
+            on_photo(index, thumbnail);
+        });
         if results.len() < photos.len() {
             return Err(EngineError::Cancelled);
         }

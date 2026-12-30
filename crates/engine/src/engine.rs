@@ -2,9 +2,11 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::panic;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 
 use inverso_core::{
     ColorShift, DefectSettings, DensityHistogram, FilmBase, FlatField, LinearImage, Matrix3,
@@ -294,7 +296,14 @@ impl Engine {
         let process = Process::of(roll);
         let indices: Vec<usize> = (0..roll.frames.len()).collect();
         let shared: &Roll = roll;
-        let results = self.run_frames(Step::Decode, &indices, &progress, cancel, |index| {
+        let results = FrameQueue {
+            max_parallel: self.options.max_parallel_frames,
+            step: Step::Decode,
+            indices: &indices,
+            progress: &progress,
+            cancel,
+        }
+        .run(|index| {
             frame_stats(
                 shared.film_base_rect,
                 flat.as_deref(),
@@ -511,7 +520,14 @@ impl Engine {
         };
         let pipeline = self.pipeline(&roll)?;
         let inputs = &self.thumbnail_cache.0;
-        let results = self.run_frames(Step::Thumbnails, frames, &progress, cancel, |index| {
+        let results = FrameQueue {
+            max_parallel: self.options.max_parallel_frames,
+            step: Step::Thumbnails,
+            indices: frames,
+            progress: &progress,
+            cancel,
+        }
+        .run(|index| {
             on_frame(index, pipeline.thumbnail(index, long_side, inputs));
         });
         if results.len() < frames.len() {
@@ -598,7 +614,14 @@ impl Engine {
             return Err(EngineError::NoFrames);
         }
         let indices = shift_frames(roll.frames.len());
-        let results = self.run_frames(Step::Decode, &indices, &|_| {}, cancel, |index| {
+        let results = FrameQueue {
+            max_parallel: self.options.max_parallel_frames,
+            step: Step::Decode,
+            indices: &indices,
+            progress: &|_| {},
+            cancel,
+        }
+        .run(|index| {
             let decoded = inverso_io::decode(&roll.frames[index].source)?;
             Ok(measure_patch_shifts(&decoded.camera_image.image))
         });
@@ -661,7 +684,14 @@ impl Engine {
             metadata: MetadataTemplate::new(&roll.metadata, roll.film, roll.format),
             long_side: job.settings.long_side.map(|side| side.get() as usize),
         };
-        let results = self.run_frames(Step::Export, frames, &progress, cancel, |index| {
+        let results = FrameQueue {
+            max_parallel: self.options.max_parallel_frames,
+            step: Step::Export,
+            indices: frames,
+            progress: &progress,
+            cancel,
+        }
+        .run(|index| {
             // The indices were checked above.
             frame_export.run(&roll.frames[index], &paths[&index])
         });
@@ -733,49 +763,71 @@ impl Engine {
             )
         }))
     }
-
-    /// [`run_frames`] with the frame limit of the engine options.
-    fn run_frames<T: Send>(
-        &self,
-        step: Step,
-        indices: &[usize],
-        progress: &(impl Fn(Progress) + Sync),
-        cancel: &AtomicBool,
-        work: impl Fn(usize) -> T + Sync,
-    ) -> Vec<(usize, T)> {
-        let max_parallel = self.options.max_parallel_frames;
-        run_frames(max_parallel, step, indices, progress, cancel, work)
-    }
 }
 
-/// Runs `work` for each frame index and returns the results in the
-/// order of `indices`. At most `max_parallel` frames run at the
-/// same time, to limit the memory. The steps inside each frame still use
-/// all threads. A frame does not start after `cancel` is set.
-pub(crate) fn run_frames<T: Send>(
-    max_parallel: usize,
-    step: Step,
-    indices: &[usize],
-    progress: &(impl Fn(Progress) + Sync),
-    cancel: &AtomicBool,
-    work: impl Fn(usize) -> T + Sync,
-) -> Vec<(usize, T)> {
-    let total = indices.len();
-    let done = AtomicUsize::new(0);
-    let mut results = Vec::with_capacity(total);
-    // shortcut: each chunk waits for its slowest frame; use a work queue if mixed frame sizes make this slow.
-    for chunk in indices.chunks(max_parallel.max(1)) {
-        results.par_extend(chunk.par_iter().filter_map(|&index| {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
+/// The frames of one step of a roll or a session, and how to run them.
+pub(crate) struct FrameQueue<'a, P> {
+    /// Largest number of frames at the same time, to limit the memory. The
+    /// threads of the shared pool limit it too. Values below 1 count as 1.
+    pub(crate) max_parallel: usize,
+    pub(crate) step: Step,
+    pub(crate) indices: &'a [usize],
+    /// Gets the count of the finished frames after each frame.
+    pub(crate) progress: &'a P,
+    /// A frame does not start after this is set.
+    pub(crate) cancel: &'a AtomicBool,
+}
+
+impl<P: Fn(Progress) + Sync> FrameQueue<'_, P> {
+    /// Runs `work` for each frame index and returns the results in the
+    /// order of the indices. When a frame ends, the next one starts at once.
+    ///
+    /// # Panics
+    ///
+    /// Panics with the panic of a frame, after the other frames end.
+    pub(crate) fn run<T: Send>(&self, work: impl Fn(usize) -> T + Sync) -> Vec<(usize, T)> {
+        let total = self.indices.len();
+        let next = AtomicUsize::new(0);
+        let done = AtomicUsize::new(0);
+        let run_queue = || {
+            let mut finished = Vec::new();
+            while !self.cancel.load(Ordering::Relaxed) {
+                let position = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&index) = self.indices.get(position) else {
+                    break;
+                };
+                let result = work(index);
+                let done = done.fetch_add(1, Ordering::Relaxed) + 1;
+                (self.progress)(Progress {
+                    step: self.step,
+                    done,
+                    total,
+                });
+                finished.push((position, (index, result)));
             }
-            let result = work(index);
-            let done = done.fetch_add(1, Ordering::Relaxed) + 1;
-            progress(Progress { step, done, total });
-            Some((index, result))
-        }));
+            finished
+        };
+        let thread_count = self
+            .max_parallel
+            .max(1)
+            .min(rayon::current_num_threads())
+            .min(total);
+        // Not threads of the shared pool: such a thread can start another frame
+        // while it waits for the steps inside its own frame, which breaks the limit.
+        let mut finished: Vec<(usize, (usize, T))> = thread::scope(|scope| {
+            let threads: Vec<_> = (0..thread_count).map(|_| scope.spawn(run_queue)).collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| {
+                    thread
+                        .join()
+                        .unwrap_or_else(|payload| panic::resume_unwind(payload))
+                })
+                .collect()
+        });
+        finished.sort_unstable_by_key(|(position, _)| *position);
+        finished.into_iter().map(|(_, result)| result).collect()
     }
-    results
 }
 
 /// Indices of the frames that give the color shift of a roll with `count`
@@ -1079,7 +1131,136 @@ fn split_failures<T>(results: Vec<(usize, Result<T, FrameError>)>) -> (Vec<T>, V
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
     use super::*;
+
+    /// A lost signal fails the test after this time, so it does not hang.
+    const SIGNAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+    /// Runs a [`FrameQueue`] without progress, in a pool of `threads` threads, so a
+    /// test does not depend on the cores of the computer.
+    fn run_in_pool<T: Send>(
+        threads: usize,
+        max_parallel: usize,
+        indices: &[usize],
+        cancel: &AtomicBool,
+        work: impl Fn(usize) -> T + Sync,
+    ) -> Vec<(usize, T)> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            FrameQueue {
+                max_parallel,
+                step: Step::Decode,
+                indices,
+                progress: &|_| {},
+                cancel,
+            }
+            .run(&work)
+        })
+    }
+
+    /// The largest number of frames at the same time, for 64 frames that use
+    /// `rayon` inside.
+    fn most_frames_at_once(threads: usize, max_parallel: usize) -> usize {
+        let running = AtomicUsize::new(0);
+        let most = AtomicUsize::new(0);
+        let indices: Vec<usize> = (0..64).collect();
+        let results = run_in_pool(
+            threads,
+            max_parallel,
+            &indices,
+            &AtomicBool::new(false),
+            |index| {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                let sum: usize = (0..20_000_usize)
+                    .into_par_iter()
+                    .map(|value| std::hint::black_box(value ^ index))
+                    .sum();
+                running.fetch_sub(1, Ordering::SeqCst);
+                sum
+            },
+        );
+        assert_eq!(results.len(), indices.len());
+        most.into_inner()
+    }
+
+    #[test]
+    fn frames_that_use_rayon_stay_below_the_limit() {
+        assert!(most_frames_at_once(4, 2) <= 2);
+    }
+
+    #[test]
+    fn a_limit_of_zero_counts_as_one() {
+        assert_eq!(most_frames_at_once(4, 0), 1);
+    }
+
+    #[test]
+    fn a_small_thread_pool_lowers_the_limit() {
+        assert_eq!(most_frames_at_once(1, 4), 1);
+    }
+
+    #[test]
+    fn a_slow_frame_does_not_stop_the_others_or_change_the_order() {
+        let indices = [7, 3, 9, 1, 5];
+        let (sender, receiver) = mpsc::channel();
+        let receiver = Mutex::new(receiver);
+        let results = run_in_pool(2, 2, &indices, &AtomicBool::new(false), |index| {
+            if index == indices[0] {
+                let receiver = receiver.lock().unwrap();
+                for _ in &indices[1..] {
+                    receiver
+                        .recv_timeout(SIGNAL_TIMEOUT)
+                        .expect("the other frames end during the slow frame");
+                }
+            } else {
+                sender.send(()).unwrap();
+            }
+            index * 10
+        });
+        assert_eq!(results, [(7, 70), (3, 30), (9, 90), (1, 10), (5, 50)]);
+    }
+
+    #[test]
+    fn no_frame_starts_after_the_cancel() {
+        let cancel = AtomicBool::new(false);
+        let results = run_in_pool(1, 1, &[0, 1, 2, 3], &cancel, |index| {
+            cancel.store(index == 1, Ordering::Relaxed);
+        });
+        assert_eq!(results, [(0, ()), (1, ())]);
+    }
+
+    #[test]
+    fn progress_counts_each_finished_frame() {
+        let seen = Mutex::new(Vec::new());
+        let progress = |progress: Progress| seen.lock().unwrap().push(progress.done);
+        let cancel = AtomicBool::new(false);
+        FrameQueue {
+            max_parallel: 2,
+            step: Step::Decode,
+            indices: &[4, 5, 6],
+            progress: &progress,
+            cancel: &cancel,
+        }
+        .run(|_| {});
+        let mut seen = seen.into_inner().unwrap();
+        // Two threads can report in another order than they count.
+        seen.sort_unstable();
+        assert_eq!(seen, [1, 2, 3]);
+    }
+
+    #[test]
+    #[should_panic(expected = "frame 2 is broken")]
+    fn a_panic_of_a_frame_reaches_the_caller() {
+        run_in_pool(2, 2, &[0, 1, 2, 3], &AtomicBool::new(false), |index| {
+            assert!(index != 2, "frame {index} is broken");
+        });
+    }
 
     #[test]
     fn shift_frames_have_equal_steps_and_both_ends() {
