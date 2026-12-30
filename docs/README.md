@@ -304,6 +304,11 @@ Decisions from the planning interview (2026-12-05). Where a decision differs fro
 | D-274 | Second beta and release conditions (user choice, M13-06): `v1.2.0-beta.2` comes before the final release, because M13-05 changed the GPU code after `v1.2.0-beta.1`. A missing test on Windows (also with a slow GPU) or on macOS does not block `v1.2.0`; it stays in "Open items". The difference of the GPU dust mask on real scans is corrected after 1.2.0, in a separate prompt. Changes D-267: the final release does not need a proof on a slow Windows GPU. | film engine plan 4 |
 | D-275 | Switch for the effects of a digital print (user choice, after `v1.2.0-beta.2`): `effects` in `[print]` and in `[photos.print]` of the session file, default `true`. With `false`, the preview, the export, and the print have only the colors: no grain, halation, glare, coupler diffusion, or sharpening. The amounts of grain and halation stay in the file. The session format stays at version 1, because no final release has it yet; a beta that does not know the key ignores it and prints with effects. The CLI has no option for it. Changes D-242. | digital prints plan 3.7, 4.4 |
 | D-276 | "Preview effects" stays a button (user choice), but the effects stay on screen after a zoom, a pan, or a new window size. The old part stays until the render of the new visible area is ready. This render starts 150 ms after the last movement, because the engine cannot stop a render on the CPU. A change of the settings, the photo, or the stage still goes back to the colors. Changes D-258. | digital prints plan 3.7 |
+| D-277 | Order of release 1.2.0 (user choice): all M14 prompts come before the final release M13-06. M14 changes the program after `v1.2.0-beta.2`, so M13-06 asks the user if a third beta is necessary. Changes D-274. | film engine plan 4 |
+| D-278 | Memory limit of the thumbnail cache (user choice, M14-01): 256 MB, about 300 images of 320 px. When the cache is full, the other images decode at each render, as before. | 4.2 |
+| D-279 | Recent projects that load (user choice, M14-04): each card is a skeleton loader, with the real name and plain blocks in place of the picture and the details. | — |
+| D-280 | Setting row of the export dialog (user choice, M14-06): it keeps its own width, spacing, and text size. Only the rows of the roll settings and the metadata form are merged. | — |
+| D-281 | Code that only tests or the demo use (user choice, M14-07): `widgets_demo.rs` is deleted, and test hooks are not in a normal build. Changes the rule of M8b-01, which kept them public. | — |
 
 ## Progress
 
@@ -511,7 +516,7 @@ Plan: [inverso-digital-prints-plan.md](inverso-digital-prints-plan.md). Read als
 
 ### M13 — Film engine and GPU for digital prints
 
-Plan: [inverso-film-engine-plan.md](inverso-film-engine-plan.md). Order: M13-01 to M13-04, then M12-12 (beta), then M13-05 and M13-06.
+Plan: [inverso-film-engine-plan.md](inverso-film-engine-plan.md). Order: M13-01 to M13-04, then M12-12 (beta), then M13-05, M14, and M13-06 (D-277).
 
 - [x] [M13-01 Film engine in the repository](prompts/m13-film-engine/01-copy-engine.md) — `crates/film-engine` has the CPU engine and the film data, without wgpu and unsafe code. On Linux, 300 renders (22 films, 4 papers for Portra 400, all effects and colors only, 3 color spaces, 2 film sizes) are identical bit for bit before and after. The GPU tests of the fork did not move: M13-03 needs them. Dev builds compile the crate with full optimization. Open: a CI run on Windows and macOS. The CPU path on macOS changed, because it does not use Accelerate any more.
 - [x] [M13-02 Remove the unused engine code](prompts/m13-film-engine/02-remove-unused-code.md) — `crates/film-engine` has 9,616 lines of Rust, before 15,274. 659 output hashes (all films and papers, all effects and colors only, 3 color spaces, previews, auto exposure) are identical before and after, on Linux. `rustfft` and `byteorder` are not direct dependencies now. The `precision-f64` feature is removed. M13-03 can make a private module public again if the GPU chain needs it.
@@ -548,7 +553,19 @@ Plan: [inverso-film-engine-plan.md](inverso-film-engine-plan.md). Order: M13-01 
   | 100 MP | 82 s (CPU) | 7.2 s | not possible | 3.4 GB | 0.07 s |
 
   Time from Ctrl-C to the end of `inverso-cli print`: 0.11–0.44 s at 45 MP, and 0.15–0.30 s at 99 MP during the work of the GPU. A cancel during the decoding of the 99 MP TIFF took 0.71 s. No file is written. The user checked a 45 MP export in the app: the window stays usable, and "Cancel" works.
-- [ ] [M13-06 Final release 1.2.0](prompts/m13-film-engine/06-final-release.md) — in progress: the checks are done, and the version is `1.2.0-beta.2` (D-274). Open: the tests of the user with this beta, then the version `1.2.0`.
+- [ ] [M13-06 Final release 1.2.0](prompts/m13-film-engine/06-final-release.md) — in progress: the checks are done, and the version is `1.2.0-beta.2` (D-274). Open: all M14 prompts (D-277), the tests of the user, then the version `1.2.0`.
+
+### M14 — Optimization and cleanup
+
+These prompts come before M13-06 (D-277). They are independent, except where "Depends on" names another one. M14-01 has the most value for the user.
+
+- [ ] [M14-01 Thumbnails without a new decode](prompts/m14-optimization-cleanup/01-thumbnail-input-cache.md)
+- [ ] [M14-02 Less memory for digital prints](prompts/m14-optimization-cleanup/02-print-memory.md)
+- [ ] [M14-03 Work queue for the frames](prompts/m14-optimization-cleanup/03-frame-work-queue.md)
+- [ ] [M14-04 Load the recent projects in the background](prompts/m14-optimization-cleanup/04-recent-projects-in-background.md)
+- [ ] [M14-05 One render queue for the two image views](prompts/m14-optimization-cleanup/05-shared-render-queue.md)
+- [ ] [M14-06 Merge the small copies](prompts/m14-optimization-cleanup/06-small-duplicates.md)
+- [ ] [M14-07 Remove the code that only tests or the demo use](prompts/m14-optimization-cleanup/07-remove-test-only-code.md)
 
 ## Open items
 
