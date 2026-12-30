@@ -216,8 +216,9 @@ pub enum Message {
     ActualPixels,
     ViewportChanged(Viewport),
     Rendered(Request, Result<Shown, String>),
-    /// The GPU failed in a render, and the CPU made the image.
-    GpuFailed(String),
+    /// A render failed, or the GPU failed and the CPU made the image: the text
+    /// for the user.
+    Failed(String),
     /// The window GPU cannot draw the print: the reason.
     GpuViewFailed(String),
     /// The render of this request waits for the defect detection.
@@ -410,14 +411,11 @@ impl State {
             Message::ActualPixels => self.set_viewport(self.viewport.actual_pixels()),
             Message::ViewportChanged(viewport) => self.set_viewport(viewport),
             Message::Rendered(request, result) => return self.finish(request, result),
-            Message::GpuFailed(text) => return Action::Error(text),
+            Message::Failed(text) => return Action::Error(text),
             Message::GpuViewFailed(text) => {
                 // The print renders again, on the `image` path.
                 self.renders.ask_again();
-                return Action::Run(Task::batch([
-                    self.start_queued(),
-                    Task::done(Message::GpuFailed(text)),
-                ]));
+                return run_with_error(self.start_queued(), text);
             }
             Message::DetectingDefects(request) => {
                 self.detecting = self.renders.running() == Some(request);
@@ -2023,7 +2021,7 @@ impl State {
                 self.show(shown);
                 Action::Run(task)
             }
-            Err(error) => Action::Error(error),
+            Err(error) => run_with_error(task, error),
         }
     }
 
@@ -2085,6 +2083,11 @@ impl State {
     }
 }
 
+/// Runs `task` and shows `error` in the banner.
+fn run_with_error(task: Task<Message>, error: String) -> Action<Message> {
+    Action::Run(Task::batch([task, Task::done(Message::Failed(error))]))
+}
+
 /// Renders the image of `request` on its own thread, because the CPU work
 /// must not block the async executor of the window. The stream tells when
 /// the render waits for the defect detection, and ends with the image.
@@ -2099,7 +2102,7 @@ fn render(engine: Engine, roll: Roll, request: Request, gpu_view: bool) -> Task<
         };
         let result = render_image(&engine, &roll, request, gpu_view, detecting);
         if let Ok((_, Some(notice))) = &result {
-            _ = sender.unbounded_send(Message::GpuFailed(notice.text().to_owned()));
+            _ = sender.unbounded_send(Message::Failed(notice.text().to_owned()));
         }
         let result = result.map(|(shown, _)| shown);
         _ = sender.unbounded_send(Message::Rendered(request, result));

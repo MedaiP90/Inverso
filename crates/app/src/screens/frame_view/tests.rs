@@ -86,8 +86,26 @@ fn render_error_of_the_wanted_image_is_shown() {
         request(0, Stage::After, false),
         Err("cannot decode".to_owned()),
     ));
-    assert!(matches!(action, Action::Error(error) if error == "cannot decode"));
+    assert!(matches!(action, Action::Run(task) if task.units() == 1));
     assert_eq!(state.renders.running(), None);
+
+    let action = state.update(Message::Failed("cannot decode".to_owned()));
+    assert!(matches!(action, Action::Error(error) if error == "cannot decode"));
+}
+
+#[test]
+fn an_error_does_not_stop_the_render_after_an_edit() {
+    let mut state = open(roll(1), 0);
+    let first = request(0, Stage::After, false);
+    let _ = state.set_roll(roll(1), &[0]);
+
+    let action = state.update(Message::Rendered(first, Err("failed".to_owned())));
+
+    assert_eq!(state.renders.running(), Some(first));
+    let Action::Run(task) = action else {
+        panic!("the next render must start");
+    };
+    assert_eq!(task.units(), 2, "the next render and the error");
 }
 
 #[test]
