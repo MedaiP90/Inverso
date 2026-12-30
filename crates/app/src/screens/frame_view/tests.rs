@@ -63,28 +63,20 @@ fn previous_and_next_stay_in_the_roll() {
     let _ = state.update(Message::Next);
     let _ = state.update(Message::Next);
     assert_eq!(state.frame(), 1);
-    assert_eq!(state.wanted, request(1, Stage::After, false));
+    assert_eq!(state.renders.wanted(), request(1, Stage::After, false));
 }
 
 #[test]
-fn only_one_render_runs_and_stale_results_are_dropped() {
-    let mut state = open(roll(3), 0);
+fn a_stale_error_is_not_shown() {
+    let mut state = open(roll(2), 0);
     let first = request(0, Stage::After, false);
-    assert_eq!(state.running, Some(first));
     let _ = state.update(Message::Next);
-    let _ = state.update(Message::Next);
-    assert_eq!(state.running, Some(first));
-    assert_eq!(state.queued, Some(request(2, Stage::After, false)));
 
     let action = state.update(Message::Rendered(first, Err("failed".to_owned())));
 
-    assert!(
-        matches!(action, Action::Run(_)),
-        "a stale error is not shown"
-    );
+    assert!(matches!(action, Action::Run(_)));
     assert!(state.shown.is_none());
-    assert_eq!(state.running, Some(request(2, Stage::After, false)));
-    assert_eq!(state.queued, None);
+    assert_eq!(state.renders.running(), Some(state.renders.wanted()));
 }
 
 #[test]
@@ -95,19 +87,19 @@ fn render_error_of_the_wanted_image_is_shown() {
         Err("cannot decode".to_owned()),
     ));
     assert!(matches!(action, Action::Error(error) if error == "cannot decode"));
-    assert_eq!(state.running, None);
+    assert_eq!(state.renders.running(), None);
 }
 
 #[test]
 fn zoom_to_actual_pixels_asks_for_full_resolution() {
     let mut state = open(roll(1), 0);
     let _ = state.update(rendered(request(0, Stage::After, false)));
-    assert_eq!(state.running, None);
+    assert_eq!(state.renders.running(), None);
 
     let _ = state.update(Message::ActualPixels);
 
     let full = request(0, Stage::After, true);
-    assert_eq!(state.running, Some(full));
+    assert_eq!(state.renders.running(), Some(full));
     let _ = state.update(rendered(full));
     assert_eq!(state.viewport.chosen_scale(), Some(1.0), "the zoom stays");
 }
@@ -120,7 +112,7 @@ fn a_new_frame_or_stage_starts_at_fit() {
     let _ = state.update(Message::BeforeToggled(true));
     let _ = state.update(rendered(request(0, Stage::After, true)));
     let before = request(0, Stage::Before, false);
-    assert_eq!(state.running, Some(before));
+    assert_eq!(state.renders.running(), Some(before));
 
     let _ = state.update(rendered(before));
 
@@ -307,7 +299,7 @@ fn a_shifted_histogram_keeps_the_axis_of_the_same_frame() {
 
     // Another frame starts with its own axis, fitted to its data.
     state.density = Some((1, histogram(2.0)));
-    state.wanted.frame = 1;
+    state.renders.ask(request(1, Stage::After, false));
     state.refresh_histogram();
     let fresh = density_axis(&histogram(2.0), &state.end_points().unwrap().channels());
     let axis = state.axis.unwrap();

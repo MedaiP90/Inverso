@@ -21,6 +21,7 @@ mod metadata_form;
 pub mod print_controls;
 mod print_note;
 mod print_table;
+mod render_queue;
 mod selection;
 mod viewer;
 

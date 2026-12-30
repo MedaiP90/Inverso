@@ -26,6 +26,7 @@ use inverso_project::{PhotoGeometry, PrintSession, SessionPhoto, SessionSettings
 use self::crop::Aspect;
 use self::effects::{EffectsPreview, visible_part};
 use super::print_controls::{self, Change, Values};
+use super::render_queue::RenderQueue;
 use super::viewer::{self, PANEL_WIDTH, PREVIEW_LONG_SIDE, Picture, turned_size};
 use super::{Action, Destination, error_text, export, on_thread};
 use crate::edit::Turn;
@@ -87,13 +88,7 @@ pub struct Shown {
 pub struct State {
     session: PrintSession,
     engine: SessionEngine,
-    /// The last image that the user asked for.
-    wanted: Request,
-    /// A request that waits for the running render.
-    queued: Option<Request>,
-    /// At most one render runs, so fast photo changes do not decode many
-    /// photos at the same time.
-    running: Option<Request>,
+    renders: RenderQueue<Request>,
     /// Images of an older revision do not show. During a drag this is the
     /// first step of the drag, so the image follows the control.
     oldest_usable: u64,
@@ -171,7 +166,7 @@ impl State {
         wgpu_renderer: bool,
     ) -> (Self, Task<Message>) {
         let revision = next_revision();
-        let wanted = Request {
+        let first = Request {
             photo,
             stage: Stage::Print,
             full_resolution: false,
@@ -182,9 +177,7 @@ impl State {
             exports_other_colors: exports_other_colors(&session),
             session,
             engine: engine.for_screen(),
-            wanted,
-            queued: None,
-            running: None,
+            renders: RenderQueue::new(first),
             oldest_usable: revision,
             dragging: false,
             shown: None,
@@ -201,7 +194,7 @@ impl State {
             wgpu_renderer,
             gpu_view_failure: Failure::default(),
         };
-        let task = state.ask(wanted);
+        let task = state.start_queued();
         (state, task)
     }
 
@@ -240,7 +233,7 @@ impl State {
         if (&old, old_geometry) != (&self.settings(), new_geometry) {
             self.effects.drop_all();
         }
-        if !affected.contains(&self.wanted.photo) {
+        if !affected.contains(&self.renders.wanted().photo) {
             // An edit of other photos can end a drag of this photo.
             return if dragging {
                 Task::none()
@@ -252,7 +245,7 @@ impl State {
         let drag_starts = dragging && !self.dragging;
         self.dragging = dragging;
         // The overlay shows a new crop, so a crop drag waits for no render.
-        if self.wanted.stage == Stage::Crop && old == self.settings() {
+        if self.renders.wanted().stage == Stage::Crop && old == self.settings() {
             return Task::none();
         }
         let revision = next_revision();
@@ -263,13 +256,13 @@ impl State {
             (Some(old), Some(new)) if dragging && needs_new_lut(&old.print, &new.print) => {
                 LutSize::Live
             }
-            _ if dragging => self.wanted.lut_size,
+            _ if dragging => self.renders.wanted().lut_size,
             _ => LutSize::Fine,
         };
         self.ask(Request {
             lut_size,
             revision,
-            ..self.wanted
+            ..self.renders.wanted()
         })
     }
 
@@ -277,13 +270,13 @@ impl State {
     /// fast LUT.
     pub fn end_drag(&mut self) -> Task<Message> {
         self.dragging = false;
-        self.oldest_usable = self.wanted.revision;
-        if self.wanted.lut_size == LutSize::Fine {
+        self.oldest_usable = self.renders.wanted().revision;
+        if self.renders.wanted().lut_size == LutSize::Fine {
             return Task::none();
         }
         self.ask(Request {
             lut_size: LutSize::Fine,
-            ..self.wanted
+            ..self.renders.wanted()
         })
     }
 
@@ -300,7 +293,7 @@ impl State {
     }
 
     pub fn update(&mut self, message: Message) -> Action<Message> {
-        let photo = self.wanted.photo;
+        let photo = self.renders.wanted().photo;
         match message {
             Message::BackToGrid => Action::Navigate(Destination::SessionGrid),
             Message::Previous => Action::Run(self.go_to_photo(photo.checked_sub(1))),
@@ -330,7 +323,7 @@ impl State {
             Message::Rendered(request, result) => self.finish(request, result),
             Message::GpuViewFailed(text) => {
                 // The print renders again, on the `image` path.
-                self.queued = Some(self.wanted);
+                self.renders.ask_again();
                 run_with_error(self.start_queued(), text)
             }
             Message::Failed(text) => Action::Error(text),
@@ -360,7 +353,7 @@ impl State {
                 Action::EditSession(self.crop_command(viewer::crop_of(None, 0.0)))
             }
             // The crop stage does not show the turn, so a key must not change it.
-            Message::Orient(_) if self.wanted.stage == Stage::Crop => Action::None,
+            Message::Orient(_) if self.renders.wanted().stage == Stage::Crop => Action::None,
             Message::Orient(turn) => Action::Orient(vec![photo], turn),
             Message::Controls(message) => self
                 .controls
@@ -371,7 +364,7 @@ impl State {
 
     /// The edit of the photo on screen for `change` of a control.
     fn change(&self, change: Change) -> Action<Message> {
-        let (session, photo) = (&self.session, self.wanted.photo);
+        let (session, photo) = (&self.session, self.renders.wanted().photo);
         match change {
             Change::Set(values) => {
                 Action::EditSession(SessionCommand::set_photo(session, photo, &values))
@@ -397,7 +390,7 @@ impl State {
                 modifiers,
                 ..
             } if !modifiers.command() && character.eq_ignore_ascii_case(COMPARE_KEY) => {
-                let stage = match self.wanted.stage {
+                let stage = match self.renders.wanted().stage {
                     Stage::Photo => Stage::Print,
                     Stage::Print | Stage::Crop => Stage::Photo,
                 };
@@ -424,7 +417,7 @@ impl State {
     }
 
     fn photo(&self) -> Option<&SessionPhoto> {
-        self.session.photos.get(self.wanted.photo)
+        self.session.photos.get(self.renders.wanted().photo)
     }
 
     /// The settings that print the photo on screen.
@@ -443,7 +436,7 @@ impl State {
     /// photo changes nothing.
     fn go_to_photo(&mut self, photo: Option<usize>) -> Task<Message> {
         match photo.filter(|&photo| photo < self.session.photos.len()) {
-            Some(photo) => self.change_image(photo, self.wanted.stage),
+            Some(photo) => self.change_image(photo, self.renders.wanted().stage),
             None => Task::none(),
         }
     }
@@ -477,10 +470,10 @@ impl State {
             self.overlay.set_viewport(viewport, size);
         }
         let actual_size = viewport.chosen_scale().is_some_and(|scale| scale >= 1.0);
-        if actual_size && !self.wanted.full_resolution && !self.uses_gpu_view() {
+        if actual_size && !self.renders.wanted().full_resolution && !self.uses_gpu_view() {
             let image = self.ask(Request {
                 full_resolution: true,
-                ..self.wanted
+                ..self.renders.wanted()
             });
             return Task::batch([effects, image]);
         }
@@ -501,10 +494,10 @@ impl State {
     /// print of this photo with its last geometry.
     fn print_size(&self) -> Option<Size> {
         let shown = self.shown.as_ref()?;
-        let is_print = self.wanted.stage == Stage::Print
+        let is_print = self.renders.wanted().stage == Stage::Print
             && shown.request.stage == Stage::Print
-            && shown.request.photo == self.wanted.photo
-            && shown.request.revision == self.wanted.revision;
+            && shown.request.photo == self.renders.wanted().photo
+            && shown.request.revision == self.renders.wanted().revision;
         is_print.then_some(shown.size)
     }
 
@@ -518,7 +511,7 @@ impl State {
             return Task::none();
         };
         self.effects.ask(effects::Request {
-            photo: self.wanted.photo,
+            photo: self.renders.wanted().photo,
             part,
             scale: self.viewport.scale(self.image_area, size),
             delay,
@@ -563,19 +556,14 @@ impl State {
     /// Asks for an image. It starts now if no render runs, else after the
     /// running render; an older waiting request is dropped.
     fn ask(&mut self, request: Request) -> Task<Message> {
-        self.wanted = request;
-        self.queued = (self.running != Some(request)).then_some(request);
+        self.renders.ask(request);
         self.start_queued()
     }
 
     fn start_queued(&mut self) -> Task<Message> {
-        if self.running.is_some() {
-            return Task::none();
-        }
-        let Some(request) = self.queued.take() else {
+        let Some(request) = self.renders.take_next() else {
             return Task::none();
         };
-        self.running = Some(request);
         let (engine, session) = (self.engine.clone(), self.session.clone());
         let gpu_view = self.uses_gpu_view();
         in_background(
@@ -587,9 +575,7 @@ impl State {
     /// Shows a finished render if it is still usable. Then starts the waiting
     /// request.
     fn finish(&mut self, request: Request, result: Result<Shown, String>) -> Action<Message> {
-        if self.running == Some(request) {
-            self.running = None;
-        }
+        self.renders.finish(request);
         let task = self.start_queued();
         if !self.is_usable(request) {
             return Action::Run(task);
@@ -614,8 +600,8 @@ impl State {
     /// too old. During a drag, an image of an older step shows, because the user
     /// moves the control faster than the images are ready.
     fn is_usable(&self, request: Request) -> bool {
-        request.photo == self.wanted.photo
-            && request.stage == self.wanted.stage
+        request.photo == self.renders.wanted().photo
+            && request.stage == self.renders.wanted().stage
             && request.revision >= self.oldest_usable
     }
 
@@ -638,7 +624,7 @@ impl State {
 
     fn image_area(&self) -> Element<'_, Message> {
         let content = match &self.shown {
-            None if self.running.is_some() => space().into(),
+            None if self.renders.running().is_some() => space().into(),
             None => center(text("No image.")).into(),
             Some(shown) => {
                 let image = shown
@@ -677,12 +663,15 @@ impl State {
         if self.effects.is_pending() {
             return Some("Rendering effects…".to_owned());
         }
-        self.running?;
+        self.renders.running()?;
         let shown = self.shown.as_ref().map(|shown| shown.request);
-        if shown.is_none_or(|shown| shown.photo != self.wanted.photo) {
-            return Some(format!("Loading photo {}…", self.wanted.photo + 1));
+        if shown.is_none_or(|shown| shown.photo != self.renders.wanted().photo) {
+            return Some(format!(
+                "Loading photo {}…",
+                self.renders.wanted().photo + 1
+            ));
         }
-        (self.wanted.full_resolution && shown.is_some_and(|shown| !shown.full_resolution))
+        (self.renders.wanted().full_resolution && shown.is_some_and(|shown| !shown.full_resolution))
             .then(|| "Loading full resolution…".to_owned())
     }
 
@@ -690,7 +679,7 @@ impl State {
     /// settings actions at the right.
     fn top_bar(&self) -> Element<'_, Message> {
         let count = self.session.photos.len();
-        let index = self.wanted.photo;
+        let index = self.renders.wanted().photo;
         let file_name = self.photo().and_then(|photo| photo.path.file_name());
         let counter = row![
             button(icon(Icon::ChevronLeft))
@@ -709,7 +698,7 @@ impl State {
         let segment = |label, stage| {
             theme::segment(
                 label,
-                self.wanted.stage == stage,
+                self.renders.wanted().stage == stage,
                 Message::StageSelected(stage),
             )
         };
@@ -796,7 +785,7 @@ impl State {
     /// would show no change.
     fn orientation_controls(&self) -> Element<'_, Message> {
         let controls = viewer::orientation_controls(Message::Orient);
-        if self.wanted.stage != Stage::Crop {
+        if self.renders.wanted().stage != Stage::Crop {
             return controls;
         }
         theme::locked(

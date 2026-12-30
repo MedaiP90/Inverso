@@ -27,6 +27,7 @@ use inverso_engine::{
 };
 use inverso_project::{AreaKind, Frame, FrameOverrides, NormRect, Roll};
 
+use super::render_queue::RenderQueue;
 use super::roll_grid::check_reason;
 use super::viewer::{
     self, PANEL_WIDTH, PREVIEW_LONG_SIDE, Picture, ROTATION_STEP, number_field, turned_size,
@@ -152,13 +153,7 @@ pub struct State {
     roll: Roll,
     /// One engine for all renders, so it keeps the flat field of the roll.
     engine: Engine,
-    /// The last image that the user asked for.
-    wanted: Request,
-    /// A request that waits for the running render.
-    queued: Option<Request>,
-    /// At most one render runs, so fast frame changes do not decode many
-    /// scans at the same time.
-    running: Option<Request>,
+    renders: RenderQueue<Request>,
     /// The image on screen. It stays until the next one is ready.
     shown: Option<Shown>,
     /// The running render waits for the defect detection.
@@ -341,7 +336,7 @@ impl State {
     ) -> (Self, Task<Message>) {
         let mut overlay = CropOverlay::default();
         overlay.set_aspect(format_aspect_ratio(roll.format), true);
-        let wanted = Request {
+        let first = Request {
             frame,
             stage: Stage::After,
             full_resolution: false,
@@ -349,9 +344,7 @@ impl State {
         let mut state = Self {
             roll,
             engine,
-            wanted,
-            queued: None,
-            running: None,
+            renders: RenderQueue::new(first),
             shown: None,
             detecting: false,
             viewport: Viewport::fit(),
@@ -380,7 +373,8 @@ impl State {
             wgpu_renderer,
             gpu_view_failure: Failure::default(),
         };
-        let task = state.ask(wanted);
+        state.refresh_curve();
+        let task = state.start_queued();
         (state, task)
     }
 
@@ -390,8 +384,8 @@ impl State {
         }
         let task = match message {
             Message::BackToGrid => return Action::Navigate(Destination::RollGrid),
-            Message::Previous => self.go_to_frame(self.wanted.frame.checked_sub(1)),
-            Message::Next => self.go_to_frame(Some(self.wanted.frame + 1)),
+            Message::Previous => self.go_to_frame(self.frame().checked_sub(1)),
+            Message::Next => self.go_to_frame(Some(self.frame() + 1)),
             Message::GoTo(frame) => self.go_to_frame(Some(frame)),
             Message::MenuToggled(open) => {
                 self.menu_open = open;
@@ -404,7 +398,7 @@ impl State {
                 self.ask(Request {
                     stage,
                     full_resolution: false,
-                    ..self.wanted
+                    ..self.renders.wanted()
                 })
             }
             Message::GridToggled(grid) => {
@@ -419,24 +413,24 @@ impl State {
             Message::GpuFailed(text) => return Action::Error(text),
             Message::GpuViewFailed(text) => {
                 // The print renders again, on the `image` path.
-                self.queued = Some(self.wanted);
+                self.renders.ask_again();
                 return Action::Run(Task::batch([
                     self.start_queued(),
                     Task::done(Message::GpuFailed(text)),
                 ]));
             }
             Message::DetectingDefects(request) => {
-                self.detecting = self.running == Some(request);
+                self.detecting = self.renders.running() == Some(request);
                 Task::none()
             }
             Message::Keyboard(event) => return self.key(event),
-            Message::CopySettings => return Action::CopySettings(self.wanted.frame),
-            Message::PasteSettings => return Action::PasteSettings(vec![self.wanted.frame]),
-            Message::ResetToAutomatic => return Action::ResetFrames(vec![self.wanted.frame]),
-            Message::Orient(turn) => return Action::Orient(vec![self.wanted.frame], turn),
+            Message::CopySettings => return Action::CopySettings(self.frame()),
+            Message::PasteSettings => return Action::PasteSettings(vec![self.frame()]),
+            Message::ResetToAutomatic => return Action::ResetFrames(vec![self.frame()]),
+            Message::Orient(turn) => return Action::Orient(vec![self.frame()], turn),
             Message::ApplyToRoll => {
                 return Action::ApplyToRoll {
-                    frame: self.wanted.frame,
+                    frame: self.frame(),
                     build: Command::apply_to_roll,
                     question: "The changed values of this frame become the values of the roll. \
                                The same changes on the other frames are removed. Continue?",
@@ -479,7 +473,7 @@ impl State {
                 return self.set_margin(margin);
             }
             Message::AcceptDetection => {
-                return Action::Edit(Command::accept_detection(self.wanted.frame));
+                return Action::Edit(Command::accept_detection(self.frame()));
             }
             Message::EyedropperToggled(on) => {
                 self.eyedropper = on && self.can_sample();
@@ -488,9 +482,8 @@ impl State {
             Message::BaseAreaPicked(rect) => {
                 self.eyedropper = false;
                 self.sampling = true;
-                let target = self.wanted.frame;
-                let (engine, roll, frame) =
-                    (self.engine.clone(), self.roll.clone(), self.wanted.frame);
+                let target = self.frame();
+                let (engine, roll, frame) = (self.engine.clone(), self.roll.clone(), self.frame());
                 Task::perform(
                     on_thread(move || {
                         engine
@@ -516,7 +509,7 @@ impl State {
             }
             Message::ApplyFilmBaseToRoll => {
                 return Action::ApplyToRoll {
-                    frame: self.wanted.frame,
+                    frame: self.frame(),
                     build: Command::apply_film_base_to_roll,
                     question: if self.roll.film.is_slide() {
                         "All frames of the roll get the black point of this frame. Continue?"
@@ -526,7 +519,7 @@ impl State {
                 };
             }
             Message::ResetFilmBase => {
-                return Action::Edit(Command::set_film_base(&self.roll, self.wanted.frame, None));
+                return Action::Edit(Command::set_film_base(&self.roll, self.frame(), None));
             }
             Message::Histogram(HistogramEvent::Moved(moved)) => {
                 let (Some(axis), Some(mut points)) = (self.axis, self.end_points()) else {
@@ -541,7 +534,7 @@ impl State {
                     Marker::End => range.end = density,
                 }
                 points = points.like(ranges);
-                let frame = Some(self.wanted.frame);
+                let frame = Some(self.frame());
                 return Action::Drag(Command::set_end_points(&self.roll, frame, Some(points)));
             }
             Message::Histogram(HistogramEvent::Released) => {
@@ -570,7 +563,7 @@ impl State {
                 let Some(curve) = self.curve_editor.curve_after(event) else {
                     return Action::None;
                 };
-                let command = Command::set_curve(&self.roll, Some(self.wanted.frame), Some(curve));
+                let command = Command::set_curve(&self.roll, Some(self.frame()), Some(curve));
                 return match event {
                     CurveEvent::PointRemoved(_) => Action::Edit(command),
                     _ => Action::Drag(command),
@@ -581,12 +574,12 @@ impl State {
                     filmic,
                     points: self.curve_editor.curve().points.clone(),
                 };
-                let frame = Some(self.wanted.frame);
+                let frame = Some(self.frame());
                 return Action::Drag(Command::set_curve(&self.roll, frame, Some(curve)));
             }
             Message::ApplyCurveToRoll => {
                 return Action::ApplyToRoll {
-                    frame: self.wanted.frame,
+                    frame: self.frame(),
                     build: Command::apply_curve_to_roll,
                     question: "All frames of the roll get the tone curve of this frame. Continue?",
                 };
@@ -598,11 +591,11 @@ impl State {
                 };
             }
             Message::ExposureChanged(exposure) => {
-                let frame = self.wanted.frame;
+                let frame = self.frame();
                 return Action::Drag(Command::set_exposure(&self.roll, frame, exposure));
             }
             Message::WhiteBalance(XyPadEvent::Moved(value)) => {
-                let frame = self.wanted.frame;
+                let frame = self.frame();
                 let command = Command::set_white_balance(&self.roll, frame, value.x, value.y);
                 return Action::Drag(command);
             }
@@ -610,33 +603,33 @@ impl State {
                 return Action::DragEnd;
             }
             Message::ResetExposure => {
-                return Action::Edit(Command::set_exposure(&self.roll, self.wanted.frame, 0.0));
+                return Action::Edit(Command::set_exposure(&self.roll, self.frame(), 0.0));
             }
             Message::ResetWhiteBalance => {
-                let frame = self.wanted.frame;
+                let frame = self.frame();
                 return Action::Edit(Command::set_white_balance(&self.roll, frame, 0.0, 0.0));
             }
             Message::ApplyExposureToRoll => {
                 return Action::ApplyToRoll {
-                    frame: self.wanted.frame,
+                    frame: self.frame(),
                     build: Command::apply_exposure_to_roll,
                     question: "All frames of the roll get the exposure of this frame. Continue?",
                 };
             }
             Message::ApplyWhiteBalanceToRoll => {
                 return Action::ApplyToRoll {
-                    frame: self.wanted.frame,
+                    frame: self.frame(),
                     build: Command::apply_white_balance_to_roll,
                     question: "All frames of the roll get the white balance of this frame. \
                                Continue?",
                 };
             }
             Message::GrayWorldToggled(on) => {
-                return Action::Edit(Command::set_gray_world(&self.roll, self.wanted.frame, on));
+                return Action::Edit(Command::set_gray_world(&self.roll, self.frame(), on));
             }
             Message::ApplyGrayWorldToRoll => {
                 return Action::ApplyToRoll {
-                    frame: self.wanted.frame,
+                    frame: self.frame(),
                     build: Command::apply_gray_world_to_roll,
                     question: "All frames of the roll get the gray-world setting of this frame. \
                                Continue?",
@@ -644,7 +637,7 @@ impl State {
             }
             Message::ApplyCorrectionsToSelected => {
                 let selection = self.selection.iter().copied();
-                return Command::apply_corrections_to(&self.roll, self.wanted.frame, selection)
+                return Command::apply_corrections_to(&self.roll, self.frame(), selection)
                     .map_or(Action::None, Action::Edit);
             }
             Message::MaskToggled(kind, show) => {
@@ -706,7 +699,7 @@ impl State {
 
     /// Index of the frame that the view shows or loads.
     pub fn frame(&self) -> usize {
-        self.wanted.frame
+        self.renders.wanted().frame
     }
 
     /// Keeps the frames selected in the roll grid.
@@ -723,7 +716,7 @@ impl State {
     /// screen, its image renders again; the old image stays until then.
     pub fn set_roll(&mut self, roll: Roll, affected: &[usize]) -> Task<Message> {
         self.roll = roll;
-        if !affected.contains(&self.wanted.frame) {
+        if !affected.contains(&self.frame()) {
             return Task::none();
         }
         if let Some(crop) = self.current_crop() {
@@ -735,10 +728,10 @@ impl State {
         self.refresh_dust_marks();
         // The negative does not change with the edits, so a crop drag does
         // not wait for renders.
-        if self.wanted.stage == Stage::Before {
+        if self.renders.wanted().stage == Stage::Before {
             return Task::none();
         }
-        self.queued = Some(self.wanted);
+        self.renders.ask_again();
         self.start_queued()
     }
 }
@@ -746,7 +739,7 @@ impl State {
 impl State {
     fn image_area(&self) -> Element<'_, Message> {
         let content: Element<'_, Message> = match &self.shown {
-            None if self.running.is_some() => Element::from(space()),
+            None if self.renders.running().is_some() => Element::from(space()),
             None => center(text("No image.")).into(),
             Some(shown) => {
                 let image = shown
@@ -797,7 +790,7 @@ impl State {
                     .into(),
                 None => center(text(frame.number.to_string()).font(MONO).size(11)).into(),
             };
-            let style = if index == self.wanted.frame {
+            let style = if index == self.frame() {
                 theme::selected_frame
             } else {
                 container::transparent
@@ -836,12 +829,12 @@ impl State {
 
     /// What the running render loads, for the user; `None` if nothing loads.
     fn loading_text(&self) -> Option<String> {
-        self.running?;
+        self.renders.running()?;
         if self.detecting {
             return Some("Detecting defects…".to_owned());
         }
-        let number = self.roll.frames.get(self.wanted.frame)?.number;
-        Some(match self.wanted {
+        let number = self.roll.frames.get(self.frame())?.number;
+        Some(match self.renders.wanted() {
             Request {
                 full_resolution: true,
                 ..
@@ -865,11 +858,11 @@ impl State {
     /// the show mode and the settings menu at the right.
     fn top_bar(&self) -> Element<'_, Message> {
         let count = self.roll.frames.len();
-        let index = self.wanted.frame;
+        let index = self.frame();
         let number = self
             .current_frame()
             .map_or_else(|| "--".to_owned(), |frame| format!("{:02}", frame.number));
-        let before = self.wanted.stage == Stage::Before;
+        let before = self.renders.wanted().stage == Stage::Before;
         let counter = row![
             button(icon(Icon::ChevronLeft))
                 .on_press_maybe((index > 0).then_some(Message::Previous)),
@@ -936,7 +929,7 @@ impl State {
 
     /// The editing tools of the frame.
     fn panel(&self) -> Element<'_, Message> {
-        let before = self.wanted.stage == Stage::Before;
+        let before = self.renders.wanted().stage == Stage::Before;
         let slide = self.roll.film.is_slide();
         let panel = column![
             section_label("View"),
@@ -1052,7 +1045,7 @@ impl State {
     /// The "Apply to roll" and reset buttons of the film base. They are off
     /// where the controls of the film base are locked.
     fn film_base_tools(&self) -> Element<'_, Message> {
-        let editable = self.wanted.stage == Stage::Before && self.roll.negative.is_some();
+        let editable = self.renders.wanted().stage == Stage::Before && self.roll.negative.is_some();
         let frame_base = self
             .current_frame()
             .and_then(|frame| frame.overrides.film_base);
@@ -1256,7 +1249,7 @@ impl State {
             && self
                 .density
                 .as_ref()
-                .is_some_and(|(frame, _)| *frame == self.wanted.frame)
+                .is_some_and(|(frame, _)| *frame == self.frame())
     }
 
     /// The end points that the frame on screen uses: its own, else the
@@ -1273,10 +1266,7 @@ impl State {
     fn end_points_reset(&self) -> Option<(Option<usize>, &'static str)> {
         let frame = self.current_frame()?;
         if frame.overrides.end_points.is_some() {
-            Some((
-                Some(self.wanted.frame),
-                "Reset to the end points of the roll",
-            ))
+            Some((Some(self.frame()), "Reset to the end points of the roll"))
         } else if self.roll.end_points.is_some() {
             Some((None, "Reset the roll to the automatic end points"))
         } else {
@@ -1293,7 +1283,7 @@ impl State {
         let density = self
             .density
             .as_ref()
-            .filter(|(frame, _)| *frame == self.wanted.frame);
+            .filter(|(frame, _)| *frame == self.frame());
         if let Some((frame, histogram)) = density.filter(|_| !self.dragging_marker) {
             let mut axis = density_axis(histogram, &points.channels());
             if let Some(old) = self.axis.filter(|_| self.axis_frame == Some(*frame)) {
@@ -1508,7 +1498,7 @@ impl State {
     fn curve_reset(&self) -> Option<(Option<usize>, &'static str)> {
         let frame = self.current_frame()?;
         if frame.overrides.curve.is_some() {
-            Some((Some(self.wanted.frame), "Reset to the curve of the roll"))
+            Some((Some(self.frame()), "Reset to the curve of the roll"))
         } else if self.roll.curve != ToneCurve::default() {
             Some((None, "Reset the roll to the default curve"))
         } else {
@@ -1528,7 +1518,7 @@ impl State {
         let luminance = self
             .shown
             .as_ref()
-            .filter(|shown| shown.request.frame == self.wanted.frame)
+            .filter(|shown| shown.request.frame == self.frame())
             .and_then(|shown| shown.luminance.clone());
         self.curve_editor.set_luminance(luminance);
     }
@@ -1705,7 +1695,7 @@ impl State {
             defects,
             ..frame.overrides.clone()
         };
-        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+        Action::Edit(Command::set_overrides([self.frame()], &overrides))
     }
 
     /// The dust overlay shows on the positive of the frame on screen while
@@ -1723,7 +1713,7 @@ impl State {
     fn dust_spots(&self) -> Option<&DustSpots> {
         self.shown
             .as_ref()
-            .filter(|shown| shown.request.frame == self.wanted.frame)
+            .filter(|shown| shown.request.frame == self.frame())
             .and_then(|shown| shown.dust.as_ref())
     }
 
@@ -1807,7 +1797,7 @@ impl State {
             .manual_dust
             .areas
             .push(spots.area_at(kind, (from.x, from.y), (to.x, to.y)));
-        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+        Action::Edit(Command::set_overrides([self.frame()], &overrides))
     }
 
     /// Removes all detection areas of the frame on screen, as one undo step.
@@ -1820,7 +1810,7 @@ impl State {
         }
         let mut overrides = frame.overrides.clone();
         overrides.manual_dust.areas.clear();
-        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+        Action::Edit(Command::set_overrides([self.frame()], &overrides))
     }
 
     /// Marks a finished spot or stroke: the discs at `points` (pixels of
@@ -1854,7 +1844,7 @@ impl State {
                 manual.removed.extend(marked);
             }
         }
-        Action::Edit(Command::set_overrides([self.wanted.frame], &overrides))
+        Action::Edit(Command::set_overrides([self.frame()], &overrides))
     }
 
     /// Sets the brush radius in the limits of the brush size.
@@ -1870,7 +1860,7 @@ impl State {
     }
 
     fn current_frame(&self) -> Option<&Frame> {
-        self.roll.frames.get(self.wanted.frame)
+        self.roll.frames.get(self.frame())
     }
 
     /// The crop of the frame on screen. A frame without a crop shows the
@@ -1887,7 +1877,7 @@ impl State {
         self.shown
             .as_ref()
             .filter(|shown| shown.request.stage == Stage::Before)
-            .filter(|shown| shown.request.frame == self.wanted.frame)
+            .filter(|shown| shown.request.frame == self.frame())
             .map(|shown| shown.size)
     }
 
@@ -1915,7 +1905,7 @@ impl State {
             .unwrap_or_default();
         overrides.crop = Some(viewer::norm_rect(crop.rect));
         overrides.rotation = Some(crop.angle_degrees);
-        Command::set_overrides([self.wanted.frame], &overrides)
+        Command::set_overrides([self.frame()], &overrides)
     }
 
     /// Turns the crop to `degrees`. Without a value, the field shows the
@@ -1973,7 +1963,7 @@ impl State {
             Some(frame) => self.ask(Request {
                 frame,
                 full_resolution: false,
-                ..self.wanted
+                ..self.renders.wanted()
             }),
             None => Task::none(),
         }
@@ -1990,10 +1980,13 @@ impl State {
         }
         // shortcut: renders the full frame, not only the visible part; render tiles if the full render is too slow.
         let actual_size = viewport.chosen_scale().is_some_and(|scale| scale >= 1.0);
-        if actual_size && !self.wanted.full_resolution && !self.uses_gpu_view(self.wanted) {
+        if actual_size
+            && !self.renders.wanted().full_resolution
+            && !self.uses_gpu_view(self.renders.wanted())
+        {
             return self.ask(Request {
                 full_resolution: true,
-                ..self.wanted
+                ..self.renders.wanted()
             });
         }
         Task::none()
@@ -2002,20 +1995,15 @@ impl State {
     /// Asks for an image. It starts now if no render runs, else after the
     /// running render; an older waiting request is dropped.
     fn ask(&mut self, request: Request) -> Task<Message> {
-        self.wanted = request;
+        self.renders.ask(request);
         self.refresh_curve();
-        self.queued = (self.running != Some(request)).then_some(request);
         self.start_queued()
     }
 
     fn start_queued(&mut self) -> Task<Message> {
-        if self.running.is_some() {
-            return Task::none();
-        }
-        let Some(request) = self.queued.take() else {
+        let Some(request) = self.renders.take_next() else {
             return Task::none();
         };
-        self.running = Some(request);
         let gpu_view = self.uses_gpu_view(request);
         render(self.engine.clone(), self.roll.clone(), request, gpu_view)
     }
@@ -2023,11 +2011,11 @@ impl State {
     /// Shows a finished render, unless the user asked for another image
     /// while it ran. Then starts the waiting request.
     fn finish(&mut self, request: Request, result: Result<Shown, String>) -> Action<Message> {
-        if self.running == Some(request) {
-            self.running = None;
+        if self.renders.running() == Some(request) {
             self.detecting = false;
         }
-        let stale = request != self.wanted;
+        self.renders.finish(request);
+        let stale = request != self.renders.wanted();
         let task = self.start_queued();
         match result {
             _ if stale => Action::Run(task),
