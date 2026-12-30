@@ -17,6 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - "Preview effects" stays on after a zoom, a pan, or a change of the window
   size. The app renders the new visible area automatically.
+- After an edit, the thumbnails of a roll or a session change almost at once.
+  Before, the app decoded the original files again.
+- A digital print on the CPU needs less memory: about 2.4 GB for
+  24 megapixels, before 3.2 GB. The full-size view of a digital photo also
+  needs less memory.
+- The start screen opens at once, also when a recent project is on a slow or
+  missing network drive. Each project shows its details when they are ready.
+- The export of a roll starts the next frame as soon as one is complete.
+
+### Fixed
+
+- After an error in the frame view, the app now continues with the next
+  change that you made.
 
 ## [1.2.0-beta.2] - 2026-12-27
 
