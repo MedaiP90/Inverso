@@ -76,7 +76,9 @@ jobs:
         run: |
           python3 packaging/linux/metainfo_releases.py CHANGELOG.md \
             packaging/linux/io.github.MedaiP90.Inverso.metainfo.xml > io.github.MedaiP90.Inverso.metainfo.xml
-          if ! grep -q "<release version=\"$VERSION\"" io.github.MedaiP90.Inverso.metainfo.xml; then
+          # The metainfo writes a pre-release as "1.2.0~beta.1".
+          appstream_version=$(tr - '~' <<< "$VERSION")
+          if ! grep -q "<release version=\"$appstream_version\"" io.github.MedaiP90.Inverso.metainfo.xml; then
             echo "::error file=CHANGELOG.md::No changelog entry for version $VERSION"
             exit 1
           fi

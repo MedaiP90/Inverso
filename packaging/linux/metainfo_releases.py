@@ -69,7 +69,9 @@ def releases_xml(releases, indent="  "):
     lines = [f"{indent}<releases>"]
     for version, date, blocks in releases:
         kind = "development" if "-" in version else "stable"
-        lines.append(f'{indent}  <release version="{version}" date="{date}" type="{kind}">')
+        # AppStream sorts "1.2.0-beta.1" after "1.2.0", but "1.2.0~beta.1" before it.
+        appstream_version = version.replace("-", "~", 1)
+        lines.append(f'{indent}  <release version="{appstream_version}" date="{date}" type="{kind}">')
         lines.append(f"{indent}    <description>")
         for tag, content in blocks:
             if tag == "p":
@@ -96,7 +98,7 @@ def self_test():
         ("1.0.0-beta.1", "2026-12-19",
          [("p", "Intro text."), ("p", "Added:"), ("ul", ["One `a<b` continued.", "Two"])]),
     ], releases
-    assert '<release version="1.0.0-beta.1" date="2026-12-19" type="development">' in releases_xml(releases)
+    assert '<release version="1.0.0~beta.1" date="2026-12-19" type="development">' in releases_xml(releases)
     assert "<li>One a&lt;b continued.</li>" in releases_xml(releases)
 
 
