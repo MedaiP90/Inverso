@@ -59,7 +59,7 @@ half = "2.7.1"
 libm = "0.2.16"
 rand = "0.9.5"
 rand_distr = "0.5.1"
-rand_mt = "5.0.0"
+rand_mt = "6.1.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
