@@ -57,7 +57,7 @@ naga = { version = "=27.0.3", features = ["wgsl-in"] }
 # Used only in `inverso-film-engine`. A new version of a random number crate can change the grain.
 half = "2.7.1"
 libm = "0.2.16"
-rand = "0.9.5"
+rand = "0.10.5"
 rand_distr = "0.5.1"
 rand_mt = "5.0.0"
 
